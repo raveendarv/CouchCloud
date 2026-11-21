@@ -102,6 +102,15 @@ final class Backdrop {
         return nightGlass;
     }
 
+    /**
+     * The background's own pixels (FW × FH: the frosted version, lightened by day or darkened at night), for the home
+     * screen to mix two of them itself during a fade; null when the background isn't the frosted version (your photo).
+     */
+    int[] skyPixels(boolean atNight) {
+        if (!cards || lightBg != null) return null;
+        return atNight ? nightFrost() : light();
+    }
+
     /** By day: the background (your photo's own, or the lightened frosted version, scaled up on screen). */
     Bitmap lightImage() {
         if (lightImage == null && cards) {

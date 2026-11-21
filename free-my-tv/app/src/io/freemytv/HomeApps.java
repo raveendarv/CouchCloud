@@ -58,6 +58,12 @@ final class HomeApps {
     static final int APP = 0, LIVE_TV = 1, INPUT = 2, ALL_APPS = 3, SETTINGS = 4, ANDROID_SETTINGS = 5, DEVICE = 6;
     /** The "HDMI Inputs" button: opens the bottom drawer on the inputs (the home screen handles it). */
     static final int INPUTS = 7;
+    /** Top buttons that act on the TV itself (TvCare): close the apps left open, shut the TV down. */
+    static final int CLEAN = 8, POWER = 9;
+    /** The top button that says whether the Wi-Fi is connected and opens the TV's network settings. */
+    static final int WIFI = 10;
+    /** Kept by the home screen (its network callback): the TV is on a Wi-Fi network. */
+    static volatile boolean wifiOn;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
     static final int TILE_W = 384, TILE_H = 216;
 
@@ -231,16 +237,28 @@ final class HomeApps {
 
     // MARK: - Top buttons (the round ones at the top right)
 
-    static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings";
-    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_INPUTS, TOP_SETTINGS));
-    static final int MAX_TOP = TOP_DEFAULT.size();
+    static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings", TOP_CLEAN = "clean", TOP_POWER = "power", TOP_WIFI = "wifi";
+    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
+    /** Every button Top Buttons offers: the default ones and HDMI Inputs (the drawer has the inputs too). */
+    static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_INPUTS, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
+    static final int MAX_TOP = TOP_ALL.size();
 
     /** The keys of the top buttons, in order (Settings > Top Buttons; by default Live TV, HDMI Inputs, Settings). */
     static List<String> topButtonKeys() {
         List<String> saved = Prefs.topButtons();
         if (saved == null) return TOP_DEFAULT;
         List<String> keys = new ArrayList<>();
-        for (String key : saved) if (TOP_DEFAULT.contains(key) && !keys.contains(key)) keys.add(key);
+        for (String key : saved) if (TOP_ALL.contains(key) && !keys.contains(key)) keys.add(key);
+        int format = Prefs.topFormat();
+        if (format < Prefs.TOP_FORMAT) {   // a list edited before these buttons existed gets them once (Top Buttons takes them off)
+            if (format < 1) for (String key : new String[] {TOP_CLEAN, TOP_POWER}) if (!keys.contains(key)) keys.add(key);
+            if (format < 2 && !keys.contains(TOP_WIFI)) {   // Wi-Fi takes HDMI Inputs' place (or comes second)
+                int at = keys.indexOf(TOP_INPUTS);
+                if (at >= 0) keys.set(at, TOP_WIFI);
+                else keys.add(Math.min(1, keys.size()), TOP_WIFI);
+            }
+            Prefs.setTopButtons(keys);
+        }
         return keys;
     }
 
@@ -255,6 +273,9 @@ final class HomeApps {
         switch (key) {
             case TOP_LIVE: return action(LIVE_TV, TOP_LIVE, Ui.tr("light|Live TV"), "live_tv");
             case TOP_INPUTS: return action(INPUTS, TOP_INPUTS, Ui.tr("HDMI Inputs"), "hdmi");
+            case TOP_WIFI: return action(WIFI, TOP_WIFI, wifiOn ? Ui.tr("Wi-Fi · Connected") : Ui.tr("Wi-Fi · Not connected"), wifiOn ? "wifi" : "wifi_off");
+            case TOP_CLEAN: return action(CLEAN, TOP_CLEAN, Ui.tr("Free up memory"), "clean");
+            case TOP_POWER: return action(POWER, TOP_POWER, Ui.tr("Turn off"), "power");
             default: return action(SETTINGS, TOP_SETTINGS, Ui.tr("light|Settings"), "settings");
         }
     }
@@ -262,7 +283,7 @@ final class HomeApps {
     /** What can go in the top buttons, as {key, name}. */
     static List<String[]> topCandidates() {
         List<String[]> out = new ArrayList<>();
-        for (String key : TOP_DEFAULT) out.add(new String[] {key, topButton(key).label});
+        for (String key : TOP_ALL) out.add(new String[] {key, key.equals(TOP_WIFI) ? Ui.tr("Wi-Fi") : topButton(key).label});
         return out;
     }
 
@@ -572,6 +593,10 @@ final class HomeApps {
                 break;
             case ANDROID_SETTINGS:
                 intent = new Intent(Settings.ACTION_SETTINGS);
+                break;
+            case WIFI:   // the TV's network page (Android TV answers this with its Network & Internet screen)
+                intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
+                plain = new Intent(Settings.ACTION_SETTINGS);
                 break;
             case DEVICE:
                 // A fresh task: else Back walks through whatever the maker's settings app had open before

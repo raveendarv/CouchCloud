@@ -100,7 +100,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final float SHADOW_BLUR = 26, DEEP_BLUR = 30;
     private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8;
     private static final int Z_STATUS = 0, Z_HERO = 1, Z_SHELF = 2, Z_DRAWER = 3;
-    private static final ExecutorService LOADER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
     // The tab bar is a 68 px capsule; the cards sit on the 5-column grid (the wide one spans 3).
     private static final float L_TITLE_BASE = 130, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 262, L_CARD_H = 420;
@@ -141,7 +141,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // Search page (the remote's Assistant button, or the magnifier left of the tabs), on the sheet layer: a glass
     // field and a mic button at the top, the results as cards in the All Apps grid below.
     private static final int SEARCH_SLOT = TABS + HomeApps.MAX_TOP;   // the magnifier's slot in topFocus/topRects
-    private static String tabsWindow = "";   // the selected tab's name carries its window or language: made again when they change
+    private static int tabsChoices = -1;   // the selected tab's name carries its window or language: made again when they change (Recs.choices)
     private static int tabsSelected = -1;
     private static final int S_FIELD = 0, S_MIC = 1, S_RESULTS = 2, S_CLEAR = 3;   // Clear: right of the mic, while there is something to clear
     private static final float S_FIELD_W = 1180, S_FIELD_TOP = 112, S_FIELD_H = 80, S_GRID_TOP = 290;
@@ -199,6 +199,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring[] cardFocus = new Spring[VISIBLE];
     /** Accordion: 1 for the wide card, 0 for the tall ones; the featured card is the focused one (or the last focused). */
     private final Spring[] cardWide = new Spring[VISIBLE];
+    /** Each slot's share of the wide card as laid out (0 to 1): the picture and the text follow the card's real shape. */
+    private final float[] cardShare = new float[VISIBLE];
     /** The row slides when the window over the picks moves on (±1 → 0); slidePick: the pick that leaves. */
     private final Spring slide = new Spring(0.36f, 0.9f, 0);
     private int slidePick = -1;
@@ -206,7 +208,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // The card's menu (hold OK on a pick): a row of round buttons under the card, in the home screen's own style.
     private boolean menuOpen, menuOkDown;
     /** Hold OK on a tab: its choice as text pills. Which: the Trending windows, Pan-India's languages, a tab's movies/series. */
-    private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5;   // RATINGS: "Watched", under a card; OTHERS: Upcoming's language
+    private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5;   // RATINGS: "Watched", under a card; OTHERS: New & upcoming's sides and language
     private static final String[] RATING_ACTIONS = {"rate:4", "rate:6", "rate:8", "rate:10"};
     private int menuPills;
     private Tabs.Tab menuTab;
@@ -347,6 +349,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean running, tilesDirty, statusDirty, heroDirty, drawerDirty, gridDirty, motionDirty = true;
     private boolean drawerWasMoving, idle;
     private long lastNanos, resumedAt, lastStep;
+    private int slowFrames, slowWhat, movingFrames;
+    private int drewLayers;         // the layers redrawn since the last frame callback (a bit per Layer kind), for the meter
+    private long drewAt;
+    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching");   // frames that came late while something moved, and what moved (logged when the screen rests)
+    private long worstFrame;
     private static final long BURST_MS = 1500;
     private int w, h;
     private float k = 1;
@@ -416,6 +423,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
         @Override protected void onDraw(Canvas c) {
             if (labelPaint == null) return;
+            drewLayers |= 1 << kind;
             c.translate(-getLeft(), -getTop());
             // The layer may be shifted (bottom drawer): the glass reads the background from where it really is. The
             // drawer and the top buttons are always drawn as if resting in place (they are only visible there and are
@@ -550,6 +558,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     void resume() {
         if (running) return;
         running = true;
+        meter.start(activity.getWindow());
+        checkWifi.run();
+        try {
+            connectivity().registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), wifiCallback);
+        } catch (RuntimeException e) {
+            AppLog.w("wifi button: " + e);
+        }
         checkNight(false);
         long now = SystemClock.uptimeMillis();
         // Some remotes (Xiaomi's) send one Home press as a burst of 5 to 8, and each one pauses and resumes the home
@@ -645,6 +661,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         saveState();
         cancelReorder(true);
         handler.removeCallbacks(holdStart);
+        handler.removeCallbacks(followCard);
+        handler.removeCallbacks(checkWifi);
+        try {
+            connectivity().unregisterNetworkCallback(wifiCallback);
+        } catch (RuntimeException ignored) {   // never registered
+        }
+        meter.stop();
         okHeld = holdArmed = false;
         Choreographer.getInstance().removeFrameCallback(this);
         handler.removeCallbacks(tick);
@@ -707,14 +730,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** The tab names, made again only when the language changes (they are drawn on every frame). */
     /** The tab names; the selected Trending tab says its window, the selected Pan-India tab its language. */
     private String[] tabs() {
-        Tabs.Tab selected = tabList.get(Math.min(tab, nTabs() - 1));
-        String state = recs.trendingWindow() + "/" + recs.panLanguage() + "/" + recs.tabKind(selected) + "/" + recs.otherLanguage();
-        if (tabsGeneration != Ui.generation || tabs == null || tabs.length != tabList.size() || !state.equals(tabsWindow) || tabsSelected != tab) {
+        int state = recs.choices;   // asked on every frame: a counter, not the choices themselves
+        if (tabsGeneration != Ui.generation || tabs == null || tabs.length != tabList.size() || state != tabsChoices || tabsSelected != tab) {
             tabs = new String[tabList.size()];
             for (int i = 0; i < tabs.length; i++) {
                 Tabs.Tab t = tabList.get(i);
                 String name = Ui.tr(t.label);
                 if (t.trending && Recs.rated(recs.trendingWindow())) name = Ui.tr("Top rated");   // the tab is named after the list it shows
+                if (t.other && !recs.otherWhen().isEmpty()) name = menuLabel("when:" + recs.otherWhen());   // one side only: its name
                 if (i == tab && t.trending) name += " · " + menuLabel(recs.trendingWindow());
                 if (i == tab && t.pan && !recs.panLanguage().isEmpty()) name += " · " + Ui.tr(Scorer.languageName(recs.panLanguage()));
                 if (i == tab && t.kind == null && !recs.tabKind(t).isEmpty()) name += " · " + menuLabel("kind:" + recs.tabKind(t));
@@ -722,7 +745,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 tabs[i] = name;
             }
             tabsGeneration = Ui.generation;
-            tabsWindow = state;
+            tabsChoices = state;
             tabsSelected = tab;
         }
         return tabs;
@@ -930,6 +953,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     @Override public void doFrame(long frameTimeNanos) {
         if (!running) return;
         float dt = lastNanos == 0 ? 1 / 60f : Math.min(0.05f, (frameTimeNanos - lastNanos) / 1e9f);
+        // What the last frame redrew is known now (its layers drew after its callback): told to the meter with its time.
+        if (drewAt != 0) meter.drew(drewAt, drewLayers);
+        drewAt = frameTimeNanos;
+        drewLayers = 0;
+        long gap = idle || lastNanos == 0 ? 0 : (frameTimeNanos - lastNanos) / 1_000_000;   // the idle loop's one frame a second isn't late
         lastNanos = frameTimeNanos;
         long up = SystemClock.uptimeMillis();
 
@@ -960,14 +988,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // drop frames (measured: ~50 ms of GPU per frame). The app tiles have no glass; the top buttons fade out as
         // they rise; the drawer is drawn resting in place; the glass shelf is redrawn once the drawer stops, so the
         // glass shows the background where it ended up.
+        boolean glassFading = bgFading;
         if (tilesMoving || tilesDirty) tiles.invalidate();
-        if (statusMoving || statusDirty || bgFading) status.invalidate();
+        if (statusMoving || statusDirty || glassFading) status.invalidate();
         if (heroMoving || heroDirty || heroFading) heroLayer.invalidate();
-        if (drawerItemsMoving || drawerDirty || bgFading) drawerLayer.invalidate();
-        if (watchMoving || watchDirty || bgFading) watchLayer.invalidate();
+        if (drawerItemsMoving || drawerDirty || glassFading) drawerLayer.invalidate();
+        if (watchMoving || watchDirty || glassFading) watchLayer.invalidate();
         if (gridMoving || gridDirty || searchDirty) sheetLayer.invalidate();
         if (drawerMoving || peekMoving || bgFading) sky.invalidate();
-        if (bgFading || (drawerWasMoving && !drawerMoving) || (peekWasMoving && !peekMoving)) platter.invalidate();
+        if (glassFading || (drawerWasMoving && !drawerMoving) || (peekWasMoving && !peekMoving)) platter.invalidate();
         drawerWasMoving = drawerMoving;
         peekWasMoving = peekMoving;
         tilesDirty = statusDirty = heroDirty = drawerDirty = gridDirty = searchDirty = motionDirty = watchDirty = false;
@@ -986,9 +1015,30 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sheetOpen || searchOpen || sheet.value > 0.001f
                 || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty() || menuOpen || menu.value > 0.001f
                 || infoOpen || info.value > 0.001f || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
+        if (gap > 0) movingFrames++;
+        if (gap > SLOW_FRAME_MS) {
+            slowFrames++;
+            worstFrame = Math.max(worstFrame, gap);
+            slowWhat |= (bgFading ? 1 : 0) | (heroMoving ? 2 : 0) | (tilesMoving ? 4 : 0) | (drawerMoving || peekMoving ? 8 : 0)
+                    | (sheetOpen || searchOpen ? 16 : 0) | (menuOpen || infoOpen ? 32 : 0) | (watchMoving ? 64 : 0);
+        }
+        if (slowFrames > 0 && (!busy || slowFrames >= 60)) reportSlowFrames();
+        else if (!busy) movingFrames = 0;
         idle = !busy;
         if (busy) Choreographer.getInstance().postFrameCallback(this);
         else Choreographer.getInstance().postFrameCallbackDelayed(this, 1000);
+    }
+
+    private static final long SLOW_FRAME_MS = 25, SLOW_KEY_MS = 24;
+    private static final String[] SLOW_NAMES = {"background fade", "cards", "shelf", "drawer", "sheet", "menu", "continue watching"};
+
+    /** The log says when the screen didn't keep up and with what, so a "it feels slow" has a cause to read. */
+    private void reportSlowFrames() {
+        StringBuilder what = new StringBuilder();
+        for (int i = 0; i < SLOW_NAMES.length; i++) if ((slowWhat & 1 << i) != 0) what.append(what.length() > 0 ? ", " : "").append(SLOW_NAMES[i]);
+        AppLog.w("slow frames: " + slowFrames + " of " + movingFrames + ", worst " + worstFrame + " ms" + (what.length() > 0 ? " (" + what + ")" : ""));
+        slowFrames = slowWhat = movingFrames = 0;
+        worstFrame = 0;
     }
 
     private void wake() {
@@ -2075,14 +2125,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         heroFocus.target = !covered() && zone == Z_HERO ? 1 : 0;
         if (snap) heroFocus.snap(heroFocus.target);
         boolean topChanged = aim(topFocus, !covered() && zone == Z_TOP ? topIndex : -1, snap);
+        if (zone == Z_CARDS && !cards.isEmpty() && slotOf(cardIndex) >= visible()) cardIndex = cardAt(visible() - 1);   // never a focus past the window
         heroChanged |= aim(cardFocus, !covered() && zone == Z_CARDS ? slotOf(cardIndex) : -1, snap) | topChanged;
         if (!covered() && zone == Z_CARDS && cardIndex < cards.size()) {
             featured = slotOf(cardIndex);
             if (featuredCard != cardIndex) {
                 featuredCard = cardIndex;
-                showFeaturedBackdrop();
+                // The background follows the card the focus rests on, not every card it passes: each swap is a
+                // full-screen fade that redraws the glass on every frame, and one per key press made the row feel late.
+                handler.removeCallbacks(followCard);
+                if (snap) showFeaturedBackdrop();
+                else handler.postDelayed(followCard, FOLLOW_MS);
             }
         }
+        featured = Math.max(0, Math.min(featured, Math.max(0, visible() - 1)));   // one card is always the wide one
         if (aim(cardWide, featured, snap)) heroChanged = true;
         if (snap) layoutCards();
         statusChanged |= topChanged;
@@ -2093,6 +2149,46 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         watchDirty |= snap || watchChanged;
         spoken.focusMoved();
     }
+
+    // The Wi-Fi top button says whether the TV is on a Wi-Fi network: asked when the home screen comes up and when a network comes or goes.
+    private android.net.ConnectivityManager connectivity() {
+        return (android.net.ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+    }
+
+    private final Runnable checkWifi = () -> {
+        boolean on = false;
+        try {
+            android.net.ConnectivityManager cm = connectivity();
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                on |= nc != null && nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+            }
+        } catch (RuntimeException e) {
+            AppLog.w("wifi button: " + e);
+        }
+        if (on == HomeApps.wifiOn) return;
+        HomeApps.wifiOn = on;
+        setLightButtons(HomeApps.topButtons());
+        wake();
+    };
+
+    private final android.net.ConnectivityManager.NetworkCallback wifiCallback = new android.net.ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(android.net.Network network) { later(); }
+        @Override public void onLost(android.net.Network network) { later(); }
+        private void later() {
+            handler.removeCallbacks(checkWifi);
+            handler.postDelayed(checkWifi, 300);
+        }
+    };
+
+    private static final long POWER_CONFIRM_MS = 6000;
+    private long powerAskedAt = -POWER_CONFIRM_MS;
+    private static final long FOLLOW_MS = 350;
+    private final Runnable followCard = () -> {
+        if (!running) return;
+        showFeaturedBackdrop();
+        wake();
+    };
 
     /** All Apps or the Search page is over the home screen: nothing under them holds the focus. */
     private boolean covered() {
@@ -2363,6 +2459,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // MARK: - Keys: only the arrows, OK and Back (system keys pass through to the system)
 
     boolean onKey(KeyEvent e) {
+        long started = System.nanoTime();
+        boolean handled = key(e);
+        long ms = (System.nanoTime() - started) / 1_000_000;
+        if (ms > SLOW_KEY_MS) AppLog.w("slow key " + KeyEvent.keyCodeToString(e.getKeyCode()) + (e.getAction() == KeyEvent.ACTION_DOWN ? " down" : " up") + ": " + ms + " ms");
+        return handled;
+    }
+
+    private boolean key(KeyEvent e) {
         wake();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (reordering) return reorderKey(e, down);
@@ -2646,6 +2750,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openSheet();
             return;
         }
+        if (it.kind == HomeApps.CLEAN) {
+            showToast(Ui.tr("Closing the apps left open…"));
+            TvCare.clean(getContext(), text -> { if (running) showToast(text); });
+            return;
+        }
+        if (it.kind == HomeApps.POWER) {   // twice, so a stray OK doesn't shut the TV down
+            long up = SystemClock.uptimeMillis();
+            if (up - powerAskedAt > POWER_CONFIRM_MS) {
+                powerAskedAt = up;
+                showToast(Ui.tr("Press OK again to turn the TV off completely."));
+            } else {
+                powerAskedAt = 0;
+                showToast(Ui.tr("Turning off…"));
+                TvCare.powerOff(getContext(), text -> { if (running) showToast(text); });
+            }
+            return;
+        }
         if (it.kind == HomeApps.INPUTS) {
             openDrawer();
             for (int i = 0; i < drawerItems.size(); i++) {
@@ -2688,12 +2809,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private String chosenOf(Tabs.Tab t) {
         switch (pillsOf(t)) {
-            case WINDOWS: return "mode:" + (Recs.rated(recs.trendingWindow()) ? "rated" : "trend") + "," + recs.trendingWindow() + ",kind:" + recs.tabKind(t);
+            case WINDOWS: return "mode:" + (Recs.rated(recs.trendingWindow()) ? "rated" : "trend") + "," + recs.trendingWindow() + "," + both("kind:", recs.tabKind(t), "movie", "tv");
             case LANGUAGES: return recs.panLanguage();
-            case KINDS: return "kind:" + recs.tabKind(t);
-            case OTHERS: return "lang:" + recs.otherLanguage();
+            case KINDS: return both("kind:", recs.tabKind(t), "movie", "tv");
+            case OTHERS: return both("when:", recs.otherWhen(), Recs.OUT, Recs.SOON) + ",lang:" + recs.otherLanguage();
             default: return "";
         }
+    }
+
+    /** A pair of pills that are each on or off (Movies, Series): `value` names the one that is on, or is empty when both are. */
+    private static String both(String prefix, String value, String a, String b) {
+        return value.isEmpty() ? prefix + a + "," + prefix + b : prefix + value;
+    }
+
+    /** OK on one of a pair: it goes off when both are on, the other comes back on when it was off; one always stays (OK on the only one swaps them). */
+    private static String toggled(String value, String pressed, String a, String b) {
+        String other = pressed.equals(a) ? b : a;
+        return value.isEmpty() || value.equals(pressed) ? other : "";
     }
 
     private void openWindowMenu() {
@@ -2707,17 +2839,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (menuPills == LANGUAGES) {
             menuActions.add("");
             for (String l : t.languages) menuActions.add(l);
-        } else if (menuPills == OTHERS) {   // Upcoming: its language
+        } else if (menuPills == OTHERS) {   // New & upcoming: just out and/or coming, then its language
+            menuActions.add("when:" + Recs.OUT);
+            menuActions.add("when:" + Recs.SOON);
             menuActions.add("lang:");
             for (String l : t.languages) menuActions.add("lang:" + l);
-        } else {
-            menuActions.add("kind:");
+        } else {   // Movies, Series: each on or off
             menuActions.add("kind:movie");
             menuActions.add("kind:tv");
         }
         openMenu(null, topRects[topIndex]);
-        String[] chosen = chosenOf(t).split(",");   // several (the Trending tab: its list, its window, its kind): the focus starts on the window
-        menuIndex = Math.max(0, menuActions.indexOf(chosen[menuPills == WINDOWS ? 1 : chosen.length - 1]));
+        String[] chosen = chosenOf(t).split(",");   // several (the Trending tab: its list, its window, its kinds): the focus starts on the window
+        menuIndex = Math.max(0, menuActions.indexOf(chosen[menuPills == WINDOWS ? 1 : 0]));
         aim(menuFocus, menuIndex, true);
     }
 
@@ -2726,8 +2859,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         menuActions.clear();
         menuActions.add("mode:trend");
         menuActions.add("mode:rated");
-        menuActions.add("kind:");   // the second row: movies and series, movies, series
-        menuActions.add("kind:movie");
+        menuActions.add("kind:movie");   // the second row: movies, series, each on or off
         menuActions.add("kind:tv");
         for (String w : Recs.rated(recs.trendingWindow()) ? Recs.RATED : Recs.TREND) menuActions.add(w);   // the third: the list's windows
     }
@@ -2746,6 +2878,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         heroDirty = true;
         toastLayer.invalidate();
         announceForAccessibility(menuLabel(menuActions.get(menuIndex)));
+    }
+
+    /** OK on a pill that is on or off by itself (Movies, Series; New releases, Upcoming): the row follows and the menu stays open for the other one. */
+    private void togglePill(String a) {
+        click.open();
+        if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
+        else recs.setOtherWhen(toggled(recs.otherWhen(), a.substring("when:".length()), Recs.OUT, Recs.SOON));
+        layoutLight();   // the tab's name says what is on; the check marks change the pills' widths
+        layoutMenu();
+        aim(menuFocus, menuIndex, false);
+        retarget(true);
+        updateCards();
+        heroDirty = true;
+        toastLayer.invalidate();
+        announceForAccessibility(pillLabel(a, chosen()));
     }
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
@@ -2908,10 +3055,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private static final float MENU_PAD = 20;   // the panel's padding around its rows
 
-    /** The row of a tab menu's entry: the Trending tab's lists above, movies or series under them, their windows below; every other menu is one row. */
+    /**
+     * The row of a tab menu's entry: the Trending tab's lists above, movies and series under them, their windows below;
+     * the New & upcoming tab's sides above its languages; every other menu is one row.
+     */
     private int menuRow(int i) {
-        if (menuPills != WINDOWS) return 0;
         String a = menuActions.get(i);
+        if (menuPills == OTHERS) return a.startsWith("when:") ? 0 : 1;
+        if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
     }
 
@@ -3022,6 +3173,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             switchList(a.equals("mode:rated"));
             return;
         }
+        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:"))) {
+            togglePill(a);
+            return;
+        }
         closeMenu();
         click.open();
         if (menuPills == WATCH_MENU) {
@@ -3035,11 +3190,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (menuPills != NO_PILLS) {   // the tab's window, language or kind, kept across restarts; the tab's name says it
-            if (menuPills == WINDOWS && a.startsWith("kind:")) recs.setTabKind(menuTab, a.substring("kind:".length()));
-            else if (menuPills == WINDOWS) recs.setTrendingWindow(a);
+            if (menuPills == WINDOWS) recs.setTrendingWindow(a);
             else if (menuPills == LANGUAGES) recs.setPanLanguage(a);
-            else if (menuPills == OTHERS) recs.setOtherLanguage(a.substring("lang:".length()));
-            else recs.setTabKind(menuTab, a.substring("kind:".length()));
+            else recs.setOtherLanguage(a.substring("lang:".length()));
             layoutLight();
             retarget(true);
             updateCards();
@@ -3133,7 +3286,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:6": return Ui.tr("Okay");
             case "rate:8": return Ui.tr("Good");
             case "rate:10": return Ui.tr("Loved it");
-            case "kind:": return Ui.tr("Movies and series");
+            case "when:out": return Ui.tr("New releases");
+            case "when:soon": return Ui.tr("Upcoming");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "te": case "hi": case "kn": case "ml": case "ta": case "en": return Ui.tr(Scorer.languageName(action));
@@ -3145,7 +3299,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case STREAM: return "Stremio";   // a name, not translated
             case REMIND: return Ui.tr("Remind me");
             case "lang:": return Ui.tr("All languages");
-            case "lang:en": return Ui.tr("International");   // the Upcoming tab's English-language films
+            case "lang:en": return Ui.tr("International");   // the New & upcoming tab's English-language films
             case Feedback.UP: return Ui.tr("Add to watchlist");
             case Feedback.DOWN: return Ui.tr("Remove");
             case Feedback.HIDE: return Ui.tr("Hide this title");
@@ -4723,6 +4877,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float x = left;
         for (int i = 0; i < cardRects.length; i++) {
             float w = total > 0.001f ? Math.max(0, cardWide[i].value) / total : (i == 0 ? 1 : 0);
+            cardShare[i] = w;
             float cw = tall + (wide - tall) * w;
             cardRects[i].set(x, top, x + cw, top + ch);
             snap(cardRects[i]);
@@ -4759,10 +4914,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         recs.setCurrent(current);
         List<Recs.Pick> list = recs.now(current);
         if (!samePicks(list, cards)) {
+            // A rated card left the row: the window stays where it was (it starts at its first card that is still
+            // there) and the focus keeps its slot. Starting again at 0 with the old index put the focus on a slot past
+            // the window: no card wide, the wide slot drawn with the tall picture, until the next key.
+            int slot = Math.min(slotOf(cardIndex), VISIBLE - 1), start = 0;
+            if (zone == Z_CARDS && list.size() > VISIBLE) {
+                for (int i = 0; i < visible(); i++) {
+                    int at = list.indexOf(cards.get(cardAt(i)));
+                    if (at < 0) continue;
+                    start = at;
+                    break;
+                }
+            }
             cards = list;
-            cardStart = 0;
+            cardStart = start;
             featuredCard = -1;
-            cardIndex = Math.min(cardIndex, Math.max(0, list.size() - 1));
+            cardIndex = list.isEmpty() ? 0 : cardAt(Math.min(slot, visible() - 1));
             featured = Math.min(featured, Math.max(0, visible() - 1));
             if (zone != Z_CARDS) {   // new picks while elsewhere: the first one leads, as before
                 cardIndex = featured = 0;
@@ -4836,10 +5003,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             fill.setColorFilter(null);
         }
         imagePaint.setColorFilter(v);
-        if (fading && bgFrom != null) drawLightImage(c, bgFrom, bgTo == null ? 1 - e : 1);
-        if (bgTo != null) drawLightImage(c, bgTo, fading ? e : 1);
+        if (fading && bgFrom != null && bgTo != null && mixSky(e)) {
+            drawImage(c, skyMix, 1);
+        } else {
+            if (fading && bgFrom != null) drawLightImage(c, bgFrom, bgTo == null ? 1 - e : 1);
+            if (bgTo != null) drawLightImage(c, bgTo, fading ? e : 1);
+        }
         imagePaint.setColorFilter(null);
     }
+
+    /**
+     * The two backgrounds of a fade, mixed here into one small image (they are 192 × 108, scaled up on screen), so the
+     * fade draws the screen once per frame as a still background does. Drawn one over the other, the second full-screen
+     * pass cost a TCL's GPU 10 ms more per frame (24 ms in all: every frame of every fade came late). False when a
+     * background has no such pixels (your own photo) or day is turning to night: then they are drawn one over the other.
+     */
+    private boolean mixSky(float e) {
+        if (night > 0.001f && night < 0.999f) return false;
+        int[] from = bgFrom.skyPixels(night >= 0.999f), to = bgTo.skyPixels(night >= 0.999f);
+        if (from == null || to == null) return false;
+        if (skyMix == null) {
+            skyMix = Bitmap.createBitmap(Backdrop.FW, Backdrop.FH, Bitmap.Config.ARGB_8888);
+            skyMixPx = new int[Backdrop.FW * Backdrop.FH];
+        }
+        int f = Math.round(Ui.clamp(e) * 256), g = 256 - f;   // red and blue together, then green: integers only, 20 000 pixels a frame
+        for (int i = 0; i < skyMixPx.length; i++) {
+            int x = from[i], y = to[i];
+            skyMixPx[i] = 0xFF000000 | ((((x & 0xFF00FF) * g + (y & 0xFF00FF) * f) >> 8) & 0xFF00FF) | ((((x & 0xFF00) * g + (y & 0xFF00) * f) >> 8) & 0xFF00);
+        }
+        skyMix.setPixels(skyMixPx, 0, Backdrop.FW, 0, 0, Backdrop.FW, Backdrop.FH);
+        return true;
+    }
+
+    private Bitmap skyMix;
+    private int[] skyMixPx;
 
     private void drawLightImage(Canvas c, Backdrop b, float alpha) {
         if (night < 0.999f || b.nightImage() == null) drawImage(c, b.lightImage(), alpha);
@@ -4949,7 +5146,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             // Nothing yet while the titles are being fetched (a cold start): the row's shape, in gray, and a word under
             // it, instead of a blank screen. Fewer picks than slots (a thin tab) draws no empty card.
             if (cards.isEmpty() && picksOn() && recs.fetching()) {
-                drawLightCard(c, null, cardRects[i], 0, cardWide[i].value, 1);
+                drawLightCard(c, null, cardRects[i], 0, cardShare[i], 1);
                 if (i == 0) c.drawText(Ui.tr("Fetching titles…"), cardRects[0].left, cardRects[0].bottom + 46 * k, lCardTitle);
             }
             return;
@@ -4962,7 +5159,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             base = slideRect;
             if (i == (t > 0 ? visible() - 1 : 0)) alpha = 1 - Math.min(1, Math.abs(t));
         }
-        drawLightCard(c, p, base, cardFocus[i].value, cardWide[i].value, alpha);
+        drawLightCard(c, p, base, cardFocus[i].value, cardShare[i], alpha);
     }
 
     /** While the row slides: the pick that leaves, on its way out past the end of the row, fading. */

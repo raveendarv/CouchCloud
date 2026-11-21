@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 /**
@@ -471,5 +473,17 @@ final class Ui {
     static void spinner(Canvas c, float cx, float cy, float r, float seconds, Paint stroke) {
         OVAL.set(cx - r, cy - r, cx + r, cy + r);
         c.drawArc(OVAL, (seconds * 360f) % 360f, 270f, false, stroke);
+    }
+
+    /**
+     * A pool for the work behind the screen (fetches, JSON, pictures). Its threads run one step above Android's
+     * background priority: plain threads share the cores with the UI as equals, and a cold start (lists, details four at
+     * a time, thirty backdrops) made the remote feel late.
+     */
+    static ExecutorService background(int threads) {
+        return Executors.newFixedThreadPool(threads, r -> new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND + android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            r.run();
+        }));
     }
 }

@@ -91,7 +91,7 @@ final class Recs {
         java.io.File photo;     // one of your own photos (Photos): no title, no caption
         String elsewhere;       // the service it streams on (subscription, free or with ads) when none of the TV's apps has it
         String rentOn;          // the store it can be rented or bought from, when it streams nowhere (the Others tab says "Rent on …")
-        boolean other;          // Upcoming tab: not out yet (window = SOON); the card opens the info page
+        boolean other;          // New & upcoming tab: not out yet (window = SOON); the card opens the info page
         long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in REGION (TMDB release_dates), 0 = unknown
 
         boolean upcoming() { return other && SOON.equals(window); }
@@ -130,8 +130,10 @@ final class Recs {
     private static final String IMAGES = "https://image.tmdb.org/t/p/" + (Backdrop.W <= 1280 ? "w1280" : "original");
     /** TMDB's Animation genre (movies and shows: cartoons and anime), left out with hide_animation=true. */
     private static final int ANIMATION = 16;
-    /** Cards on the home screen at once (one wide, the others tall), a new set every hour. */
+    /** Cards on the home screen at once (one wide, the others tall), a new set every hour (and a different order every day). */
     static final int CARDS = 6;
+    /** Titles a tab's list holds: six sets of CARDS, so the hours and days turn through more than a day's worth of the same cards. */
+    private static final int LIST_SIZE = 6 * CARDS;
     /** Votes a series needs on TMDB to be listed (movies need 10): Indian series on JioHotstar rarely reach 10. */
     private static final int SERIES_MIN_VOTES = 3;
     private static final long LIST_EVERY = 6 * 3600_000L, THIN_EVERY = 30 * 60_000L;
@@ -202,11 +204,11 @@ final class Recs {
 
     private final Context context;
     private final SharedPreferences cache;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService io = Ui.background(1);
     /** The cards' images, apart from the lists and details: a long fetch (Trending details dozens of titles) mustn't leave the cards gray. */
-    private final ExecutorService imageIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService imageIo = Ui.background(1);
     /** Details of several titles at once: TMDB answers each in about 0.7 s, so one after another a tab's six took 5 s. */
-    private final ExecutorService detailIo = Executors.newFixedThreadPool(4);
+    private final ExecutorService detailIo = Ui.background(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Listener> listeners = new ArrayList<>();
     /** Every tab's, this hour, built and ready to draw. Access order: what the screen draws (asked for on every frame) is never the one evicted. */
@@ -279,6 +281,12 @@ final class Recs {
                     listAts.remove(id);
                 }
                 cache.edit().putInt("kindFormat", 2).apply();
+                dropped = true;
+            }
+            if (cache.getInt("otherFormat", 0) != 1) {   // Upcoming became New & upcoming (the movies just out too): fetched again
+                lists.remove("other");
+                listAts.remove("other");
+                cache.edit().putInt("otherFormat", 1).apply();
                 dropped = true;
             }
             if (cache.getInt("panFormat", 0) != 2) {   // Pan-India gained Malayalam (and 12 titles per language): fetched again
@@ -389,11 +397,13 @@ final class Recs {
         Set<String> langs = new HashSet<>();
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, language = tab.pan ? panLanguage() : "", kind = tabKind(tab);
+        String when = tab.other ? otherWhen() : "", otherLanguage = tab.other ? otherLanguage() : "";
         for (Pick p : source) {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
-            if (tab.other && !otherLanguage().isEmpty() && !p.lang.equals(otherLanguage())) continue;   // Upcoming: its language
+            if (!otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language...
+            if (!when.isEmpty() && !when.equals(p.window)) continue;                      // ...and its side (just out, or coming)
             if (!language.isEmpty() && !p.lang.equals(language)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
             // Whether its details are in doesn't matter here: the row must not change as they arrive (they fill the card in
@@ -402,30 +412,124 @@ final class Recs {
             langs.add(p.lang);
         }
         if (list.isEmpty()) return list;
-        long hour = System.currentTimeMillis() / 3600_000L + turnOf(tab);
-        List<Pick> best = ranked.get(tab.id);
-        if (best != null && !best.isEmpty()) {   // a profile: the top 2 × CARDS, this hour's half of it
-            List<Pick> fit = new ArrayList<>();
-            for (Pick p : best) if (list.contains(p)) fit.add(p);
-            int start = (int) ((hour % 2) * CARDS);
+        // The day shifts the sets too: 24 hours is a whole number of sets, so without it each hour showed the same cards every day.
+        long hour = System.currentTimeMillis() / 3600_000L + System.currentTimeMillis() / 86_400_000L + turnOf(tab);
+        synchronized (shownLock) {
+            loadShown();
+            Map<String, Pick> byKey = new HashMap<>();
+            for (Pick p : list) byKey.put(key(p), p);
+            Held held = holds.get(tab.id);
+            if (held == null || held.hour != hour) held = new Held(hour);
+            // This hour's set stays put; a card you rated away is replaced alone, the other five don't move.
             List<Pick> out = new ArrayList<>();
-            for (int i = 0; i < Math.min(CARDS, fit.size()); i++) out.add(fit.get((start + i) % fit.size()));
+            for (String k : held.keys) if (byKey.containsKey(k) && out.size() < CARDS) out.add(byKey.get(k));
+            if (out.size() < CARDS) {
+                Set<String> have = new HashSet<>();
+                for (Pick p : out) have.add(key(p));
+                boolean plain = ranked.get(tab.id) == null || ranked.get(tab.id).isEmpty();
+                for (Pick p : fresher(order(tab, list, langs, hour, plain))) {
+                    if (out.size() >= CARDS) break;
+                    if (have.contains(key(p))) continue;
+                    if (plain) {   // never two of a franchise, and on Pan-India not too many of one language
+                        boolean again = false;
+                        for (Pick q : out) again |= franchise(q.title).equals(franchise(p.title));
+                        if (again) continue;
+                        int perLanguage = tab.pan && langs.size() > 1 && language.isEmpty() ? CARDS - 2 : Integer.MAX_VALUE;
+                        int n = 0;
+                        for (Pick q : out) if (q.lang.equals(p.lang)) n++;
+                        if (n >= perLanguage) continue;
+                    }
+                    out.add(p);
+                    have.add(key(p));
+                }
+            }
+            held.keys.clear();
+            for (Pick p : out) held.keys.add(key(p));
+            holds.put(tab.id, held);
+            // Shown means on screen: only the tab being looked at counts, once per set.
+            if (current != null && tab.id.equals(current.id) && !held.marked) {
+                held.marked = true;
+                long at = System.currentTimeMillis();
+                for (Pick p : out) shownAt.put(key(p), at);
+                saveShown(at);
+            }
+            return out;
+        }
+    }
+
+    /** A tab's hour set once chosen (keys, so a rated-away card can be replaced alone), and whether it has been shown. */
+    private static final class Held {
+        final long hour;
+        final List<String> keys = new ArrayList<>();
+        boolean marked;
+        Held(long hour) { this.hour = hour; }
+    }
+    private final Object shownLock = new Object();
+    private final Map<String, Held> holds = new HashMap<>();
+    /** Title key → when it was last on screen in a row of the TV (kept a week). */
+    private final Map<String, Long> shownAt = new HashMap<>();
+    private boolean shownLoaded;
+    private static final long SHOWN_FOR = 48 * 3600_000L, NEW_FOR = 21 * 86_400_000L;
+
+    private void loadShown() {
+        if (shownLoaded) return;
+        shownLoaded = true;
+        try {
+            JSONObject o = new JSONObject(cache.getString("shown", "{}"));
+            for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                shownAt.put(k, o.getLong(k));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveShown(long now) {
+        JSONObject o = new JSONObject();
+        try {
+            for (java.util.Iterator<Map.Entry<String, Long>> it = shownAt.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Long> e = it.next();
+                if (now - e.getValue() > 7 * 86_400_000L) it.remove(); else o.put(e.getKey(), e.getValue());
+            }
+            cache.edit().putString("shown", o.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The tab's titles in the order this hour would show them (before the shown-lately rule). */
+    private List<Pick> order(Tabs.Tab tab, List<Pick> list, Set<String> langs, long hour, boolean plain) {
+        List<Pick> out = new ArrayList<>();
+        if (!plain) {   // a profile: the top 6 × CARDS, this hour's set of it first
+            List<Pick> fit = new ArrayList<>();
+            for (Pick p : ranked.get(tab.id)) if (list.contains(p)) fit.add(p);
+            int sets = Math.max(1, (fit.size() + CARDS - 1) / CARDS);
+            int start = (int) ((hour % sets) * CARDS);
+            for (int i = 0; i < fit.size(); i++) out.add(fit.get((start + i) % fit.size()));
             if (!out.isEmpty()) return out;
         }
-        int perLanguage = tab.pan && langs.size() > 1 && language.isEmpty() ? CARDS - 2 : Integer.MAX_VALUE;
-        List<Pick> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        Map<String, Integer> byLang = new HashMap<>();
-        for (int i = 0; i < list.size() && out.size() < CARDS; i++) {
-            Pick p = list.get((int) ((hour * CARDS + i) % list.size()));
-            int n = byLang.containsKey(p.lang) ? byLang.get(p.lang) : 0;
-            if (n >= perLanguage) continue;
-            if (seen.add(franchise(p.title))) {
-                out.add(p);
-                byLang.put(p.lang, n + 1);
-            }
-        }
+        for (int i = 0; i < list.size(); i++) out.add(list.get((int) ((hour * CARDS + i) % list.size())));
         return out;
+    }
+
+    /**
+     * New titles first (out in the last 3 weeks and not shown yet), then the ones not shown in the last 2 days, then the
+     * rest, the longest unseen first. Each group keeps the order it came in, so the rotation still turns.
+     */
+    private List<Pick> fresher(List<Pick> order) {
+        final long now = System.currentTimeMillis();
+        java.util.Collections.sort(order, (x, y) -> {
+            int tx = tier(x, now), ty = tier(y, now);
+            if (tx != ty) return tx - ty;
+            if (tx < 2) return 0;
+            return Long.compare(shownAt.get(key(x)), shownAt.get(key(y)));
+        });
+        return order;
+    }
+
+    private int tier(Pick p, long now) {
+        Long at = shownAt.get(key(p));
+        if (at == null) return p.releasedAt > now - NEW_FOR ? 0 : 1;
+        return now - at > SHOWN_FOR ? 1 : 2;
     }
 
     private int turnOf(Tabs.Tab tab) {
@@ -825,7 +929,7 @@ final class Recs {
         // New first (what to see this month), then the popular ones, round-robin over languages and kinds, up to 24.
         List<Pick> list = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        int max = tab.pan ? 12 * tab.languages.length : 24;   // Pan-India filtered to one language still has 12
+        int max = tab.pan ? 18 * tab.languages.length : LIST_SIZE;   // Pan-India filtered to one language still has 18
         roundRobin(list, seen, fresh, max);
         roundRobin(list, seen, popular, max);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
@@ -846,6 +950,9 @@ final class Recs {
         listLanguage = Ui.language;
     }
 
+    /** Counts the choices made on the tabs (window, language, kind, side): HomeView names its tabs again when it moves. */
+    volatile int choices;
+
     /** A movies-and-series tab's filter: "movie", "tv" or "" for both. Kept across restarts. */
     String tabKind(Tabs.Tab tab) {
         return tab.kind != null ? "" : cache.getString("kind:" + tab.id, "");
@@ -858,6 +965,7 @@ final class Recs {
 
     /** After a choice on a tab (its list, window, language or kind): the row follows at once, and its details are fetched now. */
     private void chosen() {
+        choices++;
         notifyListeners();
         main.post(this::refreshIfStale);   // on the UI thread, as the tick; a running job picks the row up itself (detailAll)
     }
@@ -950,12 +1058,22 @@ final class Recs {
         return "&" + field + ".gte=" + day(days) + "&" + field + ".lte=" + day(0);
     }
 
-    /** The Upcoming tab: per language, this many movies coming out in the next this many days. */
-    private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90;
-    /** The Upcoming tab's titles' window (Pick.window): not out yet. */
-    static final String SOON = "soon";
+    /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
+    private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
+    /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
+    static final String SOON = "soon", OUT = "out";
 
-    /** The Upcoming tab's language filter: a TMDB code ("ta") or "" for all of them. Kept across restarts. */
+    /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
+    String otherWhen() {
+        return cache.getString("otherWhen", "");
+    }
+
+    void setOtherWhen(String when) {
+        cache.edit().putString("otherWhen", when).apply();
+        chosen();
+    }
+
+    /** The New & upcoming tab's language filter: a TMDB code ("ta") or "" for all of them. Kept across restarts. */
     String otherLanguage() {
         return cache.getString("otherLanguage", "");
     }
@@ -966,8 +1084,9 @@ final class Recs {
     }
 
     /**
-     * The Upcoming tab: the most popular movies in each of its languages coming out in the next OTHER_SOON_DAYS days
-     * (the dates on the card come with the details); hold OK on the tab picks a language. A card opens the info page
+     * The New & upcoming tab: the most popular movies in each of its languages out in the past OTHER_OUT_DAYS days and
+     * coming out in the next OTHER_SOON_DAYS (the dates on the card come with the details), one of each in turn so a row
+     * shows both; hold OK on the tab picks a side (or both) and a language. An upcoming card opens the info page
      * (trailer, "Remind me": your TMDB watchlist).
      */
     private void fetchOther(Tabs.Tab tab, int p, long ageOffset) throws Exception {
@@ -975,26 +1094,29 @@ final class Recs {
         List<Pick> old = lists.get(tab.id);
         Map<String, Pick> known = new HashMap<>();
         if (old != null) for (Pick x : old) known.put(key(x), x);
-        String common = "&language=" + lang() + "&include_adult=false&sort_by=popularity.desc" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "")
-                + "&primary_release_date.gte=" + day(1) + "&primary_release_date.lte=" + day(OTHER_SOON_DAYS);
+        String common = "&language=" + lang() + "&include_adult=false&sort_by=popularity.desc" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "");
+        String out = "&primary_release_date.gte=" + day(-OTHER_OUT_DAYS) + "&primary_release_date.lte=" + day(0);
+        String soon = "&primary_release_date.gte=" + day(1) + "&primary_release_date.lte=" + day(OTHER_SOON_DAYS);
         List<List<Pick>> groups = new ArrayList<>();
         for (String language : tab.languages) {
-            List<Pick> l = new ArrayList<>();
-            JSONArray a = get("/discover/movie?with_original_language=" + language + common).getJSONArray("results");
-            for (int i = 0; i < a.length() && l.size() < OTHER_SOON; i++) add(l, a.getJSONObject(i), "movie", language, false, skip);
-            groups.add(l);
+            for (String window : new String[] {OUT, SOON}) {
+                List<Pick> l = new ArrayList<>();
+                JSONArray a = get("/discover/movie?with_original_language=" + language + common + (window.equals(OUT) ? out : soon)).getJSONArray("results");
+                for (int i = 0; i < a.length() && l.size() < OTHER_SOON; i++) add(l, a.getJSONObject(i), "movie", language, false, skip);
+                for (Pick x : l) x.window = window;
+                groups.add(l);
+            }
         }
         List<Pick> list = new ArrayList<>();
-        roundRobin(list, new HashSet<>(), groups, OTHER_SOON * tab.languages.length);
+        roundRobin(list, new HashSet<>(), groups, 2 * OTHER_SOON * tab.languages.length);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
-            if (k != null && k.detailed) {   // keeps its details
+            if (k != null && k.detailed && x.window.equals(k.window)) {   // keeps its details (not one that came out since: its card said "Coming")
                 k.popularity = x.popularity;
                 list.set(i, x = k);
             }
-            x.other = true;
-            x.window = SOON;
+            x.other = x.window.equals(SOON);
         }
         lists.put(tab.id, list);
         listAts.put(tab.id, System.currentTimeMillis() - ageOffset);
@@ -1058,7 +1180,7 @@ final class Recs {
     }
 
     /** How many unseen titles a discover query should yield (half a tab's list for one language and kind). */
-    private static final int PER_QUERY = 12, MAX_PAGES = 3;
+    private static final int PER_QUERY = 18, MAX_PAGES = 3;
 
     /**
      * The query's results, page after page (MAX_PAGES at most) until PER_QUERY unseen titles are in: TMDB's first page
@@ -1152,6 +1274,8 @@ final class Recs {
             if (p.inCinemas > now) parts.add(Ui.trf("In cinemas {date}", "date", shortDate(p.inCinemas)));
             if (p.streamingAt > now) parts.add(Ui.trf("Streaming {date}", "date", shortDate(p.streamingAt)));
             if (p.inCinemas <= now && p.streamingAt <= now) parts.add(Ui.trf("Coming {date}", "date", shortDate(p.releasedAt)));
+        } else if (OUT.equals(p.window) && p.releasedAt > 0) {   // the New & upcoming tab's other side: since when it's out
+            parts.add(Ui.trf("Released {date}", "date", shortDate(p.releasedAt)));
         }
         JSONObject wp = o.optJSONObject("watch/providers");
         JSONObject br = wp == null ? null : wp.optJSONObject("results") == null ? null : wp.optJSONObject("results").optJSONObject(REGION);
@@ -1377,7 +1501,7 @@ final class Recs {
                 items.add(item(p));
                 byKey.put(key(p), p);
             }
-            List<Scorer.Scored> order = Scorer.diverse(Scorer.rank(items, profile, nudges, hidden, watchlist, now, words), 2 * CARDS, 2, 1);
+            List<Scorer.Scored> order = Scorer.diverse(Scorer.rank(items, profile, nudges, hidden, watchlist, now, words), LIST_SIZE, 2, 1);
             List<Pick> out = new ArrayList<>();
             for (Scorer.Scored sc : order) {
                 Pick p = byKey.get(sc.item.key);
@@ -1535,7 +1659,9 @@ final class Recs {
     }
 
     private boolean needsLink(Pick p) {
-        if (p.pkg == null || System.currentTimeMillis() < linkRetryAt) return false;
+        if (System.currentTimeMillis() < linkRetryAt) return false;
+        if (noService(p)) return System.currentTimeMillis() - cache.getLong("jwn:" + p.kind + p.id, 0) >= 24 * 3_600_000L;
+        if (p.pkg == null) return false;
         if (cache.getString(scoreKey(p), null) == null) return true;
         for (String app : servicesOf(p)) if (cache.getString(linkKey(p, app), null) == null) return true;
         return false;
@@ -1572,7 +1698,10 @@ final class Recs {
 
     /** Sets the links of the title's services from what was looked up before, or looks them up (JustWatch, then Watchmode). */
     private void findLink(Pick p) {
-        if (p.pkg == null) return;
+        if (p.pkg == null) {
+            if (noService(p)) findFromJustWatch(p);
+            return;
+        }
         List<String> apps = servicesOf(p);
         boolean missing = !loadScores(p);
         for (String app : apps) {
@@ -1616,6 +1745,61 @@ final class Recs {
         }
         e.apply();
         AppLog.w(log.toString());
+    }
+
+    /**
+     * A new title TMDB has no streaming data for yet (Indian releases, mostly): JustWatch's flat-rate and free offers on the
+     * TV's installed apps give it a service and a link. A "no" is remembered for a day.
+     */
+    /** Out already, and TMDB lists no service for it in REGION (not even one the TV lacks, or a rental): JustWatch may know one. */
+    private static boolean noService(Pick p) {
+        long now = System.currentTimeMillis();
+        return p.detailed && p.app == null && p.elsewhere == null && p.rentOn == null
+                && p.releasedAt > 0 && p.releasedAt <= now && p.inCinemas <= now;
+    }
+
+    private void findFromJustWatch(Pick p) {
+        String none = "jwn:" + p.kind + p.id;
+        if (System.currentTimeMillis() < linkRetryAt || System.currentTimeMillis() - cache.getLong(none, 0) < 24 * 3_600_000L) return;
+        List<String> apps = new ArrayList<>();
+        for (String[] s : SERVICES) if (installed(s[2]) && !apps.contains(s[1])) apps.add(s[1]);
+        Map<String, String> links;
+        try {
+            links = justwatchLinks(p, apps);
+        } catch (Exception e) {
+            linkRetryAt = System.currentTimeMillis() + 10 * 60_000L;
+            AppLog.w("justwatch: " + e.getMessage());
+            return;
+        }
+        List<String> found = new ArrayList<>();
+        for (String app : apps) if (links.containsKey(app)) found.add(app);
+        if (found.isEmpty()) {
+            cache.edit().putLong(none, System.currentTimeMillis()).apply();
+            return;
+        }
+        p.alts.clear();
+        p.altLinks.clear();
+        for (String app : found) {
+            String pkg = null;
+            for (String[] s : SERVICES) if (s[1].equals(app) && installed(s[2])) { pkg = s[2]; break; }
+            if (p.app == null) {
+                p.app = app;
+                p.pkg = pkg;
+            } else {
+                p.alts.add(new String[] {app, pkg});
+            }
+        }
+        SharedPreferences.Editor e = cache.edit().putString(scoreKey(p), scoresText(p));
+        StringBuilder log = new StringBuilder("link “" + p.title + "” (TMDB lists no service):");
+        for (String app : found) {
+            e.putString(linkKey(p, app), links.get(app));
+            setLink(p, app, links.get(app));
+            log.append(' ').append(SERVICE_NAME.get(app)).append(' ').append(describe(links.get(app))).append(" (JustWatch)");
+        }
+        e.apply();
+        p.meta = p.meta.isEmpty() ? SERVICE_NAME.get(p.app) : p.meta + " · " + SERVICE_NAME.get(p.app);
+        AppLog.w(log.toString());
+        notifyListeners();
     }
 
     /** For the log: the scheme of an Android intent ("hotstar://"), or the host of a web address. */
@@ -1795,7 +1979,7 @@ final class Recs {
     // MARK: - Images (TMDB originals on disk, enough for every tab's whole list; this hour's kept ready in memory)
 
     /** Every tab's 24 and some room: about 200 KB each at w1280 (a 1080p TV), so the screensaver's rounds don't download again. */
-    private static final int IMAGES_ON_DISK = Tabs.ALL.length * 24 + 8;
+    private static final int IMAGES_ON_DISK = Tabs.ALL.length * LIST_SIZE + 8;
 
     /** Synchronized: the fetch job (io) and an image build (imageIo) may want the same file; the second finds it there. */
     private synchronized void download(Pick p) throws IOException {
@@ -1908,7 +2092,7 @@ final class Recs {
 
     private static final int SEARCH_MAX = 15, THUMBS = 24;
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
-    private final ExecutorService searchIo = Executors.newSingleThreadExecutor(), thumbIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1);
     private final List<Pick> results = new ArrayList<>();   // guarded by itself
     private final Map<String, Thumb> thumbs = new LinkedHashMap<String, Thumb>(32, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Thumb> eldest) { return size() > THUMBS; }
@@ -1964,12 +2148,14 @@ final class Recs {
                     results.addAll(found);
                 }
                 notifyListeners();
+                int asked = 0;
                 for (Pick p : found) {
                     if (seq != searchSeq) return;
                     try {
                         fetchDetails(p);
                         p.verdict = Account.verdict(context, key(p));
-                        if (p.pkg != null) findLink(p);
+                        // The first few results TMDB has no service for ask JustWatch too (0.8 s each: not all fifteen).
+                        if (p.pkg != null || (noService(p) && asked++ < 5)) findLink(p);
                     } catch (Exception e) {
                         AppLog.w("search details “" + p.title + "”: " + e.getMessage());
                     }
@@ -2070,6 +2256,10 @@ final class Recs {
             for (Pick p : all()) {
                 keep.add(scoreKey(p));
                 for (String app : servicesOf(p)) keep.add(linkKey(p, app));
+            }
+            long day = System.currentTimeMillis() - 24 * 3_600_000L;
+            for (Map.Entry<String, ?> old : cache.getAll().entrySet()) {   // JustWatch's "no" of a day ago: forgotten
+                if (old.getKey().startsWith("jwn:") && old.getValue() instanceof Long && (Long) old.getValue() < day) e.remove(old.getKey());
             }
             for (String k : cache.getAll().keySet()) if ((k.startsWith("wm:") || k.startsWith("wm2:") || k.startsWith("lk:") || k.startsWith("sc:")) && !k.equals("wm:refused") && !keep.contains(k)) e.remove(k);
             e.apply();

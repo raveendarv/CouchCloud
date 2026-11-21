@@ -174,7 +174,7 @@ final class Watching {
     }
 
     private final Context context;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService io = Ui.background(1);
     private final Map<String, Art> arts = new LinkedHashMap<String, Art>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Art> eldest) { return size() > MAX + 4; }
     };

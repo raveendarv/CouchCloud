@@ -30,6 +30,9 @@ MAP = {
     "layers": ("layers", 1),
     # the card's menu: the title's info page
     "info": ("info", 1),
+    # the top buttons that look after the TV (TvCare)
+    "clean": ("cleaning_services", 1), "power": ("power_settings_new", 0),
+    "wifi": ("wifi", 0), "wifi_off": ("wifi_off", 0),
 }
 
 

@@ -192,7 +192,18 @@ final class Prefs {
     static void setTopButtons(List<String> keys) {
         StringBuilder sb = new StringBuilder();
         for (String p : keys) sb.append(sb.length() == 0 ? "" : ",").append(p);
+        sp().edit().putInt("topFormat", TOP_FORMAT).apply();
         put("topButtons", sb.toString());
+    }
+
+    /**
+     * Which buttons the saved list has been offered: 1 = Free up memory and Turn off, 2 = Wi-Fi in the place of HDMI
+     * Inputs. A list saved before one of them existed gets it once (HomeApps.topButtonKeys); Top Buttons takes it off.
+     */
+    static final int TOP_FORMAT = 2;
+
+    static int topFormat() {
+        return sp().getInt("topFormat", sp().getBoolean("topCare", false) ? 1 : 0);
     }
 
     // MARK: - Remote buttons

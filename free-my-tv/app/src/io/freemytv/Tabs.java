@@ -14,7 +14,7 @@ final class Tabs {
         final String[] languages;       // TMDB original_language codes
         final boolean pan;              // several languages with a quota, above the pan_india thresholds
         final boolean trending;         // TMDB's trending or top rated titles (hold OK picks the list and its window), any language
-        final boolean other;            // upcoming movies, per language (Recs.fetchOther; hold OK picks the language)
+        final boolean other;            // movies just out and coming, per language (Recs.fetchOther; hold OK picks the side and the language)
 
         Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, String... languages) {
             this.id = id;
@@ -37,7 +37,7 @@ final class Tabs {
         new Tab("ta", "Tamil", null, false, false, false, "ta"),
         new Tab("en-movie", "English", null, false, false, false, "en"),
         new Tab("pan", "Pan-India", "movie", true, false, false, "ml", "te", "hi", "kn"),
-        new Tab("other", "Upcoming", "movie", false, false, true, "en", "ta", "ml", "te", "hi", "kn"),
+        new Tab("other", "New & upcoming", "movie", false, false, true, "en", "ta", "ml", "te", "hi", "kn"),
     };
 
     private Tabs() {}
