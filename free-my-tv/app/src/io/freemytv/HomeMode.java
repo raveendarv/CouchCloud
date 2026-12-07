@@ -65,7 +65,6 @@ final class HomeMode {
         "com.google.android.play.games", "com.google.android.youtube.tvmusic",        // Play Games, YouTube Music
         // TCL
         "com.tcl.magiconnectfree", "com.tcl.miracast",                                // screen mirroring apps
-        "com.tcl.waterfall.overseas", "com.tcl.channelplus",                          // TCL Channel and its Live TV
         "com.tcl.messagebox", "com.tcl.usercenter",                                   // TCL messages and account
         "com.tcl.exhibit", "com.tcl.esticker", "com.tcl.hotelmenu",                   // store demo, hotel menu
         "com.tcl.repairguide", "com.tcl.ocean.instructions", "com.tcl.logkit",        // repair guide, manual, logs
@@ -102,6 +101,8 @@ final class HomeMode {
         "com.tcl.settings", "com.tcl.common.shortcutmenu", "com.tcl.inputmethod.international", "com.tcl.android.webview",
         "com.tcl.wifi.resources.overlay", "com.tcl.partnercustomizer", "com.tcl.tv.tclhome_passive",
         "com.tcl.keycustomfunctionservice",                                           // remote keys; a fallback home too
+        "com.tcl.channelplus",                                                        // the channel source TCL's Live TV tunes (off: black screen)
+        "com.tcl.waterfall.overseas",                                                 // TCL Channel: partnercustomizer's entry and key open it
         "com.google.android.gms", "com.google.android.gsf", "com.android.vending", "com.google.android.apps.mediashell",
         "com.google.android.tv.remote.service", "com.google.android.inputmethod.latin", "com.google.android.webview",
         "com.android.tv.settings", "com.android.systemui", "android", PKG,
@@ -188,12 +189,15 @@ final class HomeMode {
         Set<String> keep = new HashSet<>();
         if (pkgs.isEmpty()) return keep;
         // Only the package's own requested permissions: a shared user's would match by mistake. A line per package keeps
-        // the connection's read timeout from running out on a slow TV.
+        // the connection's read timeout from running out on a slow TV. A dump that doesn't name the package counts as
+        // "couldn't check": after a hang Android turns every dumpsys off ("Service dumps disabled due to hung system
+        // process.", #246), and an empty answer must not read as "nothing needed".
         String out = adb.shell("for p in " + String.join(" ", sorted(pkgs)) + "; do d=\"$(dumpsys package $p)\"; "
-                + "if printf '%s\\n' \"$d\" | sed -n -r '/requested permissions:/,/(install|runtime) permissions:|User [0-9]+:/p'"
+                + "if ! printf '%s\\n' \"$d\" | grep -q -F \"Package [$p]\"; then echo \"unknown $p\"; "
+                + "elif printf '%s\\n' \"$d\" | sed -n -r '/requested permissions:/,/(install|runtime) permissions:|User [0-9]+:/p'"
                 + " | grep -q TV_INPUT_HARDWARE || printf '%s\\n' \"$d\" | grep -q -E 'TV_INPUT_BUTTON|CONNECT_INPUT|AddAccessory';"
                 + " then echo \"keep $p\"; else echo \"- $p\"; fi; done; echo checked");
-        if (!out.contains("checked")) return null;
+        if (!out.contains("checked") || out.contains("unknown ")) return null;
         Matcher m = Pattern.compile("keep ([\\w.]+)").matcher(out);
         while (m.find()) keep.add(m.group(1));
         if (!keep.isEmpty()) AppLog.w("kept on, the TV's inputs or remote need them: " + String.join(", ", sorted(keep)));
@@ -345,9 +349,9 @@ final class HomeMode {
                         + "show there: Claude Code can remove them from your computer), then try once more."));
             }
             if (metrics(latest, ORIGINAL) == null && !home.isEmpty()) {
+                putMetric(c, ORIGINAL, "at", System.currentTimeMillis());   // first: a retry after TCL's TGuard killed the job skips it (#277)
                 busy(c, Ui.tr("Measuring the original home screen…"));
-                measureHomeTime(c, adb, ORIGINAL);
-                measureMemory(c, adb, ORIGINAL);
+                measure(c, adb, ORIGINAL, true);
             }
             busy(c, Ui.tr("Switching the home screen and screensaver…"));
             Watchdog.clear(c);
@@ -364,7 +368,11 @@ final class HomeMode {
             // Off now and not on our list: the person turned it off, unless an earlier install of Free My TV did (its
             // list lives in the TV's settings too, since an uninstall erases our state file).
             Set<String> ours = recorded(adb);
-            for (String pkg : packages(adb, "-d")) {
+            Set<String> offNow = packages(adb, "-d");
+            // A reinstall starts from a fresh state: only the TV's record knows what an older version turned off that's
+            // no longer on the list. One that won't turn on stays recorded, so Original tries again.
+            disabled.addAll(offTheList(adb, ours, offNow, packageOf(home)));
+            for (String pkg : offNow) {
                 if (targets(home, dream, true).contains(pkg) && !disabled.contains(pkg) && !ours.contains(pkg)) keptOff.add(pkg);
             }
             keptOff.removeAll(ours);
@@ -420,9 +428,9 @@ final class HomeMode {
             }
             notice(c, Ui.trf("Free My TV is on: new home screen and screensaver, {n} apps turned off.", "n", disabled.size()));
             busy(c, Ui.tr("Measuring Free My TV…"));
-            measureHomeTime(c, adb, FREE);
+            measure(c, adb, FREE, false);
             done(c, null);
-            adb.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME");
+            homeAfter(adb);
             ModeJob.schedule(c, ModeJob.MEMORY, FREE, 120_000);
         } catch (Exception e) {
             done(c, Ui.trf("Couldn't turn on Free My TV: {error}", "error", e.getMessage()));
@@ -489,9 +497,9 @@ final class HomeMode {
                 notice(c, Ui.trf("Original mode, but I couldn't turn back on: {list}.", "list", String.join(", ", problems)));
             }
             busy(c, Ui.tr("Measuring the original home screen…"));
-            measureHomeTime(c, adb, ORIGINAL);
+            measure(c, adb, ORIGINAL, false);
             done(c, null);
-            adb.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME");
+            homeAfter(adb);
             ModeJob.schedule(c, ModeJob.MEMORY, ORIGINAL, 120_000);
         } catch (Exception e) {
             done(c, Ui.trf("Couldn't go back to the original: {error}", "error", e.getMessage()));
@@ -625,6 +633,11 @@ final class HomeMode {
                 }
                 for (String pkg : sorted(wanted)) if (!order.contains(pkg)) order.add(pkg);
                 Set<String> disabled = new HashSet<>(stringList(s, "disabled"));
+                Set<String> gone = new HashSet<>(disabled);
+                offTheList(adb, disabled, disabledNow, homePkg);
+                gone.removeAll(disabled);
+                wanted.removeAll(gone);
+                order.removeAll(gone);
                 // Off before Free My TV: turned off again if a TV update brings one back, but never handed to
                 // Original to turn on.
                 List<String> keptOff = stringList(s, "keptOff");
@@ -666,6 +679,15 @@ final class HomeMode {
                         if (!keptOff.contains(pkg)) disabled.add(pkg);
                         fixed.add(pkg);
                     }
+                }
+                // The switch's own rule, at every check: the TV's home screen stays on while Google TV's setup app is
+                // on. With the home off, the setup app's recovery screen takes Home, and a TV that turns the setup app
+                // back on at every start may not start at all (#269). Versions before 1.2 could leave it that way.
+                if (setupOn && homePkg != null && !homePkg.equals(PKG) && disabledNow.contains(homePkg)
+                        && adb.shell("pm enable " + homePkg).contains("new state: enabled")) {
+                    disabled.remove(homePkg);
+                    disabledNow.remove(homePkg);
+                    AppLog.w("turned the TV's home screen back on: Google TV's setup app is on");
                 }
                 if (!reverted && !homeHolder(adb).contains(PKG)) {
                     adb.shell("cmd package set-home-activity " + HOME_ACTIVITY);
@@ -834,6 +856,17 @@ final class HomeMode {
 
     // MARK: - Measurements (without opening apps: memory and the home button)
 
+    /** A failed measurement only logs: the switch itself went through (or is about to), and a TV may cut it short
+     *  (a TCL's TGuard kills the job once the original launcher is in front, and the error read as a failed switch, #277). */
+    private static void measure(Context c, Adb adb, String mode, boolean memory) {
+        try {
+            measureHomeTime(c, adb, mode);
+            if (memory) measureMemory(c, adb, mode);
+        } catch (Exception e) {
+            AppLog.w("measurement of " + mode + " failed: " + e.getMessage());
+        }
+    }
+
     private static void measureHomeTime(Context c, Adb adb, String mode) throws IOException, JSONException {
         List<Integer> samples = new ArrayList<>();
         Pattern total = Pattern.compile("TotalTime: (\\d+)");
@@ -875,6 +908,15 @@ final class HomeMode {
             if (m.find()) pss += Long.parseLong(m.group(1));
         }
         if (pss > 0) putMetric(c, mode, "homePssMB", pss / 1024);
+    }
+
+    /** The home screen after a finished switch: if ADB went away meanwhile, the switch still reads as done. */
+    private static void homeAfter(Adb adb) {
+        try {
+            adb.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME");
+        } catch (IOException e) {
+            AppLog.w("home after the switch: " + e.getMessage());
+        }
     }
 
     private static void putMetric(Context c, String mode, String key, long value) throws JSONException {
@@ -993,6 +1035,33 @@ final class HomeMode {
             AppLog.w("could not read the record of what we turned off: " + e.getMessage());
         }
         return out;
+    }
+
+    /**
+     * Turned off by an earlier version and protected now (TCL's Live TV source and TCL Channel): back on, and out of
+     * {@code record} (with {@code offNow}). Only those: one that is merely not a target this time (the old home screen
+     * after a reinstall that recorded another) stays as it is, since turned on here it could take the Home button.
+     * Never Google TV's setup app or the TV's home screen here. Returns the ones still off that wouldn't turn on; they
+     * stay in {@code record}.
+     */
+    private static Set<String> offTheList(Adb adb, Set<String> record, Set<String> offNow, String homePkg)
+            throws IOException {
+        Set<String> stuck = new HashSet<>();
+        for (String pkg : sorted(record)) {
+            if (pkg.equals(GOOGLE_SETUP) || pkg.equals(homePkg) || mayTurnOff(pkg)) continue;
+            if (!offNow.contains(pkg)) {
+                AppLog.w("dropped " + pkg + " from the record: no longer on the list");
+            } else if (adb.shell("pm enable " + pkg).contains("new state: enabled")) {
+                offNow.remove(pkg);
+                AppLog.w("turned back on " + pkg + ": no longer on the list");
+            } else {
+                AppLog.w("could not turn back on " + pkg);
+                stuck.add(pkg);
+                continue;
+            }
+            record.remove(pkg);
+        }
+        return stuck;
     }
 
     private static void record(Adb adb, Set<String> disabled) {

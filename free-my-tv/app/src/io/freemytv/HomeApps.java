@@ -238,7 +238,7 @@ final class HomeApps {
     // MARK: - Top buttons (the round ones at the top right)
 
     static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings", TOP_CLEAN = "clean", TOP_POWER = "power", TOP_WIFI = "wifi";
-    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
+    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
     /** Every button Top Buttons offers: the default ones and HDMI Inputs (the drawer has the inputs too). */
     static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_INPUTS, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
     static final int MAX_TOP = TOP_ALL.size();
@@ -257,9 +257,21 @@ final class HomeApps {
                 if (at >= 0) keys.set(at, TOP_WIFI);
                 else keys.add(Math.min(1, keys.size()), TOP_WIFI);
             }
+            if (format < 3) {   // the TV-care buttons first: Turn off, Free up memory, Wi-Fi, Settings (in the slots they had)
+                reorder(keys, java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
+            }
             Prefs.setTopButtons(keys);
         }
         return keys;
+    }
+
+    /** The keys of `order` that `keys` has, put in that order in the slots they held; the other keys stay put. */
+    static void reorder(List<String> keys, List<String> order) {
+        List<Integer> slots = new ArrayList<>();
+        List<String> present = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) if (order.contains(keys.get(i))) slots.add(i);
+        for (String key : order) if (keys.contains(key)) present.add(key);
+        for (int i = 0; i < slots.size(); i++) keys.set(slots.get(i), present.get(i));
     }
 
     /** The top buttons, ready to draw (0 to 3 of them). */

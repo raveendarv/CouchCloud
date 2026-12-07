@@ -21,8 +21,9 @@ import java.util.concurrent.ExecutorService;
 
 /**
  * The top buttons that look after the TV itself: "Free up memory" closes the apps left open behind the home screen,
- * and "Turn off" shuts the TV down for real (the remote's power button only puts it to sleep, and after days of sleep
- * its memory and swap are full). Both go through the TV's own ADB, as the mode switch does.
+ * and "Turn off" offers sleep (the remote's power key: TCL wakes from it in seconds), restart and shut down (both start
+ * fresh with empty memory and swap, but take about a minute to settle). All go through the TV's own ADB, as the mode
+ * switch does.
  */
 final class TvCare {
     interface Done { void say(String text); }
@@ -74,16 +75,19 @@ final class TvCare {
         });
     }
 
-    /** Shuts the TV down (not standby): it starts fresh, with its memory empty, at the next power on. */
-    static void powerOff(Context c, Done done) {
+    static final String SLEEP = "power:sleep", RESTART = "power:restart", SHUT_DOWN = "power:off";
+
+    /** SLEEP, RESTART or SHUT_DOWN. */
+    static void power(Context c, String how, Done done) {
         Context app = c.getApplicationContext();
+        String cmd = SLEEP.equals(how) ? "input keyevent KEYCODE_POWER" : RESTART.equals(how) ? "reboot" : "reboot -p";
         io.execute(() -> {
             try (Adb adb = Adb.connect(app, 10_000, null)) {
-                AppLog.w("turn off: shutting the TV down");
-                adb.shell("reboot -p");
+                AppLog.w("turn off: " + cmd);
+                adb.shell(cmd);
             } catch (IOException e) {
                 AppLog.w("turn off: " + e.getMessage());
-                main.post(() -> done.say(Ui.tr("Couldn't turn the TV off: accept “Allow USB debugging?” on the TV and try again.")));
+                main.post(() -> done.say(Ui.tr("Couldn't do that: accept “Allow USB debugging?” on the TV and try again.")));
             }
         });
     }
