@@ -86,12 +86,22 @@ final class TvCare {
         Context app = c.getApplicationContext();
         String cmd = SLEEP.equals(how) ? "input keyevent KEYCODE_POWER" : RESTART.equals(how) ? "reboot" : "reboot -p";
         io.execute(() -> {
-            try (Adb adb = Adb.connect(app, 10_000, null)) {
-                AppLog.w("turn off: " + cmd);
-                adb.shell(cmd);
-            } catch (IOException e) {
+            Adb adb;
+            try {
+                adb = Adb.connect(app, 10_000, null);
+            } catch (IOException | RuntimeException e) {
                 AppLog.w("turn off: " + e.getMessage());
                 main.post(() -> done.say(Ui.tr("Couldn't do that: accept “Allow USB debugging?” on the TV and try again."), HomeView.NOTE_ERROR));
+                return;
+            }
+            try {
+                AppLog.w("turn off: " + cmd);
+                adb.shell(cmd);
+            } catch (IOException | RuntimeException e) {
+                // A restart or a shutdown takes ADB down while it answers: that's it working, not a failure.
+                AppLog.w("turn off: " + cmd + " ended the connection (" + e.getMessage() + ")");
+            } finally {
+                try { adb.close(); } catch (Exception ignored) {}
             }
         });
     }

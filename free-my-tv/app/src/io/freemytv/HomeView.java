@@ -1007,7 +1007,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean heroMoving = heroFocus.step(dt);
         boolean topMoving = step(topFocus, dt), cardsMoving = step(cardFocus, dt), wideMoving = step(cardWide, dt);
         boolean slideMoving = slide.step(dt), menuMoving = menu.step(dt) | step(menuFocus, dt);
-        boolean shimmering = (cardsLoading || (startupShown && !startupDone)) && !covered() && !infoOpen;   // skeletons sweep, the start spinner turns
+        if (!cardsLoading) loadingSince = 0;
+        else if (loadingSince == 0) loadingSince = up;
+        // Skeletons sweep, the start spinner turns; a picture that never comes (a failed download) stops the sweep after 20 s.
+        boolean shimmering = ((cardsLoading && up - loadingSince < 20_000) || (startupShown && !startupDone)) && !covered() && !infoOpen;
         cardsLoading = false;
         if (shimmering) heroLayer.invalidate();
         boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt)
@@ -2475,7 +2478,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             paint = new TextPaint(noteLine);
             paint.setTextSize(25 * k);
         }
-        int width = (int) Math.min(room, Math.ceil(Layout.getDesiredWidth(text, paint)));
+        int width = (int) Math.min(room, Math.ceil(Layout.getDesiredWidth(text, paint)) + 12 * k);   // the dimmed detail is set in another weight
         return StaticLayout.Builder.obtain(dimDetail(text), 0, text.length(), paint, Math.max(1, width))
                 .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0, 1.05f).setIncludePad(false).build();
     }
@@ -4026,8 +4029,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             StaticLayout l = wrapped(cut.replaceAll("[\\s,;:.\u2013\u2014-]+$", "") + "\u2026", paint, width);
             int last = l.getLineCount() - 1;
             int space = cut.lastIndexOf(' ');
-            if ((l.getLineCount() <= lines && l.getLineWidth(last) + reserve <= width) || space <= 0) return l;
-            cut = cut.substring(0, space).trim();
+            if ((l.getLineCount() <= lines && l.getLineWidth(last) + reserve <= width) || cut.length() <= 1) return l;
+            cut = space > 0 ? cut.substring(0, space).trim() : cut.substring(0, cut.length() - 1);   // no spaces (Japanese): a character
         }
     }
 
@@ -4059,6 +4062,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return "";
     }
 
+    /** The photo couldn't be read: the card's picture stands in for good (the page stayed black). */
+    private void photoFailed(Recs.Pick p) {
+        if (infoPick != p) return;
+        infoPhotoComing = false;
+        toastLayer.invalidate();
+    }
+
     /** The title's own photo at the screen's size, off the UI thread; until it comes, the card's picture stands in. */
     private void loadInfoPhoto(Recs.Pick p) {
         infoPhoto = null;
@@ -4075,14 +4085,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 o.inSampleSize = 1;
                 while (o.outWidth / (o.inSampleSize * 2) >= sw) o.inSampleSize *= 2;
                 Bitmap b = BitmapFactory.decodeFile(f.getPath(), o);
-                if (b == null) return;
+                if (b == null) {
+                    handler.post(() -> photoFailed(p));
+                    return;
+                }
                 float s = Math.max((float) sw / b.getWidth(), (float) sh / b.getHeight());
                 Bitmap scaled = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * s), Math.round(b.getHeight() * s), true);
                 Bitmap cropped = Bitmap.createBitmap(scaled, (scaled.getWidth() - sw) / 2, 0, sw, sh);   // the top: faces sit high
                 Bitmap gpu = cropped.copy(Bitmap.Config.HARDWARE, false);   // GPU memory only, as the backdrops
                 Bitmap ready = gpu != null ? gpu : cropped;
                 handler.post(() -> {
-                    if (infoOpen && infoPick == p) {
+                    if (!(infoOpen && infoPick == p)) {
+                        ready.recycle();   // the page closed or moved on meanwhile
+                    } else {
                         infoPhoto = ready;
                         infoPhotoAt = SystemClock.uptimeMillis();
                         wake();
@@ -4091,6 +4106,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 });
             } catch (RuntimeException | OutOfMemoryError e) {
                 AppLog.w("info photo: " + e);
+                handler.post(() -> photoFailed(p));
             }
         });
     }
@@ -5547,7 +5563,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }   // the widest time ("10:58 PM"): the date and the weather never move when the time changes
 
     private Paint spin;
-    private boolean startupDone, startupShown;
+    private boolean startupDone, startupShown, netUp;
+    private long netCheckedAt;
     private static final long STARTUP_MS = 300_000;   // only in the first minutes after a power on
 
     /**
@@ -5558,7 +5575,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (startupDone) return null;
         if (SystemClock.elapsedRealtime() > STARTUP_MS || !picksOn()) return finishStartup();
         if (!startupShown) handler.post(this::wake);   // the spinner turns from its first frame
-        if (!HomeApps.wifiOn && connectivity().getActiveNetwork() == null) return Ui.tr("Connecting to Wi-Fi\u2026");   // a cable counts too
+        long up = SystemClock.uptimeMillis();
+        if (up - netCheckedAt > 1000) {   // a binder call: once a second, not every frame
+            netCheckedAt = up;
+            netUp = HomeApps.wifiOn || connectivity().getActiveNetwork() != null;   // a cable counts too
+        }
+        if (!netUp) return Ui.tr("Connecting to Wi-Fi\u2026");
         if (shelf.isEmpty()) return Ui.tr("Loading your apps\u2026");
         if (cards.isEmpty()) return Ui.tr("Finding your picks\u2026");
         for (Recs.Pick p : cards) if (recs.backdrop(p) == null) return Ui.tr("Loading the pictures\u2026");
@@ -5609,8 +5631,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(ready, tx, base, noteLine);
             tx += noteLine.measureText(ready);
             lLine.setColor(Ui.alpha(tone(L_INK, WHITE), 0.62f));
-            c.drawText(" \u00b7 ", tx, base, lLine);
-            c.drawText(step, tx + lLine.measureText(" \u00b7 "), base, lLine);
+            float sx = tx + lLine.measureText(" \u00b7 ");
+            if (sx + lLine.measureText(step) <= lineLimit()) {   // a long step (a translation) is left out, not under the buttons
+                c.drawText(" \u00b7 ", tx, base, lLine);
+                c.drawText(step, sx, base, lLine);
+            }
             startupShown = true;
             return;
         }
@@ -5860,8 +5885,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private LinearGradient shimmer;
-    private boolean cardsLoading;   // a card drew its skeleton (or faded its picture in): the cards are redrawn next frame
-    private final HashMap<String, Long> imageAt = new HashMap<>();   // when each card picture first showed: it fades in
+    private boolean cardsLoading;
+    private long loadingSince;   // a card drew its skeleton (or faded its picture in): the cards are redrawn next frame
+    private final java.util.LinkedHashMap<String, Long> imageAt = new java.util.LinkedHashMap<String, Long>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> e) { return size() > 120; }   // the oldest go, not the cards on screen
+    };   // when each card picture first showed: it fades in
     private static final long SHIMMER_MS = 1600, IMAGE_FADE_MS = 320;
 
     /** A card still waiting for its picture: its color, and a soft light sweeping across the screen over it. */
@@ -5887,7 +5915,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         long now = SystemClock.uptimeMillis();
         Long at = imageAt.get(key);
         if (at == null) {
-            if (imageAt.size() > 120) imageAt.clear();
             imageAt.put(key, now);
             cardsLoading = true;
             return 0;

@@ -1112,10 +1112,11 @@ final class Recs {
         }
         List<Pick> list = new ArrayList<>();
         roundRobin(list, new HashSet<>(), groups, 2 * OTHER_SOON * tab.languages.length);
-        if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         // Your watchlist (TMDB's, with what you added here and TMDB hasn't got yet): one title at a time, a failing one skipped.
         int watch = 0;
-        for (String k : Account.watchlist(context)) {
+        List<String> keys = WATCH.equals(otherWhen()) ? new ArrayList<>(Account.watchlist(context)) : new ArrayList<>();   // only on its side
+        java.util.Collections.sort(keys);   // the same 40 every time, not a HashSet's order
+        for (String k : keys) {
             if (watch >= WATCH_MAX) break;
             int colon = k.indexOf(':');
             if (colon <= 0) continue;
@@ -1132,6 +1133,7 @@ final class Recs {
                 AppLog.w("watchlist " + k + ": " + e.getMessage());
             }
         }
+        if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
             if (k != null && k.detailed && x.window.equals(k.window)) {   // keeps its details (not one that came out since: its card said "Coming")
