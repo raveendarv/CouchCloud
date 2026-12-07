@@ -26,7 +26,8 @@ import java.util.concurrent.ExecutorService;
  * switch does.
  */
 final class TvCare {
-    interface Done { void say(String text); }
+    /** `kind`: HomeView.NOTE_DONE, NOTE_INFO or NOTE_ERROR (the notice's icon and color). */
+    interface Done { void say(String text, int kind); }
 
     private static final ExecutorService io = Ui.background(1);
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -45,6 +46,7 @@ final class TvCare {
         Context app = c.getApplicationContext();
         io.execute(() -> {
             String said;
+            int kind = HomeView.NOTE_ERROR;
             try {
                 List<String> pkgs = closable(app);
                 long before = available();
@@ -62,6 +64,7 @@ final class TvCare {
                 try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
                 long freed = Math.max(0, (available() - before) / 1024);
                 AppLog.w("free up memory: " + pkgs.size() + " apps " + (forced ? "closed" : "asked to let go") + ", " + freed + " MB freed");
+                kind = forced ? HomeView.NOTE_DONE : HomeView.NOTE_INFO;
                 said = forced ? Ui.trf("Apps closed · {n} MB freed", "n", freed)
                         : Ui.trf("{n} MB freed. To close every app, accept “Allow USB debugging?” on the TV and try again.", "n", freed);
             } catch (RuntimeException e) {
@@ -71,7 +74,8 @@ final class TvCare {
                 busy = false;
             }
             String text = said;
-            main.post(() -> done.say(text));
+            int k = kind;
+            main.post(() -> done.say(text, k));
         });
     }
 
@@ -87,7 +91,7 @@ final class TvCare {
                 adb.shell(cmd);
             } catch (IOException e) {
                 AppLog.w("turn off: " + e.getMessage());
-                main.post(() -> done.say(Ui.tr("Couldn't do that: accept “Allow USB debugging?” on the TV and try again.")));
+                main.post(() -> done.say(Ui.tr("Couldn't do that: accept “Allow USB debugging?” on the TV and try again."), HomeView.NOTE_ERROR));
             }
         });
     }

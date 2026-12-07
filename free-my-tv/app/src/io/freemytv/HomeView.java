@@ -356,8 +356,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private long toggledAt;
 
     // Toasts
-    private final ArrayDeque<String> toasts = new ArrayDeque<>();
-    private StaticLayout toast;
+    /** A notice's kind: its icon and color (done: green check, info: blue, power: yellow, problem: red). */
+    static final int NOTE_DONE = 0, NOTE_INFO = 1, NOTE_POWER = 2, NOTE_ERROR = 3;
+    private static final String[] NOTE_SYMBOL = {"check", "bell", "power", "bell"};   // as the chosen prototype: a bell for info and problems
+    private static final int[] NOTE_COLOR = {0xFF30D158, 0xFF0A84FF, 0xFFFFD60A, 0xFFFF453A};
+    private final ArrayDeque<Object[]> toasts = new ArrayDeque<>();   // {text, kind}
+    private StaticLayout toast, toastLine;   // the pill's text; the clock line's (it takes the line's place)
+    private int toastKind;
+    private String toastSymbol;   // the notice's own icon (the broom for Free up memory), else its kind's
+    private TextPaint noteLine;
     private long toastAt;
 
     // Frames
@@ -874,6 +881,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         clockMinute = -1;
         updateClock();
         Symbols.warm(getContext(), "bell", 26 * k);
+        for (String sym : new String[] {"check", "bell", "power", "clean"}) {
+            Symbols.warm(getContext(), sym, 26 * k);
+            Symbols.warm(getContext(), sym, 28 * k);
+        }
         layoutShelf();
         layoutStatus();
         layoutDrawer();
@@ -996,7 +1007,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean heroMoving = heroFocus.step(dt);
         boolean topMoving = step(topFocus, dt), cardsMoving = step(cardFocus, dt), wideMoving = step(cardWide, dt);
         boolean slideMoving = slide.step(dt), menuMoving = menu.step(dt) | step(menuFocus, dt);
-        boolean shimmering = cardsLoading && !covered() && !infoOpen;   // the skeletons sweep while the cards show
+        boolean shimmering = (cardsLoading || (startupShown && !startupDone)) && !covered() && !infoOpen;   // skeletons sweep, the start spinner turns
         cardsLoading = false;
         if (shimmering) heroLayer.invalidate();
         boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt)
@@ -2405,8 +2416,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     // MARK: - Toasts
 
-    void showToast(String text) {
-        toasts.add(text);
+    void showToast(String text, int kind) {
+        showToast(text, kind, null);
+    }
+
+    void showToast(String text, int kind, String symbol) {
+        toasts.add(new Object[] {text, kind, symbol});
         announceForAccessibility(text);
         wake();
     }
@@ -2414,35 +2429,84 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Advances the toast queue; returns true while a toast fades in or out (animation). */
     private boolean tickToast(long up) {
         if (toast != null && up - toastAt > TOAST_MS) {
-            toast = null;
+            toast = toastLine = null;
             toastLayer.invalidate();
+            heroLayer.invalidate();
         }
         if (toast == null && toastPaint != null) {
-            String next = toasts.poll();
+            Object[] next = toasts.poll();
             if (next != null) {
-                toast = layout(next);
+                toast = layout((String) next[0]);
+                toastLine = lineLayout((String) next[0]);
+                toastKind = (Integer) next[1];
+                toastSymbol = next[2] != null ? (String) next[2] : NOTE_SYMBOL[toastKind];
                 toastAt = up;
+                heroLayer.invalidate();
             }
         }
         if (toast == null) return false;
         long age = up - toastAt;
         boolean fading = age < 350 || age > TOAST_MS - 450;
-        if (fading) toastLayer.invalidate();
+        if (fading) {
+            toastLayer.invalidate();
+            if (noticeOnLine()) heroLayer.invalidate();   // the notice and the clock line cross-fade there
+        }
         return fading;
     }
 
+    /** The notice takes the clock line's place on the home screen; over a page that hides the line, a pill top right. */
+    private boolean noticeOnLine() {
+        return picksOn() && !covered() && !infoOpen && toastLine != null;
+    }
+
+    private float toastAlpha() {
+        float age = (SystemClock.uptimeMillis() - toastAt) / 1000f;
+        return Math.min(Ui.clamp(age / 0.3f), Ui.clamp((TOAST_MS / 1000f - age) / 0.4f));
+    }
+
+    /** The notice on the clock line: as wide as the room between the title and the buttons, in two smaller lines if it's long. */
+    private StaticLayout lineLayout(String text) {
+        if (noteLine == null || lLine == null) return null;
+        float room = lineLimit() - lineLeft() - 50 * k;
+        if (room < 200 * k) return null;
+        noteLine.setTextSize(32 * k);
+        TextPaint paint = noteLine;
+        if (Layout.getDesiredWidth(text, paint) > room) {   // long: smaller, on two lines
+            paint = new TextPaint(noteLine);
+            paint.setTextSize(25 * k);
+        }
+        int width = (int) Math.min(room, Math.ceil(Layout.getDesiredWidth(text, paint)));
+        return StaticLayout.Builder.obtain(dimDetail(text), 0, text.length(), paint, Math.max(1, width))
+                .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0, 1.05f).setIncludePad(false).build();
+    }
+
+    /** "Apps closed · 232 MB freed": what happened bright, the detail after the first " · " dimmer (it still fades with the paint). */
+    private static CharSequence dimDetail(String text) {
+        int at = text.indexOf(" \u00b7 ");
+        if (at <= 0 || text.length() - at - 3 <= 5) return text;   // a short one ("Watched · 8/10") is the point: bright
+        android.text.SpannableString s = new android.text.SpannableString(text);
+        s.setSpan(new android.text.style.CharacterStyle() {
+            @Override public void updateDrawState(TextPaint tp) {
+                tp.setAlpha(Math.round(tp.getAlpha() * 0.62f));
+                tp.setTypeface(Ui.medium);
+            }
+        }, at, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return s;
+    }
+
     private void drawToast(Canvas c) {
-        if (toast == null) return;
+        if (toast == null || noticeOnLine()) return;
         float age = (SystemClock.uptimeMillis() - toastAt) / 1000f;
         float a = Math.min(Ui.clamp(age / 0.3f), Ui.clamp((TOAST_MS / 1000f - age) / 0.4f));
         if (a <= 0) return;
-        float padX = 28 * k, padY = 18 * k, icon = 26 * k, iconW = Symbols.width(getContext(), "bell", icon);
+        String sym = toastSymbol;
+        float padX = 28 * k, padY = 18 * k, icon = 26 * k, iconW = Symbols.width(getContext(), sym, icon);
         float tw = toast.getWidth() + iconW + 16 * k, th = toast.getHeight();
-        float toastTop = 64 * k - (1 - a) * 16 * k;
-        tmp.set((w - tw) / 2f - padX, toastTop, (w + tw) / 2f + padX, toastTop + th + 2 * padY);
+        float toastTop = 64 * k - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title
+        tmp.set(right - tw - 2 * padX, toastTop, right, toastTop + th + 2 * padY);
         int save = c.saveLayerAlpha(tmp.left - 4, tmp.top - 4, tmp.right + 4, tmp.bottom + 4, Math.round(255 * a));
         scene.glass(c, tmp, Math.min(tmp.height() / 2, 32 * k), SMOKE, 0.55f, 0, 0, 0.02f, 1);
-        Symbols.draw(getContext(), c, "bell", tmp.left + padX + iconW / 2, tmp.centerY(), icon, 0xEBFFFFFF);
+        Symbols.draw(getContext(), c, sym, tmp.left + padX + iconW / 2, tmp.centerY(), icon, NOTE_COLOR[toastKind]);
         c.translate(tmp.left + padX + iconW + 16 * k, tmp.top + padY);
         toast.draw(c);
         c.restoreToCount(save);
@@ -2451,7 +2515,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private StaticLayout layout(String text) {
         int max = Math.round(720 * k);
         int width = (int) Math.min(max, Math.ceil(Layout.getDesiredWidth(text, toastPaint)));
-        return StaticLayout.Builder.obtain(text, 0, text.length(), toastPaint, Math.max(1, width))
+        return StaticLayout.Builder.obtain(dimDetail(text), 0, text.length(), toastPaint, Math.max(1, width))
                 .setMaxLines(2)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .build();
@@ -2475,7 +2539,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 newest = Math.max(newest, at);
             }
             if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
-            if (!fresh.isEmpty()) handler.post(() -> { for (String t : fresh) showToast(t); });
+            if (!fresh.isEmpty()) handler.post(() -> { for (String t : fresh) showToast(t, NOTE_INFO); });
         });
     }
 
@@ -2820,8 +2884,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (it.kind == HomeApps.CLEAN) {
-            showToast(Ui.tr("Closing the apps left open…"));
-            TvCare.clean(getContext(), text -> { if (running) showToast(text); });
+            showToast(Ui.tr("Closing the apps left open…"), NOTE_INFO, "clean");
+            TvCare.clean(getContext(), (text, kind) -> { if (running) showToast(text, kind, kind == NOTE_ERROR ? null : "clean"); });
             return;
         }
         if (it.kind == HomeApps.POWER) {   // sleep first: a stray OK on it costs nothing
@@ -2849,7 +2913,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top),
                 Math.round(r.width()), Math.round(r.height()));
-        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
+        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label), NOTE_ERROR);
     }
 
     // MARK: - Holding OK: All Apps puts the app on the shelf or takes it off; on the shelf, the app is lifted to move
@@ -2911,6 +2975,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (menuPills == OTHERS) {   // New & upcoming: just out and/or coming, then its language
             menuActions.add("when:" + Recs.OUT);
             menuActions.add("when:" + Recs.SOON);
+            menuActions.add("when:" + Recs.WATCH);
             menuActions.add("lang:");
             for (String l : t.languages) menuActions.add("lang:" + l);
         } else {   // Movies, Series: each on or off
@@ -2953,7 +3018,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void togglePill(String a) {
         click.open();
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
-        else recs.setOtherWhen(toggled(recs.otherWhen(), a.substring("when:".length()), Recs.OUT, Recs.SOON));
+        else {
+            String pressed = a.substring("when:".length()), now = recs.otherWhen();
+            // The watchlist is a side of its own: on, it's alone; New releases or Upcoming from it shows that side.
+            if (pressed.equals(Recs.WATCH)) recs.setOtherWhen(now.equals(Recs.WATCH) ? "" : Recs.WATCH);
+            else if (now.equals(Recs.WATCH)) recs.setOtherWhen(pressed);
+            else recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
+        }
         layoutLight();   // the tab's name says what is on; the check marks change the pills' widths
         layoutMenu();
         aim(menuFocus, menuIndex, false);
@@ -2973,7 +3044,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         HomeApps.Item yt = HomeApps.app(YOUTUBE_TV, "YouTube", "https://www.youtube.com/watch?v=" + p.trailer);
         boolean opened = HomeApps.open(activity, yt, this, Math.round(from.left), Math.round(from.top),
                 Math.round(from.width()), Math.round(from.height()));
-        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", "YouTube"));
+        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", "YouTube"), NOTE_ERROR);
     }
 
     /** Stremio is on the TV and the title is out (an upcoming one streams nowhere yet). */
@@ -2989,7 +3060,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         HomeApps.Item st = HomeApps.app(STREMIO, "Stremio", uri);
         boolean opened = HomeApps.open(activity, st, this, Math.round(from.left), Math.round(from.top),
                 Math.round(from.width()), Math.round(from.height()));
-        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", "Stremio"));
+        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", "Stremio"), NOTE_ERROR);
     }
 
     /** Hold OK on a pick: say what you think of it (Feedback), with the TV's own dialog. */
@@ -3048,7 +3119,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         recs.syncSoon();
         heroDirty = searchDirty = true;
         updateCards();   // watched: out of the rows
-        showToast(Ui.trf("Watched · {n}/10", "n", value) + accountNote());
+        showToast(Ui.trf("Watched · {n}/10", "n", value) + accountNote(), NOTE_DONE);
         if (infoOpen) for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);
     }
 
@@ -3256,8 +3327,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.open();
         if (menuPills == POWER_MENU) {
             menuPills = NO_PILLS;
-            showToast(a.equals(TvCare.SLEEP) ? Ui.tr("Going to sleep…") : a.equals(TvCare.RESTART) ? Ui.tr("Restarting…") : Ui.tr("Shutting down…"));
-            TvCare.power(getContext(), a, text -> { if (running) showToast(text); });
+            showToast(a.equals(TvCare.SLEEP) ? Ui.tr("Going to sleep…") : a.equals(TvCare.RESTART) ? Ui.tr("Restarting…") : Ui.tr("Shutting down…"), NOTE_POWER);
+            TvCare.power(getContext(), a, (text, kind) -> { if (running) showToast(text, kind); });
             return;
         }
         if (menuPills == WATCH_MENU) {
@@ -3308,13 +3379,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             else Account.unrate(getContext(), key, p.title);
             Feedback.remove(getContext(), key);
             p.verdict = null;
-            showToast((want ? Ui.tr("Taken off your watchlist") : Ui.tr("Back in your picks")) + accountNote());
+            showToast((want ? Ui.tr("Taken off your watchlist") : Ui.tr("Back in your picks")) + accountNote(), NOTE_INFO);
         } else {
             if (want) Account.want(getContext(), key, p.title, true);
             else Account.rate(getContext(), key, p.title, Outbox.DOWN_RATING);
             Feedback.add(getContext(), recs.item(p), a);
             p.verdict = a;
-            showToast((want ? Ui.tr("Added to your watchlist") : Ui.tr("Removed: it won't be picked again")) + accountNote());
+            showToast((want ? Ui.tr("Added to your watchlist") : Ui.tr("Removed: it won't be picked again")) + accountNote(), want ? NOTE_DONE : NOTE_INFO);
         }
         recs.rerank();
         recs.syncSoon();
@@ -3372,6 +3443,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:10": return Ui.tr("Loved it");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
+            case "when:list": return Ui.tr("Watchlist");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "te": case "hi": case "kn": case "ml": case "ta": case "en": return Ui.tr(Scorer.languageName(action));
@@ -3608,7 +3680,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 text = Ui.trf("Removed from the shelf: {app}", "app", it.label);
             } else {
                 if (shown >= max) {
-                    handler.post(() -> showToast(Ui.tr("The shelf is full. Make room in Free My TV › Shelf.")));
+                    handler.post(() -> showToast(Ui.tr("The shelf is full. Make room in Free My TV › Shelf."), NOTE_ERROR));
                     return;
                 }
                 list.add(it.pkg);
@@ -3617,7 +3689,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Prefs.setShelf(list);   // here, so the next hold reads the new list
             handler.post(() -> {
                 shelfEdited = true;
-                showToast(text);
+                showToast(text, NOTE_DONE);
                 reload();
             });
         });
@@ -3642,7 +3714,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         reorderAt = SystemClock.uptimeMillis();
         moveLift.target = 1;
         click.open();
-        showToast(Ui.tr("← → to move · OK to drop · Back to cancel"));
+        showToast(Ui.tr("← → to move · OK to drop · Back to cancel"), NOTE_INFO);
         retarget(false);    // TalkBack reads "Moving <app>, position i of n"
     }
 
@@ -4128,7 +4200,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Watching.launched(getContext(), p, p.pkgOf(a), p.linkOf(a));
             HomeApps.Item it = HomeApps.app(p.pkgOf(a), Recs.SERVICE_NAME.get(a), p.linkOf(a));
             boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top), Math.round(r.width()), Math.round(r.height()));
-            if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label));
+            if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label), NOTE_ERROR);
         }
     }
 
@@ -4560,7 +4632,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void noVoice(String why) {
         listening = false;
         searchDirty = true;
-        showToast(why);
+        showToast(why, NOTE_ERROR);
         if (searchOpen) {
             sZone = S_FIELD;
             retargetSearch(false);
@@ -4596,7 +4668,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     searchDirty = true;
                     java.util.ArrayList<String> words = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
                     String q = words == null || words.isEmpty() ? heardSoFar : words.get(0).trim();
-                    if (q.isEmpty()) showToast(Ui.tr("Didn't catch that. Try again, or type the name."));
+                    if (q.isEmpty()) showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
                     else heard(q);
                     wake();
                 }
@@ -4610,11 +4682,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         case android.speech.SpeechRecognizer.ERROR_NO_MATCH:
                         case android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                             if (!heardSoFar.isEmpty()) heard(heardSoFar);   // the final answer never came, but words did
-                            else showToast(Ui.tr("Didn't catch that. Try again, or type the name."));
+                            else showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
                             return;
                         case android.speech.SpeechRecognizer.ERROR_NETWORK:
                         case android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                            showToast(Ui.tr("Voice search needs the internet. Type the name instead."));
+                            showToast(Ui.tr("Voice search needs the internet. Type the name instead."), NOTE_ERROR);
                             return;
                         default:   // the service can't record (3: the TV's microphone is off for apps) or is broken
                             if (speechService + 1 < SPEECH_SERVICES.length) {   // the next service: the Assistant's own may do better
@@ -4680,7 +4752,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (request != REQ_VOICE) return;
         java.util.ArrayList<String> words = data == null ? null : data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (result != Activity.RESULT_OK || words == null || words.isEmpty() || words.get(0).trim().isEmpty()) {
-            if (result != Activity.RESULT_CANCELED) showToast(Ui.tr("Didn't catch that. Try again, or type the name."));
+            if (result != Activity.RESULT_CANCELED) showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
             return;
         }
         heard(words.get(0).trim());
@@ -5419,13 +5491,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         String hello = Config.TITLE.trim().isEmpty() ? Ui.tr("For You") : Config.TITLE.trim();
         c.drawText(hello, MARGIN * k - Ui.leftBearing(lTitle, hello), L_TITLE_BASE * k, lTitle);
-        drawClockLine(c, MARGIN * k - Ui.leftBearing(lTitle, hello) + lTitle.measureText(hello) + 44 * k);
+        drawClockLine(c, lineLeft());
         drawSearchTab(c);
         // Text tabs (the selected one in bold, in the main text color); with focus on the tabs, the selected one gets
         // the white pill with a shadow and grows a little (the tvOS focus).
         float focus = Ui.clamp(topFocus[tab].value);
         for (int i = 0; i < nTabs(); i++) {
             RectF r = topRects[i];
+            if (i == tab && focus < 0.99f) {   // focus elsewhere: a soft glass pill still says which tab's picks these are
+                float rr = r.height() / 2, rest = 1 - focus;
+                fill.setShader(null);
+                fill.setColor(Ui.alpha(tone(0xFF000000, 0xFFFFFFFF), tone(0.07f, 0.14f) * rest));
+                c.drawRoundRect(r, rr, rr, fill);
+                border.setColor(Ui.alpha(tone(0xFF000000, 0xFFFFFFFF), tone(0.1f, 0.2f) * rest));
+                c.drawRoundRect(r, rr, rr, border);
+            }
             if (i == tab && focus > 0.01f) {
                 float s = 1 + 0.05f * focus;
                 cell.set(r.centerX() - r.width() * s / 2, r.centerY() - r.height() * s / 2,
@@ -5466,20 +5546,91 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         WIDEST_AT = at.getTimeInMillis();
     }   // the widest time ("10:58 PM"): the date and the weather never move when the time changes
 
+    private Paint spin;
+    private boolean startupDone, startupShown;
+    private static final long STARTUP_MS = 300_000;   // only in the first minutes after a power on
+
+    /**
+     * While the TV is starting, what the home screen still waits for (Wi-Fi, the apps, the picks, their pictures), or null
+     * once all is in: then never again in this process (the time takes its place for good).
+     */
+    private String startupStep() {
+        if (startupDone) return null;
+        if (SystemClock.elapsedRealtime() > STARTUP_MS || !picksOn()) return finishStartup();
+        if (!startupShown) handler.post(this::wake);   // the spinner turns from its first frame
+        if (!HomeApps.wifiOn && connectivity().getActiveNetwork() == null) return Ui.tr("Connecting to Wi-Fi\u2026");   // a cable counts too
+        if (shelf.isEmpty()) return Ui.tr("Loading your apps\u2026");
+        if (cards.isEmpty()) return Ui.tr("Finding your picks\u2026");
+        for (Recs.Pick p : cards) if (recs.backdrop(p) == null) return Ui.tr("Loading the pictures\u2026");
+        return finishStartup();
+    }
+
+    private String finishStartup() {
+        startupDone = true;
+        if (startupShown) heroLayer.invalidate();   // the time comes back
+        return null;
+    }
+
+    private float lineLeft() {
+        String hello = Config.TITLE.trim().isEmpty() ? Ui.tr("For You") : Config.TITLE.trim();
+        return MARGIN * k - Ui.leftBearing(lTitle, hello) + lTitle.measureText(hello) + 44 * k;
+    }
+
+    private float lineLimit() {
+        return lightButtons.isEmpty() ? CONTENT_R * k : topRects[TABS].left - 40 * k;
+    }
+
     /** After the title: the time · the date · the weather now, on the title's middle; left out where it would reach the buttons. */
     private void drawClockLine(Canvas c, float x) {
         if (lLine == null) {
             lLine = Ui.text(Ui.medium, 32 * k, 0xFFFFFFFF);
             lLine.setFontFeatureSettings("tnum");   // every digit as wide as the others
+            noteLine = new TextPaint(Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF));
         }
+        float note = toastLine != null && noticeOnLine() ? toastAlpha() : 0, keep = 1 - note;
+        String step = note > 0.001f ? null : startupStep();
+        if (step != null) {   // the TV is starting: a spinner, "Getting your TV ready" and what it waits for, in the time's place
+            float mid0 = L_TITLE_BASE * k - Ui.cap(lTitle) / 2, r = 12 * k;
+            if (spin == null) {
+                spin = new Paint(Paint.ANTI_ALIAS_FLAG);
+                spin.setStyle(Paint.Style.STROKE);
+                spin.setStrokeCap(Paint.Cap.ROUND);
+            }
+            spin.setStrokeWidth(3 * k);
+            spin.setColor(Ui.alpha(tone(L_INK, WHITE), 0.22f));
+            c.drawCircle(x + 14 * k, mid0, r, spin);
+            spin.setColor(tone(L_INK, WHITE));
+            tmp.set(x + 14 * k - r, mid0 - r, x + 14 * k + r, mid0 + r);
+            c.drawArc(tmp, (SystemClock.uptimeMillis() % 900) * 0.4f, 90, false, spin);
+            noteLine.setTextSize(32 * k);
+            noteLine.setColor(tone(L_INK, WHITE));
+            String ready = Ui.tr("Getting your TV ready");
+            float tx = x + 44 * k, base = mid0 + Ui.halfCap(noteLine);
+            c.drawText(ready, tx, base, noteLine);
+            tx += noteLine.measureText(ready);
+            lLine.setColor(Ui.alpha(tone(L_INK, WHITE), 0.62f));
+            c.drawText(" \u00b7 ", tx, base, lLine);
+            c.drawText(step, tx + lLine.measureText(" \u00b7 "), base, lLine);
+            startupShown = true;
+            return;
+        }
+        if (note > 0.001f) {   // the notice in the line's place: its kind's icon, then its words
+            float mid0 = L_TITLE_BASE * k - Ui.cap(lTitle) / 2, rise = (1 - note) * 8 * k;
+            Symbols.draw(getContext(), c, toastSymbol, x + 15 * k, mid0 + rise, 28 * k, Ui.alpha(NOTE_COLOR[toastKind], note));
+            toastLine.getPaint().setColor(Ui.alpha(tone(L_INK, WHITE), note));
+            c.save();
+            c.translate(x + 50 * k, mid0 + rise - toastLine.getHeight() / 2f);
+            toastLine.draw(c);
+            c.restore();
+        }
+        if (keep <= 0.001f) return;
         float base = L_TITLE_BASE * k - (Ui.cap(lTitle) - Ui.cap(lLine)) / 2, mid = base - Ui.cap(lLine) / 2;
         float sep = lLine.measureText(" \u00b7 "), sym = lineSymbol == null ? 0 : 34 * k + 8 * k;
         if (lineClockW == 0) lineClockW = lLine.measureText(lineWidest);
         float clockW = Math.max(lineClockW, lLine.measureText(lineClock));
         float width = clockW + sep + lLine.measureText(lineDate) + (lineSymbol == null ? 0 : sep + sym + lLine.measureText(lineTemp));
-        float limit = lightButtons.isEmpty() ? CONTENT_R * k : topRects[TABS].left - 40 * k;
-        if (lineClock.isEmpty() || x + width > limit) return;
-        int ink = tone(L_INK, WHITE), dim = Ui.alpha(ink, 0.62f);
+        if (lineClock.isEmpty() || x + width > lineLimit()) return;
+        int ink = Ui.alpha(tone(L_INK, WHITE), keep), dim = Ui.alpha(tone(L_INK, WHITE), 0.62f * keep);
         lLine.setColor(ink);
         c.drawText(lineClock, x, base, lLine);
         x += clockW;
@@ -6086,7 +6237,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (p != null) Watching.launched(getContext(), p, e.pkg, e.uri);   // the session that follows is this title again
         HomeApps.Item it = HomeApps.app(e.pkg, e.app, e.uri);
         boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top), Math.round(r.width()), Math.round(r.height()));
-        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", e.app));
+        if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", e.app), NOTE_ERROR);
     }
 
     /** The shelf's item for an app, when it is there with its logo and brand colors (the nameless card borrows its look). */
@@ -6118,7 +6269,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void removeWatch(Watching.Entry e) {
         watching.hide(e);
-        showToast(Ui.trf("Removed from Continue Watching: {title}", "title", e.shownTitle()));
+        showToast(Ui.trf("Removed from Continue Watching: {title}", "title", e.shownTitle()), NOTE_DONE);
         updateWatching();
     }
 

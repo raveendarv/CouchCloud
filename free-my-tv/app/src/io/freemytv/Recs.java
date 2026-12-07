@@ -402,8 +402,8 @@ final class Recs {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
-            if (!otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language...
-            if (!when.isEmpty() && !when.equals(p.window)) continue;                      // ...and its side (just out, or coming)
+            if (tab.other && !WATCH.equals(when) && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language...
+            if (tab.other && (when.isEmpty() ? WATCH.equals(p.window) : !when.equals(p.window))) continue;   // ...and its side (both: not the watchlist)
             if (!language.isEmpty() && !p.lang.equals(language)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
             // Whether its details are in doesn't matter here: the row must not change as they arrive (they fill the card in
@@ -543,6 +543,7 @@ final class Recs {
      */
     void turn(Tabs.Tab tab) {
         if (tab == null) return;
+        if (tab.other && WATCH.equals(otherWhen())) listAts.remove(tab.id);   // OK on the Watchlist tab: fetched again, now
         int n = turnOf(tab) + 1;
         turns.put(tab.id, n);
         cache.edit().putInt("turn:" + tab.id, n).apply();
@@ -1061,7 +1062,8 @@ final class Recs {
     /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
     private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
     /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
-    static final String SOON = "soon", OUT = "out";
+    static final String SOON = "soon", OUT = "out", WATCH = "list";   // WATCH: your TMDB watchlist, a side of its own
+    private static final int WATCH_MAX = 40;
 
     /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
     String otherWhen() {
@@ -1070,6 +1072,7 @@ final class Recs {
 
     void setOtherWhen(String when) {
         cache.edit().putString("otherWhen", when).apply();
+        if (WATCH.equals(when)) listAts.remove("other");   // the watchlist as it is now (a title added a minute ago too)
         chosen();
     }
 
@@ -1110,6 +1113,25 @@ final class Recs {
         List<Pick> list = new ArrayList<>();
         roundRobin(list, new HashSet<>(), groups, 2 * OTHER_SOON * tab.languages.length);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
+        // Your watchlist (TMDB's, with what you added here and TMDB hasn't got yet): one title at a time, a failing one skipped.
+        int watch = 0;
+        for (String k : Account.watchlist(context)) {
+            if (watch >= WATCH_MAX) break;
+            int colon = k.indexOf(':');
+            if (colon <= 0) continue;
+            String kind = k.substring(0, colon);
+            try {
+                List<Pick> one = new ArrayList<>();
+                add(one, get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang()), kind, "", false, java.util.Collections.<String>emptySet());
+                for (Pick x : one) {
+                    x.window = WATCH;
+                    list.add(x);
+                    watch++;
+                }
+            } catch (Exception e) {
+                AppLog.w("watchlist " + k + ": " + e.getMessage());
+            }
+        }
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
             if (k != null && k.detailed && x.window.equals(k.window)) {   // keeps its details (not one that came out since: its card said "Coming")

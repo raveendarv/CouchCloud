@@ -162,7 +162,8 @@ final class Backdrop {
         Canvas c = new Canvas(out);
         if (forLight) {
             // Light design: everything comes from the photo without scrims (the lightened and darkened versions later).
-            Bitmap wide = card(out, WIDE_W, WIDE_H), tall = card(out, TALL_W, TALL_H);
+            float[] focus = subject(out);   // the faces: the cards are cut around them, not around the middle
+            Bitmap wide = card(out, WIDE_W, WIDE_H, focus), tall = card(out, TALL_W, TALL_H, focus);
             int[] frost = reduce(out, FW, FH, 3, 3);
             int[] glass = reduce(out, GW, GH, 2, 2);
             if (own) {
@@ -247,8 +248,8 @@ final class Backdrop {
     }
 
     /** The center of the photo at the card's aspect ratio, filtered down to the exact size. */
-    private static Bitmap card(Bitmap full, int w, int h) {
-        Bitmap b = center(full, (float) w / h);
+    private static Bitmap card(Bitmap full, int w, int h, float[] focus) {
+        Bitmap b = around(full, (float) w / h, focus == null ? UPPER : focus);
         Bitmap out = Ui.downscale(b, w, h);
         if (b != full && b != out) b.recycle();
         return out == full ? gpu(full.copy(Bitmap.Config.ARGB_8888, false)) : gpu(out);
@@ -259,6 +260,64 @@ final class Backdrop {
         int cw = Math.min(b.getWidth(), Math.round(b.getHeight() * ratio));
         int ch = Math.min(b.getHeight(), Math.round(cw / ratio));
         return Bitmap.createBitmap(b, (b.getWidth() - cw) / 2, (b.getHeight() - ch) / 2, cw, ch);
+    }
+
+    /** No face found: the middle across, but a wide card keeps the top (heads sit high in a film's stills). */
+    private static final float[] UPPER = {0.5f, 0.3f};
+
+    /** The part of the image at that aspect ratio centered on (fx, fy) (0 to 1), kept inside the image. */
+    static Bitmap around(Bitmap b, float ratio, float[] focus) {
+        int cw = Math.min(b.getWidth(), Math.round(b.getHeight() * ratio));
+        int ch = Math.min(b.getHeight(), Math.round(cw / ratio));
+        int x = Math.round(focus[0] * b.getWidth() - cw / 2f), y = Math.round(focus[1] * b.getHeight() - ch / 2f);
+        x = Math.max(0, Math.min(b.getWidth() - cw, x));
+        y = Math.max(0, Math.min(b.getHeight() - ch, y));
+        return Bitmap.createBitmap(b, x, y, cw, ch);
+    }
+
+    /**
+     * Where the people are, as {x, y} from 0 to 1, or null (no face found: the middle, as before). Android's face
+     * detector on a small copy (~50 ms): the biggest face, and the others that fit beside it in a tall card's width.
+     */
+    static float[] subject(Bitmap full) {
+        try {
+            // 720 across: at 480 the faces of people standing in a wide shot (~15 px) went unseen.
+            int sw = 720, sh = Math.max(2, Math.round(720f * full.getHeight() / full.getWidth()) & ~1);
+            Bitmap small = Bitmap.createScaledBitmap(full, sw, sh, true);
+            Bitmap rgb = small.copy(Bitmap.Config.RGB_565, false);   // the detector reads only RGB_565
+            if (small != full) small.recycle();
+            android.media.FaceDetector.Face[] faces = new android.media.FaceDetector.Face[6];
+            int n = new android.media.FaceDetector(sw, sh, faces.length).findFaces(rgb, faces);
+            rgb.recycle();
+            android.graphics.PointF mid = new android.graphics.PointF();
+            android.media.FaceDetector.Face big = null;
+            for (int i = 0; i < n; i++) {
+                if (faces[i].confidence() < 0.4f) continue;
+                if (big == null || faces[i].eyesDistance() > big.eyesDistance()) big = faces[i];
+            }
+            if (big == null) return null;
+            big.getMidPoint(mid);
+            // A tall card shows ~43% of a 16:9 photo's width: the faces within that of the biggest one come along.
+            float reach = sw * (float) TALL_W / TALL_H * sh / sw * 0.5f, lo = mid.x, hi = mid.x, ys = 0;
+            int used = 0;
+            for (int i = 0; i < n; i++) {
+                if (faces[i].confidence() < 0.4f) continue;
+                faces[i].getMidPoint(mid);
+                float l = Math.min(lo, mid.x), h = Math.max(hi, mid.x);
+                if (h - l > 2 * reach - faces[i].eyesDistance() * 2) continue;
+                lo = l;
+                hi = h;
+                ys += mid.y;
+                used++;
+            }
+            // Down: the face a little above the window's middle, and never past 40% (the window still reaches ~76%, so a
+            // low face shows): a false face low in a drawn scene (Hexed) cut off the real heads at the top.
+            float fx = (lo + hi) / 2 / sw, fy = Math.min(0.4f, (used == 0 ? 0.3f : ys / used / sh) + 0.08f);
+            AppLog.w("cards cut around " + used + " of " + n + " faces at " + Math.round(fx * 100) + "%, " + Math.round(fy * 100) + "%");
+            return new float[] {fx, fy};
+        } catch (RuntimeException | OutOfMemoryError e) {
+            return null;
+        }
     }
 
     /** Copies it to GPU memory (cheap to draw; the process doesn't keep the pixels). */
