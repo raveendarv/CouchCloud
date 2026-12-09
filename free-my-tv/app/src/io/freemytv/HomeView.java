@@ -234,6 +234,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Bitmap infoPhoto;   // the title's photo, full screen (decoded when the page opens, dropped once it closes)
     private long infoPhotoAt;   // when it came: it fades in (the card's picture, cropped otherwise, made it jump)
     private boolean infoPhotoComing;
+    private long infoPhotoWaitSince;   // a search result's photo is downloading (0: not waiting): a skeleton stands in
     private static final long PHOTO_FADE_MS = 280;
     private final Path brandPath = new Path();
     private LinearGradient infoScrimLeft, infoScrimBottom;   // the photo fades into black behind the words and the row
@@ -818,6 +819,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         wake();
         updatePicks();
         updateResults();
+        if (infoOpen && infoPick != null && infoPhoto == null && !infoPhotoComing && infoPhotoWaitSince != 0 && recs.readyImage(infoPick) != null) loadInfoPhoto(infoPick);   // the download finished
         if (infoOpen || menuOpen) toastLayer.invalidate();   // a title's picture or details came in
     }
 
@@ -1014,7 +1016,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         cardsLoading = false;
         if (shimmering) heroLayer.invalidate();
         boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt)
-                | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40);
+                | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
+                | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000);
         if (!infoOpen && info.value <= 0.001f) infoPhoto = null;   // faded out: its GPU memory goes
         if (wideMoving) layoutCards();
         if (topMoving) status.invalidate();
@@ -3123,7 +3126,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         heroDirty = searchDirty = true;
         updateCards();   // watched: out of the rows
         showToast(Ui.trf("Watched · {n}/10", "n", value) + accountNote(), NOTE_DONE);
-        if (infoOpen) for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);
+        if (infoOpen) layoutInfoPills();
     }
 
     private void openMenu(Recs.Pick p, RectF base) {
@@ -3156,6 +3159,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void layoutMenu() {
         float w1 = L_BUTTON * k, h1 = L_BUTTON * k, gap = L_BUTTON_GAP * k;
         int n = menuActions.size();
+        if (menuPills == NO_PILLS) w1 = h1 = 60 * k;   // the card's round buttons: smaller, so the row stays above the shelf
         if (menuPills == POWER_MENU) {   // centered on the screen, a little above the middle (the labels go under)
             float d = P_BUTTON * k, x = (w - n * d - (n - 1) * P_GAP * k) / 2, top = h * 0.42f - d / 2;
             for (int i = 0; i < n; i++, x += d + P_GAP * k) menuRects[i].set(x, top, x + d, top + d);
@@ -3192,7 +3196,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < n; i++) width += (pills ? lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k : w1) + (i > 0 ? pillGap(i, gap) : 0);
         // A card's row sits under the card: the focused entry's name, then the row.
         float left = Math.max(MARGIN * k, Math.min(CONTENT_R * k - width, menuCard.centerX() - width / 2));
-        float cy = menuCard.bottom + (pills ? 56 : 104) * k;
+        float cy = menuCard.bottom + (pills ? 56 : 46) * k;
         if (menuPills == WATCH_MENU) cy = menuCard.top - 56 * k;   // the card is at the foot of the screen: its pill sits above it
         float x = left;
         for (int i = 0; i < n; i++) {
@@ -3629,12 +3633,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         lTip.setColor(was);
     }
 
-    /** The focused entry's name, between the card and the row (under the row it ran into the shelf), white on the dim. */
+    /** The focused entry's name, under the card's row of buttons, white on the dim. */
     private void menuTip(Canvas c, String label, float f, float rise) {
         int was = lTip.getColor();
         lTip.setColor(0xFFFFFFFF);
         lTip.setAlpha(Math.round(255 * f));
-        c.drawText(label, menuCard.centerX(), menuCard.bottom + rise + 46 * k, lTip);
+        c.drawText(label, menuCard.centerX(), menuRects[0].bottom + rise + 30 * k, lTip);
         lTip.setColor(was);
     }
 
@@ -3958,7 +3962,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
         infoDirector = fitNames(directors, p.kind.equals("movie") ? "Directed by {name}" : "Created by {name}", iMeta, width);
         infoCast = fitNames(p.cast.isEmpty() ? new String[0] : p.cast.split(", "), "Cast: {names}", iMeta, width);
-        for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);
         infoPills[0] = p.scoreText.isEmpty() ? "" : p.scoreText + " TMDB";
         infoPills[1] = p.imdbText.isEmpty() ? "" : p.imdbVotes > 0 ? p.imdbText + " (" + p.votesText() + ")" : p.imdbText;
         infoPills[2] = p.tomatoText.isEmpty() ? "" : p.tomatoText + (p.certifiedFresh ? " " + Ui.tr("Certified Fresh") : " Rotten Tomatoes");
@@ -3972,14 +3975,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         infoScrimLeft = new LinearGradient(0, 0, w * 0.68f, 0, new int[] {0xFF000000, 0xF2000000, 0x00000000}, new float[] {0, 0.5f, 1}, Shader.TileMode.CLAMP);
         infoScrimBottom = new LinearGradient(0, h * 0.5f, 0, h, new int[] {0x00000000, 0xD9000000, 0xFF000000}, new float[] {0, 0.6f, 1}, Shader.TileMode.CLAMP);
         // Google TV's way: the actions as outlined pills, and under "Watch on" the services' tiles (Stremio's too).
-        float x = left, gap = 14 * k;
-        for (int i = 0; i < infoActions.size(); i++) {
-            if (infoRow(i) != 0) continue;
-            float wi1 = 22 * k + 28 * k + 10 * k + iChip.measureText(infoLabels[i] == null ? "" : infoLabels[i]) + 24 * k;
-            infoRects[i].set(x, I_CHIPS_TOP * k, x + wi1, (I_CHIPS_TOP + I_CHIP_H) * k);
-            x += wi1 + gap;
-        }
-        x = left;
+        layoutInfoPills();
+        float x = left;
         float tilesTop = (I_CHIPS_TOP + I_CHIP_H + 100) * k;
         for (int i = 0; i < infoActions.size(); i++) {
             if (infoRow(i) != 1) continue;
@@ -3989,6 +3986,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (String symbol : new String[] {"trailer", "play", "add", "bookmark", "hide", "check"}) {
             Symbols.warm(getContext(), symbol, 27 * k);
             Symbols.warm(getContext(), symbol, 27 * k * 1.1f);
+        }
+    }
+
+    /** The pills' labels and where the row's pills sit: a label that grows ("Watched · 8/10") pushes the next one along. */
+    private void layoutInfoPills() {
+        float x = MARGIN * k, gap = 14 * k;
+        for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);
+        for (int i = 0; i < infoActions.size(); i++) {
+            if (infoRow(i) != 0) continue;
+            float wi1 = 22 * k + 28 * k + 10 * k + iChip.measureText(infoLabels[i] == null ? "" : infoLabels[i]) + 24 * k;
+            infoRects[i].set(x, I_CHIPS_TOP * k, x + wi1, (I_CHIPS_TOP + I_CHIP_H) * k);
+            x += wi1 + gap;
         }
     }
 
@@ -4074,6 +4083,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         infoPhoto = null;
         java.io.File f = recs.readyImage(p);
         infoPhotoComing = f != null;
+        infoPhotoWaitSince = f == null && p.backdrop != null ? SystemClock.uptimeMillis() : 0;
         if (f == null) return;
         int sw = Backdrop.W, sh = Backdrop.H;
         LOADER.execute(() -> {
@@ -4210,7 +4220,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             openRatingMenu(p, r);
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
             verdict(p, a.equals(REMIND) ? Feedback.UP : a);
-            for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);   // "· given" follows
+            layoutInfoPills();   // "· given" follows
             toastLayer.invalidate();
         } else {   // one of its services: that app, on the title's page when there is a link
             Watching.launched(getContext(), p, p.pkgOf(a), p.linkOf(a));
@@ -4241,7 +4251,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             imagePaint.setAlpha(Math.round(255 * Ui.clamp((SystemClock.uptimeMillis() - infoPhotoAt) / (float) PHOTO_FADE_MS)));
             c.drawBitmap(infoPhoto, null, screen, imagePaint);
             imagePaint.setAlpha(255);
-        } else if (!infoPhotoComing) {   // no photo on disk (a search result): its picture
+        } else if (!infoPhotoComing && infoPhotoWaitSince != 0 && SystemClock.uptimeMillis() - infoPhotoWaitSince < 20_000) {
+            boolean loading = cardsLoading;   // the skeleton sets it for the card rows' shimmer
+            drawSkeleton(c, screen, 0, true);
+            cardsLoading = loading;
+        } else if (!infoPhotoComing) {   // no photo on disk and none coming (a failed download): the card's picture
             Backdrop b = recs.backdrop(p);
             Recs.Thumb t = b == null || b.wide == null ? recs.thumb(p) : null;
             if (b != null && b.wide != null) roundImageCover(c, b.wide, b.wideShader, screen, 0);
@@ -5894,8 +5908,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** A card still waiting for its picture: its color, and a soft light sweeping across the screen over it. */
     private void drawSkeleton(Canvas c, RectF cell, float r) {
+        drawSkeleton(c, cell, r, false);
+    }
+
+    /** `dark`: the night shade whatever the time (the Info page is black: a light gray would wash it out). */
+    private void drawSkeleton(Canvas c, RectF cell, float r, boolean dark) {
         fill.setShader(null);
-        fill.setColor(tone(0xFFDADADF, 0xFF2C2C2E));
+        fill.setColor(dark ? 0xFF2C2C2E : tone(0xFFDADADF, 0xFF2C2C2E));
         c.drawRoundRect(cell, r, r, fill);
         if (shimmer == null) shimmer = new LinearGradient(0, 0, 1, 0, new int[] {0x00FFFFFF, 0xFFFFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
         float band = 520 * k, phase = (SystemClock.uptimeMillis() % SHIMMER_MS) / (float) SHIMMER_MS;
@@ -5903,7 +5922,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         shaderMatrix.postTranslate(-band + phase * (w + 2 * band) - band / 2, 0);   // one sweep for the whole row
         shimmer.setLocalMatrix(shaderMatrix);
         fill.setShader(shimmer);
-        fill.setAlpha(Math.round(255 * tone(0.55f, 0.09f)));
+        fill.setAlpha(Math.round(255 * (dark ? 0.09f : tone(0.55f, 0.09f))));
         c.drawRoundRect(cell, r, r, fill);
         fill.setShader(null);
         fill.setAlpha(255);
@@ -5979,7 +5998,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     /**
-     * The round buttons (Live TV, HDMI Inputs and Settings by default): icon-only glass circles (light by day, smoked at
+     * The round buttons (Turn off, Free up memory, Wi-Fi and Settings by default): icon-only glass circles (light by day, smoked at
      * night); the focused one turns white with a dark icon (the tvOS focus) and its name appears below it.
      */
     private void drawLightButtons(Canvas c) {

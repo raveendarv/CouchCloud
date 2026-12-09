@@ -238,12 +238,12 @@ final class HomeApps {
     // MARK: - Top buttons (the round ones at the top right)
 
     static final String TOP_LIVE = "live", TOP_INPUTS = "inputs", TOP_SETTINGS = "settings", TOP_CLEAN = "clean", TOP_POWER = "power", TOP_WIFI = "wifi";
-    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
+    static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
     /** Every button Top Buttons offers: the default ones and HDMI Inputs (the drawer has the inputs too). */
     static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_INPUTS, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
     static final int MAX_TOP = TOP_ALL.size();
 
-    /** The keys of the top buttons, in order (Settings > Top Buttons; by default Live TV, HDMI Inputs, Settings). */
+    /** The keys of the top buttons, in order (Settings > Top Buttons; by default Turn off, Free up memory, Wi-Fi, Settings). */
     static List<String> topButtonKeys() {
         List<String> saved = Prefs.topButtons();
         if (saved == null) return TOP_DEFAULT;
@@ -260,6 +260,7 @@ final class HomeApps {
             if (format < 3) {   // the TV-care buttons first: Turn off, Free up memory, Wi-Fi, Settings (in the slots they had)
                 reorder(keys, java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
             }
+            if (format < 4) keys.remove(TOP_LIVE);   // Live TV is no longer a default (the drawer has it; Top Buttons can add it back)
             Prefs.setTopButtons(keys);
         }
         return keys;

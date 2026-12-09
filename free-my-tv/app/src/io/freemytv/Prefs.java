@@ -200,7 +200,7 @@ final class Prefs {
      * Which buttons the saved list has been offered: 1 = Free up memory and Turn off, 2 = Wi-Fi in the place of HDMI
      * Inputs. A list saved before one of them existed gets it once (HomeApps.topButtonKeys); Top Buttons takes it off.
      */
-    static final int TOP_FORMAT = 3;   // 3: reordered once, Turn off first
+    static final int TOP_FORMAT = 4;   // 3: reordered once, Turn off first; 4: Live TV taken off once
 
     static int topFormat() {
         return sp().getInt("topFormat", sp().getBoolean("topCare", false) ? 1 : 0);
