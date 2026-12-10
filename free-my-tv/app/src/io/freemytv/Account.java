@@ -136,7 +136,7 @@ final class Account {
 
     static Set<String> watchlist(Context c) {
         synchronized (lock) {
-            return new HashSet<>(load(c).watchlist);
+            return new java.util.LinkedHashSet<>(load(c).watchlist);   // in the order added
         }
     }
 
@@ -245,11 +245,11 @@ final class Account {
             }
             try {
                 Map<String, Double> rated = new HashMap<>();
-                Set<String> watchlist = new HashSet<>(), favorites = new HashSet<>();
+                Set<String> watchlist = new java.util.LinkedHashSet<>(), favorites = new HashSet<>();
                 for (String kind : new String[] {"movie", "tv"}) {
                     for (String what : new String[] {"rated", "watchlist", "favorites"}) {
                         for (int page = 1, pages = 1; page <= pages && page <= 50; page++) {
-                            JSONObject r = get(t, API4 + "/account/" + t.accountId + "/" + kind + "/" + what + "?page=" + page);
+                            JSONObject r = get(t, API4 + "/account/" + t.accountId + "/" + kind + "/" + what + "?sort_by=created_at.asc&page=" + page);
                             pages = r.optInt("total_pages", 1);
                             JSONArray a = r.optJSONArray("results");
                             for (int i = 0; a != null && i < a.length(); i++) {

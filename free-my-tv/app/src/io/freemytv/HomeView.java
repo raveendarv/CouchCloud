@@ -139,6 +139,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final String REMOVE_WATCH = "remove-watch";
     private static final int WATCH_MENU = 6;   // menuPills: a Continue Watching card's hold menu (one pill: remove)
     private static final int POWER_MENU = 7;   // menuPills: Turn off's choices, big round buttons in the middle of the screen
+    private static final int SEARCH_KIND = 8, SEARCH_LANG = 9;   // menuPills: the Search page's drop-downs, one pill per row under their pill
     private static final float P_BUTTON = 132, P_GAP = 280;   // centers ~410 px apart: the longest hint fits between them
     private Watching.Entry menuEntry;
     // Search page (the remote's Assistant button, or the magnifier left of the tabs), on the sheet layer: a glass
@@ -146,8 +147,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int SEARCH_SLOT = TABS + HomeApps.MAX_TOP;   // the magnifier's slot in topFocus/topRects
     private static int tabsChoices = -1;   // the selected tab's name carries its window or language: made again when they change (Recs.choices)
     private static int tabsSelected = -1;
-    private static final int S_FIELD = 0, S_MIC = 1, S_RESULTS = 2, S_CLEAR = 3;   // Clear: right of the mic, while there is something to clear
-    private static final float S_FIELD_W = 1180, S_FIELD_TOP = 112, S_FIELD_H = 80, S_GRID_TOP = 290;
+    private static final int S_FIELD = 0, S_MIC = 1, S_RESULTS = 2, S_CLEAR = 3, S_KIND = 4, S_LANG = 5, S_RECENT = 6;   // Clear: right of the mic, while there is something to clear; KIND, LANG: the filters, between the field and the mic
+    // The field and the mic span the grid's width, so the drop-downs and the count line up with it.
+    private static final float S_FIELD_W = 1580, S_PILL_H = 60, S_FIELD_TOP = 104, S_FIELD_H = 80, S_GRID_TOP = 360;
     /** Results: 4 cards of 390 × 219 a row (the pictures are 384 × 216: drawn nearly pixel for pixel), the title and a
      *  second line under each, left aligned like the home cards; two rows fit, the rest scroll. */
     private static final float S_W = 390, S_H = 219, S_GAP = 40, S_ROW = 345, S_RADIUS = 20;
@@ -260,14 +262,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int sZone = S_FIELD, sIndex;
     private List<Recs.Pick> results = new ArrayList<>();
     private Spring[] resultFocus = new Spring[0];
-    private final Spring fieldFocus = new Spring(0.3f, 0.82f, 0), micFocus = new Spring(0.3f, 0.82f, 0), clearFocus = new Spring(0.3f, 0.82f, 0);
+    private final Spring fieldFocus = new Spring(0.3f, 0.82f, 0), micFocus = new Spring(0.3f, 0.82f, 0), clearFocus = new Spring(0.3f, 0.82f, 0),
+            kindFocus = new Spring(0.3f, 0.82f, 0), langFocus = new Spring(0.3f, 0.82f, 0);
+    /** The Search page's recent searches (pills while the field is empty), their places and focus. */
+    private List<String> recents = new ArrayList<>();
+    private final RectF[] recentRects = new RectF[6];
+    private final Spring[] recentFocus = new Spring[6];
+    {
+        for (int i = 0; i < recentRects.length; i++) {
+            recentRects[i] = new RectF();
+            recentFocus[i] = new Spring(0.3f, 0.82f, 0);
+        }
+    }
     private final Spring sScroll = new Spring(0.34f, 1f, 0);
     /** 1 while the focus is among the results (they show in full), 0.65 while it is on the field or the mic (they wait, dimmer). */
     private final Spring resultsLit = new Spring(0.3f, 0.9f, 0.65f);
-    private final RectF fieldRect = new RectF(), micRect = new RectF(), clearRect = new RectF(), resultCell = new RectF();
+    private final RectF fieldRect = new RectF(), micRect = new RectF(), clearRect = new RectF(), kindRect = new RectF(), langRect = new RectF(), resultCell = new RectF();
     private Field field;   // what the TV's keyboard types into (never visible: the field is drawn by hand)
     private String[] resultLabels, resultMetas;
-    private Paint sQuery, sHint;
+    private Paint sQuery, sHint, sPill;
     private TextPaint sMeta, sTitle;
     private final Runnable runSearch = new Runnable() {
         @Override public void run() { recs.search(field.getText().toString()); }
@@ -974,6 +987,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (infoPick != null) layoutInfo();
         sQuery = Ui.text(Ui.medium, 32 * k, 0xEBFFFFFF);
         sHint = Ui.text(Ui.medium, 32 * k, 0x80FFFFFF);
+        sPill = Ui.text(Ui.medium, 28 * k, 0xEBFFFFFF);
         sMeta = new TextPaint(Ui.text(Ui.medium, 22 * k, 0x99FFFFFF));
         sTitle = new TextPaint(Ui.text(Ui.semibold, 27 * k, 0xD9FFFFFF));
         sTitle.setLetterSpacing(0.01f);
@@ -1027,7 +1041,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean drawerItemsMoving = step(drawerFocus, dt);
         boolean watchMoving = step(watchFocus, dt) | watchScroll.step(dt);
         boolean peekMoving = peek.step(dt);
-        boolean gridMoving = step(gridFocus, dt) | scroll.step(dt) | step(resultFocus, dt) | fieldFocus.step(dt) | micFocus.step(dt) | clearFocus.step(dt) | sScroll.step(dt) | resultsLit.step(dt);
+        boolean gridMoving = step(gridFocus, dt) | scroll.step(dt) | step(resultFocus, dt) | fieldFocus.step(dt) | micFocus.step(dt) | clearFocus.step(dt) | kindFocus.step(dt) | langFocus.step(dt) | step(recentFocus, dt) | sScroll.step(dt) | resultsLit.step(dt);
         boolean drawerMoving = drawer.step(dt);
         boolean sheetMoving = sheet.step(dt);
         boolean toastFading = tickToast(up);
@@ -3053,9 +3067,29 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", "YouTube"), NOTE_ERROR);
     }
 
-    /** Stremio is on the TV and the title is out (an upcoming one streams nowhere yet). */
+    /**
+     * Stremio is on the TV, the title is out (an upcoming one streams nowhere yet) and one of your add-ons lists a stream
+     * for it. Not asked yet: asked now, and the page gets Stremio when the answer is yes (or can't be told).
+     */
     private boolean streamable(Recs.Pick p) {
-        return !p.upcoming() && HomeApps.launchIntent(activity.getPackageManager(), STREMIO) != null;
+        if (p.upcoming() || HomeApps.launchIntent(activity.getPackageManager(), STREMIO) == null) return false;
+        Integer known = StremioStreams.known(p);
+        if (known == null) {
+            StremioStreams.check(p, answer -> handler.post(() -> {
+                if (answer == StremioStreams.NO || !infoOpen || infoPick != p || infoActions.contains(STREAM) || infoActions.size() >= MENU_MAX) return;
+                int at = 0;   // after the TV's apps, as openInfo puts it
+                while (at < infoItems.size() && infoItems.get(at) != null) at++;
+                infoActions.add(at, STREAM);
+                infoItems.add(at, null);
+                if (infoIndex >= at) infoIndex++;
+                layoutInfoPills();
+                aim(infoFocus, infoIndex, true);
+                toastLayer.invalidate();
+                wake();
+            }));
+            return false;
+        }
+        return known != StremioStreams.NO;
     }
 
     /** Stremio on the title's page (its IMDb id; Torrentio lists the streams there), or its search when TMDB has no id. */
@@ -3114,7 +3148,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String chosen() {
         if (menuPills == POWER_MENU) return TvCare.SLEEP;   // where the focus starts (and what TalkBack reads first)
         if (menuPills == RATINGS) return menuPick == null ? "" : "rate:" + Account.watchedRating(getContext(), Recs.key(menuPick));
+        if (menuPills == SEARCH_KIND) return both("kind:", recs.searchKind, "movie", "tv");
+        if (menuPills == SEARCH_LANG) return recs.searchLang;
         return menuTab == null ? "" : chosenOf(menuTab);
+    }
+
+    /** A panel of pills under what opened it: a tab's choices, or the Search page's drop-downs (one pill per row). */
+    private boolean panelMenu() {
+        return menuTab != null || menuPills == SEARCH_KIND || menuPills == SEARCH_LANG;
     }
 
     private void rate(Recs.Pick p, int value) {
@@ -3168,7 +3209,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float width = 0;
         boolean pills = menuPills != NO_PILLS;
         String chosen = pills ? chosen() : "";
-        if (menuTab != null) {   // a tab's choices: a panel under the tab bar, one row per group (the Trending tab: its lists, then their windows)
+        if (panelMenu()) {   // a tab's choices: a panel under the tab bar, one row per group (the Trending tab: its lists, then their windows)
             float pad = MENU_PAD * k, rowGap = 14 * k;
             int rows = 1;
             for (int i = 0; i < n; i++) rows = Math.max(rows, menuRow(i) + 1);
@@ -3214,6 +3255,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
      */
     private int menuRow(int i) {
         String a = menuActions.get(i);
+        if (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG) return i;   // a drop-down: one per row
         if (menuPills == OTHERS) return a.startsWith("when:") ? 0 : 1;
         if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
@@ -3297,10 +3339,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (down && e.getRepeatCount() == 0) {
                     boolean downward = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN;
-                    int next = menuTab != null ? nearestInRow(menuRow(menuIndex) + (downward ? 1 : -1)) : -1;   // the other row of a tab's panel
+                    int next = panelMenu() ? nearestInRow(menuRow(menuIndex) + (downward ? 1 : -1)) : -1;   // the other row of a tab's panel
                     if (next >= 0) {
                         moveMenuFocus(next);
-                    } else if (menuTab != null && downward) {
+                    } else if (panelMenu() && downward) {
                         click.move();   // below the last row: nowhere to go (Up or Back leave)
                     } else {
                         closeMenu();
@@ -3328,6 +3370,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:"))) {
             togglePill(a);
+            return;
+        }
+        if (menuPills == SEARCH_KIND) {   // as on the tabs: the menu stays open for the other one
+            click.open();
+            recs.searchKind = toggled(recs.searchKind, a.substring("kind:".length()), "movie", "tv");
+            searchFiltered();
+            layoutMenu();
+            aim(menuFocus, menuIndex, false);
+            toastLayer.invalidate();
+            announceForAccessibility(pillLabel(a, chosen()));
+            return;
+        }
+        if (menuPills == SEARCH_LANG) {
+            closeMenu();
+            click.open();
+            recs.searchLang = a;
+            searchFiltered();
             return;
         }
         closeMenu();
@@ -3483,7 +3542,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.save();
         // The hole in the dim frames the card (rounded corners); a tab's pills take its place in the tab bar, so no hole.
         boolean power = menuPills == POWER_MENU;
-        if (menuTab == null && !power) {
+        if (!panelMenu() && !power) {
             float hole = 18 * k * 1.05f;
             menuClip.rewind();
             menuClip.addRoundRect(menuCard, hole, hole, Path.Direction.CW);
@@ -3504,7 +3563,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (menuPills != NO_PILLS && !power) {   // text pills: the chosen one with a check mark, the focused one white
             String chosen = chosen();
-            if (menuTab != null) {   // the panel the rows sit in: dark glass under the tab bar, over the dimmed cards
+            if (panelMenu()) {   // the panel the rows sit in: dark glass under the tab bar, over the dimmed cards
                 float rad = (L_BUTTON / 2 + MENU_PAD) * k;
                 tmp.set(menuPanel);
                 tmp.offset(0, rise + 12 * k);
@@ -3976,13 +4035,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         infoScrimBottom = new LinearGradient(0, h * 0.5f, 0, h, new int[] {0x00000000, 0xD9000000, 0xFF000000}, new float[] {0, 0.6f, 1}, Shader.TileMode.CLAMP);
         // Google TV's way: the actions as outlined pills, and under "Watch on" the services' tiles (Stremio's too).
         layoutInfoPills();
-        float x = left;
-        float tilesTop = (I_CHIPS_TOP + I_CHIP_H + 100) * k;
-        for (int i = 0; i < infoActions.size(); i++) {
-            if (infoRow(i) != 1) continue;
-            infoRects[i].set(x, tilesTop, x + I_TILE_W * k, tilesTop + I_TILE_H * k);
-            x += (I_TILE_W + 22) * k;
-        }
         for (String symbol : new String[] {"trailer", "play", "add", "bookmark", "hide", "check"}) {
             Symbols.warm(getContext(), symbol, 27 * k);
             Symbols.warm(getContext(), symbol, 27 * k * 1.1f);
@@ -3998,6 +4050,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             float wi1 = 22 * k + 28 * k + 10 * k + iChip.measureText(infoLabels[i] == null ? "" : infoLabels[i]) + 24 * k;
             infoRects[i].set(x, I_CHIPS_TOP * k, x + wi1, (I_CHIPS_TOP + I_CHIP_H) * k);
             x += wi1 + gap;
+        }
+        // The tiles too: Stremio can join them after the page opened (StremioStreams answers late).
+        float tx = MARGIN * k, tilesTop = (I_CHIPS_TOP + I_CHIP_H + 100) * k;
+        for (int i = 0; i < infoActions.size(); i++) {
+            if (infoRow(i) != 1) continue;
+            infoRects[i].set(tx, tilesTop, tx + I_TILE_W * k, tilesTop + I_TILE_H * k);
+            tx += (I_TILE_W + 22) * k;
         }
     }
 
@@ -4378,14 +4437,43 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // with the TV's keyboard; the results open the title in its app, like the cards
 
     private void layoutSearch() {
-        float fw = S_FIELD_W * k, fh = S_FIELD_H * k, b = L_BUTTON * k, gap = 20 * k;
+        float fw = S_FIELD_W * k, fh = S_FIELD_H * k, b = fh, gap = 20 * k;   // the mic as tall as the field: their tops and bottoms line up
         float left = (w - fw - gap - b) / 2, top = S_FIELD_TOP * k;
         fieldRect.set(left, top, left + fw, top + fh);
         micRect.set(fieldRect.right + gap, fieldRect.centerY() - b / 2, fieldRect.right + gap + b, fieldRect.centerY() + b / 2);
+        layoutSearchPills();
         clearRect.set(micRect.right + gap, micRect.top, micRect.right + gap + b, micRect.bottom);
         snap(fieldRect);
         snap(micRect);
         snap(clearRect);
+    }
+
+    /** The two drop-downs under the field, left-aligned with it, as wide as their choice (it changes: laid out again then). */
+    private void layoutSearchPills() {
+        float top = (S_FIELD_TOP + S_FIELD_H + 22) * k, ph = S_PILL_H * k, extra = 2 * 26 * k + 30 * k;   // the padding and the chevron
+        sPill.setTextSize(28 * k);
+        kindRect.set(fieldRect.left, top, fieldRect.left + sPill.measureText(kindLabel()) + extra, top + ph);
+        langRect.set(kindRect.right + 16 * k, top, kindRect.right + 16 * k + sPill.measureText(langLabel()) + extra, top + ph);
+        snap(kindRect);
+        snap(langRect);
+        // The recent searches: one line under their heading, as many as fit the grid's width.
+        List<String> all = recs.recentSearches();
+        recents = new ArrayList<>();
+        float x = fieldRect.left, right = fieldRect.left + (S_COLS * S_W + (S_COLS - 1) * S_GAP) * k, rt = (S_GRID_TOP + 30) * k;
+        float extraR = 2 * 26 * k + Symbols.width(getContext(), "search", 22 * k) + 12 * k;
+        for (int i = 0; i < all.size() && i < recentRects.length; i++) {
+            float wi = Math.min(sPill.measureText(all.get(i)) + extraR, 420 * k);
+            if (x + wi > right) break;
+            recentRects[i].set(x, rt, x + wi, rt + ph);
+            snap(recentRects[i]);
+            recents.add(all.get(i));
+            x += wi + 16 * k;
+        }
+    }
+
+    /** The recent searches show while the field is empty and nothing is found. */
+    private boolean showRecents() {
+        return !recents.isEmpty() && field.getText().toString().trim().isEmpty() && results.isEmpty();
     }
 
     /** Opens the page (over the home screen, like All Apps); `voice` also starts listening at once. */
@@ -4424,7 +4512,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fieldFocus.target = searchOpen && sZone == S_FIELD ? 1 : 0;
         micFocus.target = searchOpen && sZone == S_MIC ? 1 : 0;
         clearFocus.target = searchOpen && sZone == S_CLEAR ? 1 : 0;
+        if (sZone == S_RECENT && (!showRecents() || sIndex >= recents.size())) {
+            sZone = S_FIELD;
+            sIndex = 0;
+        }
+        for (int i = 0; i < recentFocus.length; i++) recentFocus[i].target = searchOpen && sZone == S_RECENT && sIndex == i ? 1 : 0;
+        kindFocus.target = searchOpen && sZone == S_KIND ? 1 : 0;
+        langFocus.target = searchOpen && sZone == S_LANG ? 1 : 0;
         if (snap) {
+            kindFocus.snap(kindFocus.target);
+            langFocus.snap(langFocus.target);
             fieldFocus.snap(fieldFocus.target);
             micFocus.snap(micFocus.target);
             clearFocus.snap(clearFocus.target);
@@ -4541,18 +4638,29 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 int first = r * S_COLS, last = Math.min(n, first + S_COLS) - 1;   // along the row, wrapping at its ends
                 index = first + wrap(sIndex - first, dx, last - first + 1);
             } else if (dy < 0 && r == 0) {
-                zone = col >= S_COLS - 1 ? S_MIC : S_FIELD;
+                zone = col == 0 ? S_KIND : S_LANG;   // the drop-downs sit over the grid's left
             } else {
                 int targetRow = r + dy;
                 if (targetRow >= 0 && targetRow < rows) index = Math.min(n - 1, targetRow * S_COLS + col);
             }
+        } else if (sZone == S_KIND || sZone == S_LANG) {   // the drop-downs' row, under the field
+            if (dy < 0) zone = S_FIELD;
+            else if (dy > 0 && n > 0) {
+                zone = S_RESULTS;
+                index = sZone == S_KIND ? 0 : Math.min(n - 1, 1);
+            } else if (dy > 0 && showRecents()) {
+                zone = S_RECENT;
+                index = 0;
+            } else if (dx != 0) zone = sZone == S_KIND ? S_LANG : S_KIND;
+        } else if (sZone == S_RECENT) {   // the recent searches' line
+            if (dy < 0) zone = S_KIND;
+            else if (dx != 0) index = Math.max(0, Math.min(recents.size() - 1, sIndex + dx));
         } else if (dy > 0) {
-            if (n == 0) return;
-            zone = S_RESULTS;
-            index = sZone == S_FIELD ? 0 : Math.min(n - 1, S_COLS - 1);
+            zone = S_KIND;
         } else if (dx != 0) {   // the field, the mic, then Clear while there is something to clear: a row that wraps
             int[] row = canClear() ? new int[] {S_FIELD, S_MIC, S_CLEAR} : new int[] {S_FIELD, S_MIC};
-            int at = sZone == S_CLEAR ? row.length - 1 : sZone;
+            int at = 0;
+            while (at < row.length - 1 && row[at] != sZone) at++;
             zone = row[wrap(at, dx, row.length)];
         }
         if (zone == sZone && index == sIndex) return;
@@ -4560,6 +4668,30 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sIndex = index;
         retargetSearch(false);
         click.move();
+    }
+
+    /** "" (all), then the tabs' languages in their order. */
+    private static String[] searchLanguages() {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        out.add("");
+        for (Tabs.Tab t : Tabs.enabled()) java.util.Collections.addAll(out, t.languages);
+        return out.toArray(new String[0]);
+    }
+
+    /** A filter changed: the pills take their new names and the words are looked up again with it. */
+    private void searchFiltered() {
+        layoutSearchPills();
+        recs.search(field.getText().toString());
+        searchDirty = true;
+        wake();
+    }
+
+    private String kindLabel() {
+        return recs.searchKind.isEmpty() ? Ui.tr("Movies · Series") : menuLabel("kind:" + recs.searchKind);
+    }
+
+    private String langLabel() {
+        return recs.searchLang.isEmpty() ? Ui.tr("All languages") : Ui.tr(Scorer.languageName(recs.searchLang));
     }
 
     /** Something to clear: words in the field or results under it. */
@@ -4602,9 +4734,32 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             clearSearch();
             return;
         }
+        if (sZone == S_RECENT) {   // that search again
+            if (sIndex < recents.size()) searchFor(recents.get(sIndex));
+            return;
+        }
+        if (sZone == S_KIND || sZone == S_LANG) {   // its drop-down: Movies and Series each on or off, or one language
+            hideKeyboard();
+            menuPick = null;
+            menuTab = null;
+            menuPills = sZone == S_KIND ? SEARCH_KIND : SEARCH_LANG;
+            menuActions.clear();
+            if (sZone == S_KIND) {
+                menuActions.add("kind:movie");
+                menuActions.add("kind:tv");
+            } else {
+                java.util.Collections.addAll(menuActions, searchLanguages());
+            }
+            openMenu(null, sZone == S_KIND ? kindRect : langRect);
+            menuIndex = Math.max(0, menuActions.indexOf(chosen().split(",")[0]));
+            aim(menuFocus, menuIndex, true);
+            return;
+        }
         if (sIndex >= results.size()) return;
         Recs.Pick p = results.get(sIndex);
         if (!p.detailed) return;   // its app isn't known yet
+        recs.rememberSearch(field.getText().toString());   // a search you meant: among the recent ones
+        layoutSearchPills();
         openInfo(p);   // its page: you pick where to watch it (Stremio included), even with one app
     }
 
@@ -4805,6 +4960,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void heard(String q) {
         AppLog.w("voice search: " + q);
         if (!searchOpen) openSearch(false);
+        recs.rememberSearch(q);
+        searchFor(q);
+        layoutSearchPills();
+    }
+
+    /** The words into the field, searched at once; the focus goes to the results when they come. */
+    private void searchFor(String q) {
         handler.removeCallbacks(runSearch);
         field.setText(q);
         field.setSelection(q.length());
@@ -4878,6 +5040,52 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
     }
 
+    /** A drop-down on the Search page: a glass capsule with its choice and a chevron, white while focused or open; brighter text when it filters. */
+    private void drawSearchPill(Canvas c, RectF rect, String label, float f, boolean on) {
+        drawSearchPill(c, rect, label, f, on, true);
+    }
+
+    /** `dropDown`: a chevron after the text; otherwise a magnifier before it (a recent search). */
+    private void drawSearchPill(Canvas c, RectF rect, String label, float f, boolean on, boolean dropDown) {
+        float s = 1 + 0.04f * f, r = rect.height() / 2 * s;
+        cell.set(rect.centerX() - rect.width() * s / 2, rect.centerY() - rect.height() * s / 2,
+                rect.centerX() + rect.width() * s / 2, rect.centerY() + rect.height() * s / 2);
+        tmp.set(cell);
+        tmp.offset(0, (6 + 8 * f) * k);
+        shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.2f * f));
+        shadows.draw(c, tmp, r, SHADOW_BLUR * k, shadow);
+        scene.glass(c, cell, r, SMOKE, 0.55f, 0, 0, 0.02f, 1 - f);
+        fill.setShader(null);
+        if (on && f < 0.99f) {   // a filter at work: a lighter capsule, as a chosen pill
+            fill.setColor(Ui.alpha(0xFFFFFFFF, 0.16f * (1 - f)));
+            c.drawRoundRect(cell, r, r, fill);
+        }
+        if (f > 0.01f) {
+            fill.setColor(Ui.alpha(0xFFFFFFFF, f));
+            c.drawRoundRect(cell, r, r, fill);
+        }
+        int ink = blend(on ? 0xFFFFFFFF : 0xBFFFFFFF, L_INK, f);
+        sPill.setColor(ink);
+        float x = cell.left + 26 * k, cy = cell.centerY();
+        if (!dropDown) {
+            float sw = Symbols.width(getContext(), "search", 22 * k);
+            Symbols.draw(getContext(), c, "search", x + sw / 2, cy, 22 * k, ink);
+            x += sw + 12 * k;
+            fitPaint.set(sPill);
+            c.drawText(TextUtils.ellipsize(label, fitPaint, cell.right - 26 * k - x, TextUtils.TruncateAt.END).toString(), x, cy + Ui.halfCap(sPill), sPill);
+            return;
+        }
+        c.drawText(label, x, cy + Ui.halfCap(sPill), sPill);
+        // The chevron: two strokes, the way down.
+        float cx = x + sPill.measureText(label) + 20 * k, d = 6 * k;
+        fill.setColor(ink);
+        fill.setStrokeWidth(3 * k);
+        fill.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(cx - d, cy - d / 2, cx, cy + d / 2, fill);
+        c.drawLine(cx, cy + d / 2, cx + d, cy - d / 2, fill);
+        fill.setStrokeWidth(0);
+    }
+
     /** The page: the field (the query, or a hint), the mic, a line on how the search is going, the results. */
     private void drawSearch(Canvas c) {
         c.drawColor(0xA8000000);
@@ -4918,13 +5126,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         drawRoundButton(c, "mic", listening ? Ui.tr("Listening…") : Ui.tr("Search by voice"), micRect, Ui.clamp(Math.max(micFocus.value, listening ? 1 : 0)), Ui.clamp(micFocus.value), 27 * k);
         if (canClear()) drawRoundButton(c, "close", Ui.tr("Clear the search"), clearRect, Ui.clamp(clearFocus.value), 25 * k);
+        boolean open = menuOpen && (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG);   // its pill stays white under its drop-down
+        drawSearchPill(c, kindRect, kindLabel(), Math.max(Ui.clamp(kindFocus.value), open && menuPills == SEARCH_KIND ? 1 : 0), !recs.searchKind.isEmpty());
+        drawSearchPill(c, langRect, langLabel(), Math.max(Ui.clamp(langFocus.value), open && menuPills == SEARCH_LANG ? 1 : 0), !recs.searchLang.isEmpty());
         // How it is going, under the field.
         String status = null;
         if (recs.searching()) status = Ui.tr("Searching…");
         else if (!recs.searchError().isEmpty()) status = Ui.trf("Couldn't search now: {error}", "error", recs.searchError());
         else if (results.isEmpty() && !recs.searchQuery().isEmpty() && recs.searchQuery().equals(query.trim())) status = Ui.trf("Nothing found for “{query}”", "query", query.trim());
         else if (results.isEmpty() && query.trim().isEmpty()) status = Ui.tr("Type the name, or press the mic and say it.");
-        if (status != null) c.drawText(status, w / 2f, (S_FIELD_TOP + S_FIELD_H + 56) * k, gridLabel);
+        if (status == null && !results.isEmpty()) status = Ui.plural("plural|one:{n} result|other:{n} results", results.size());
+        if (status != null) {   // over the grid's left edge, under the drop-downs
+            fitPaint.set(gridLabel);
+            fitPaint.setTextAlign(Paint.Align.LEFT);
+            c.drawText(status, (1920 - (S_COLS * S_W + (S_COLS - 1) * S_GAP)) / 2 * k, (S_GRID_TOP - 34) * k, fitPaint);
+        }
+        if (showRecents()) {   // the recent searches, under their heading
+            fitPaint.set(gridLabel);
+            fitPaint.setTextAlign(Paint.Align.LEFT);
+            c.drawText(Ui.tr("Recent searches"), fieldRect.left, (S_GRID_TOP + 6) * k, fitPaint);
+            for (int i = 0; i < recents.size(); i++) drawSearchPill(c, recentRects[i], recents.get(i), Ui.clamp(recentFocus[i].value), false, false);
+        }
         // The results: cards like All Apps, the ones the TV can't play dimmed, the title and its details under each.
         int n = results.size();
         if (resultLabels == null || resultLabels.length != n) resultLabels = new String[n];
@@ -5003,6 +5225,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             out.add(a11yId(SEARCH, 0));
             out.add(a11yId(SEARCH, 1));
             if (canClear()) out.add(a11yId(SEARCH, 2));
+            out.add(a11yId(SEARCH, 900));
+            out.add(a11yId(SEARCH, 901));
+            if (showRecents()) for (int i = 0; i < recents.size(); i++) out.add(a11yId(SEARCH, 910 + i));
             for (int i = 0; i < results.size(); i++) out.add(a11yId(SEARCH, 3 + i));
             return;
         }
@@ -5038,6 +5263,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (i == 0) return field.getText().length() == 0 ? Ui.tr("Search for a film or a show") : field.getText().toString();
                 if (i == 1) return Ui.tr("Search by voice");
                 if (i == 2) return Ui.tr("Clear the search");
+                if (i == 900) return kindLabel();
+                if (i == 901) return langLabel();
+                if (i >= 910) return i - 910 < recents.size() ? Ui.trf("Search again: {query}", "query", recents.get(i - 910)) : "";
                 if (i - 3 >= results.size()) return "";
                 Recs.Pick p = results.get(i - 3);
                 return pickText(p) + (p.detailed && p.pkg == null ? ". " + Ui.tr("Not on your streaming apps.") : "");
@@ -5090,6 +5318,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (i == 0) a11yRect.set(fieldRect);
                 else if (i == 1) a11yRect.set(micRect);
                 else if (i == 2) a11yRect.set(clearRect);
+                else if (i == 900) a11yRect.set(kindRect);
+                else if (i == 901) a11yRect.set(langRect);
+                else if (i >= 910 && i - 910 < recents.size()) a11yRect.set(recentRects[i - 910]);
+                else if (i >= 900) return false;
                 else if (i - 3 < results.size()) a11yRect.set(resultRect(i - 3, resultCell));
                 else return false;
                 dy = 0;
@@ -5133,7 +5365,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private int a11yFocused() {
         if (infoOpen) return infoActions.isEmpty() ? -1 : a11yId(INFO_ROW, infoIndex);
-        if (searchOpen) return a11yId(SEARCH, sZone == S_RESULTS ? 3 + sIndex : sZone == S_CLEAR ? 2 : sZone);
+        if (searchOpen) return a11yId(SEARCH, sZone == S_RESULTS ? 3 + sIndex : sZone == S_CLEAR ? 2 : sZone == S_KIND ? 900 : sZone == S_LANG ? 901 : sZone == S_RECENT ? 910 + sIndex : sZone);
         if (sheetOpen) return others.isEmpty() ? -1 : a11yId(GRID, gridIndex);
         switch (zone) {
             case Z_TOP: return a11yId(Z_TOP, topIndex);
@@ -5175,9 +5407,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (infoOpen) return;
         if (group == SEARCH) {
-            if (!searchOpen || (i >= 3 && i - 3 >= results.size())) return;
-            sZone = i >= 3 ? S_RESULTS : i == 2 ? S_CLEAR : i;
-            if (i >= 3) sIndex = i - 3;
+            if (!searchOpen || (i >= 3 && i < 900 && i - 3 >= results.size())) return;
+            sZone = i >= 910 ? S_RECENT : i == 900 ? S_KIND : i == 901 ? S_LANG : i >= 3 ? S_RESULTS : i == 2 ? S_CLEAR : i;
+            if (i >= 910) sIndex = i - 910;
+            else if (i >= 3 && i < 900) sIndex = i - 3;
             retargetSearch(false);
             click.move();
             return;

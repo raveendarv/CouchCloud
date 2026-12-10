@@ -43,7 +43,7 @@ final class Outbox {
     }
 
     final Map<String, Double> rated = new HashMap<>();
-    final Set<String> watchlist = new HashSet<>(), favorites = new HashSet<>();
+    final Set<String> watchlist = new java.util.LinkedHashSet<>(), favorites = new HashSet<>();   // watchlist: in the order added
     final List<Op> ops = new ArrayList<>();
     /** What landed lately (doneAt within RECENT_MS), still laid over the pulls. */
     final List<Op> recent = new ArrayList<>();
@@ -66,6 +66,7 @@ final class Outbox {
         if (on) {
             Double r = rated.get(key);
             if (r != null && r <= DOWN_RATING) unrate(key, title, now);
+            watchlist.remove(key);   // added again: the newest
             watchlist.add(key);
         } else {
             watchlist.remove(key);

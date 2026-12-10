@@ -402,7 +402,7 @@ final class Recs {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
-            if (tab.other && !WATCH.equals(when) && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language...
+            if (tab.other && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language (the watchlist too)...
             if (tab.other && (when.isEmpty() ? WATCH.equals(p.window) : !when.equals(p.window))) continue;   // ...and its side (both: not the watchlist)
             if (!language.isEmpty() && !p.lang.equals(language)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
@@ -412,6 +412,12 @@ final class Recs {
             langs.add(p.lang);
         }
         if (list.isEmpty()) return list;
+        if (WATCH.equals(when)) {   // your watchlist as it is, newest first, CARDS at a time (OK on the tab: the next ones); no ranking, no hour
+            List<Pick> out = new ArrayList<>();
+            int start = (turnOf(tab) * CARDS) % list.size();
+            for (int i = 0; i < Math.min(CARDS, list.size()); i++) out.add(list.get((start + i) % list.size()));
+            return out;
+        }
         // The day shifts the sets too: 24 hours is a whole number of sets, so without it each hour showed the same cards every day.
         long hour = System.currentTimeMillis() / 3600_000L + System.currentTimeMillis() / 86_400_000L + turnOf(tab);
         synchronized (shownLock) {
@@ -1115,7 +1121,7 @@ final class Recs {
         // Your watchlist (TMDB's, with what you added here and TMDB hasn't got yet): one title at a time, a failing one skipped.
         int watch = 0;
         List<String> keys = WATCH.equals(otherWhen()) ? new ArrayList<>(Account.watchlist(context)) : new ArrayList<>();   // only on its side
-        java.util.Collections.sort(keys);   // the same 40 every time, not a HashSet's order
+        java.util.Collections.reverse(keys);   // kept in the order added: the newest 40 first
         for (String k : keys) {
             if (watch >= WATCH_MAX) break;
             int colon = k.indexOf(':');
@@ -2125,6 +2131,8 @@ final class Recs {
     private volatile int searchSeq;
     private volatile boolean searching;
     private volatile String searchQuery = "", searchError = "";
+    /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
+    volatile String searchKind = "", searchLang = "";
 
     /**
      * Looks the name up (movies and series, in the TV's language), shows what TMDB found at once, then fills in each
@@ -2145,26 +2153,33 @@ final class Recs {
         searching = true;
         searchIo.execute(() -> {
             try {
-                JSONArray a = get("/search/multi?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang()
-                        + "&include_adult=false").getJSONArray("results");
+                final String onlyKind = searchKind, onlyLang = searchLang;
                 List<Pick> found = new ArrayList<>();
-                for (int i = 0; i < a.length() && found.size() < SEARCH_MAX; i++) {
-                    JSONObject o = a.getJSONObject(i);
-                    String kind = o.optString("media_type");
-                    if (!kind.equals("movie") && !kind.equals("tv")) continue;
-                    if (Config.HIDE_ANIMATION && animated(o)) continue;
-                    Pick p = new Pick();
-                    p.id = o.optInt("id");
-                    p.kind = kind;
-                    p.title = o.optString(kind.equals("movie") ? "title" : "name");
-                    String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
-                    p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : backdrop;
-                    p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
-                    p.lang = o.optString("original_language", "");
-                    p.popularity = o.optDouble("popularity", 0);
-                    p.setScore(o.optDouble("vote_average", 0));
-                    p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
-                    found.add(p);
+                // TMDB's search can't filter by language: with one chosen, up to 3 pages are read to find enough.
+                for (int page = 1, pages = 1; page <= pages && page <= (onlyLang.isEmpty() ? 1 : 3) && found.size() < SEARCH_MAX; page++) {
+                    JSONObject res = get("/search/" + (onlyKind.isEmpty() ? "multi" : onlyKind) + "?query=" + URLEncoder.encode(q, "UTF-8")
+                            + "&language=" + lang() + "&include_adult=false&page=" + page);
+                    pages = res.optInt("total_pages", 1);
+                    JSONArray a = res.getJSONArray("results");
+                    for (int i = 0; i < a.length() && found.size() < SEARCH_MAX; i++) {
+                        JSONObject o = a.getJSONObject(i);
+                        String kind = onlyKind.isEmpty() ? o.optString("media_type") : onlyKind;
+                        if (!kind.equals("movie") && !kind.equals("tv")) continue;
+                        if (!onlyLang.isEmpty() && !onlyLang.equals(o.optString("original_language"))) continue;
+                        if (Config.HIDE_ANIMATION && animated(o)) continue;
+                        Pick p = new Pick();
+                        p.id = o.optInt("id");
+                        p.kind = kind;
+                        p.title = o.optString(kind.equals("movie") ? "title" : "name");
+                        String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
+                        p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : backdrop;
+                        p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
+                        p.lang = o.optString("original_language", "");
+                        p.popularity = o.optDouble("popularity", 0);
+                        p.setScore(o.optDouble("vote_average", 0));
+                        p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
+                        found.add(p);
+                    }
                 }
                 if (seq != searchSeq) return;
                 synchronized (results) {
@@ -2205,6 +2220,25 @@ final class Recs {
                 }
             }
         });
+    }
+
+    private static final int RECENT_SEARCHES = 6;
+
+    /** What you searched for lately, the newest first (kept across restarts). */
+    List<String> recentSearches() {
+        String s = cache.getString("recentSearches", "");
+        return s.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(s.split("\n")));
+    }
+
+    /** A search you meant (a result opened, or said aloud): first of the recent ones, once. */
+    void rememberSearch(String query) {
+        String q = query.trim().replace('\n', ' ');
+        if (q.isEmpty()) return;
+        List<String> list = recentSearches();
+        list.removeIf(x -> x.equalsIgnoreCase(q));
+        list.add(0, q);
+        while (list.size() > RECENT_SEARCHES) list.remove(list.size() - 1);
+        cache.edit().putString("recentSearches", String.join("\n", list)).apply();
     }
 
     /** The results so far (a copy), the ones the TV can play first. */

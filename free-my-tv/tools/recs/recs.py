@@ -236,6 +236,14 @@ def cmd_token(args):
     out = (r.stdout + r.stderr).decode(errors='replace')
     if r.returncode != 0 or 'Exception' in out:
         sys.exit(f'Token push failed: {out.strip()}\nIs the TV connected (adb devices) and Free My TV installed?')
+    # adb can drop the pipe without an error: only the TV's own answer says the token arrived.
+    r = adb(args.ip, 'exec-out', 'content', 'read', '--uri', 'content://io.freemytv.recs/status.json', capture_output=True)
+    try:
+        landed = json.loads(r.stdout.decode(errors='replace')).get('token')
+    except ValueError:
+        landed = False
+    if not landed:
+        sys.exit('The TV did not keep the token (adb dropped it on the way): run this again.')
     print('TMDB token on the TV; what you rate or put on the watchlist there goes to your account.')
 
 
