@@ -1,3 +1,7 @@
 .DS_Store
 Thumbs.db
 *.log
+
+# Private notes (home IPs, paths) and local Claude settings
+free-my-tv/HANDOFF.md
+.claude/settings.local.json

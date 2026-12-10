@@ -1,0 +1,35 @@
+# CouchCloud: notes for Claude
+
+Public repo (github.com/raveendarv/CouchCloud) with two parts:
+
+- The root: a guide for running Jellyfin on a Windows laptop (`README.md`, `scripts/*.ps1`). No torrent,
+  qBittorrent, Stremio or search-plugin content in the guide.
+- `free-my-tv/`: Raveendar's customized copy of [Free My TV](https://github.com/simbasjungles/free-my-tv), the home screen on
+  their TCL Google TV. **All TV code changes happen here** (since 2026-12-10; the old clone at
+  `~/code/explore/free-my-tv` is no longer where work happens). Before touching it, read `free-my-tv/CLAUDE.md` (upstream's
+  rules: they all apply) and `free-my-tv/HANDOFF.md` (private state of the work: the TV, what's open; gitignored).
+
+## Working on the TV code
+
+- Build from `free-my-tv/`: `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ./build.sh` must end with `Built FreeMyTV.apk`.
+  Chain build and install with `set -o pipefail`.
+- Install: `adb install -r FreeMyTV.apk` (adb runs outside Claude Code's sandbox), then
+  `adb logcat -d | grep FATAL` before saying it's done: 3 crashes send the TV back to the original home screen.
+- `tools/check.sh`: its translation step fails because some languages lack this fork's newer strings, and that
+  failure doesn't block a push. Any other failure does.
+- Private files, never committed (already gitignored): `free-my-tv/config.properties` (TMDB, Stremio keys),
+  `free-my-tv/freemytv.keystore` (signs every update: losing it means uninstalling the app on the TV),
+  `free-my-tv/tools/recs/.auth.json`, `free-my-tv/tools/recs/data|cache`, `free-my-tv/HANDOFF.md`.
+  Before each commit, scan the diff for keys and the home IPs (192.168.1.x other than upstream's example .50).
+
+## Push
+
+"Push" means: commit here, then `gh auth switch -u raveendarv`, `git push`, `gh auth switch -u ravv_adobe`.
+Commits go out as "Raveendar V" (repo-local git config). Never push anything to upstream (simbasjungles/free-my-tv).
+
+## Upstream updates
+
+`free-my-tv/` has upstream's code merged up to upstream commit `aa34335d25fa`. To bring newer upstream work in:
+`git fetch https://github.com/simbasjungles/free-my-tv main`, then
+`git diff aa34335d25fa FETCH_HEAD | git apply -3 --directory=free-my-tv`, resolve, build, test on the TV, and
+update the commit id above.

@@ -236,6 +236,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Bitmap infoPhoto;   // the title's photo, full screen (decoded when the page opens, dropped once it closes)
     private long infoPhotoAt;   // when it came: it fades in (the card's picture, cropped otherwise, made it jump)
     private boolean infoPhotoComing;
+    private boolean infoStreamPending;   // Stremio's tile stands in, dimmed and shimmering, until its add-ons answer
     private long infoPhotoWaitSince;   // a search result's photo is downloading (0: not waiting): a skeleton stands in
     private static final long PHOTO_FADE_MS = 280;
     private final Path brandPath = new Path();
@@ -1031,7 +1032,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (shimmering) heroLayer.invalidate();
         boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt)
                 | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
-                | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000);
+                | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000)
+                | (infoOpen && infoStreamPending);
         if (!infoOpen && info.value <= 0.001f) infoPhoto = null;   // faded out: its GPU memory goes
         if (wideMoving) layoutCards();
         if (topMoving) status.invalidate();
@@ -2287,6 +2289,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Runnable followCard = () -> {
         if (!running) return;
         showFeaturedBackdrop();
+        if (zone == Z_CARDS && cardIndex < cards.size() && stremioOnTv()) StremioStreams.prefetch(cards.get(cardIndex));
         wake();
     };
 
@@ -3069,27 +3072,34 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * Stremio is on the TV, the title is out (an upcoming one streams nowhere yet) and one of your add-ons lists a stream
-     * for it. Not asked yet: asked now, and the page gets Stremio when the answer is yes (or can't be told).
+     * for it (or that can't be told). Not known yet: the tile stands in while it's asked, and goes if the answer is no.
      */
     private boolean streamable(Recs.Pick p) {
-        if (p.upcoming() || HomeApps.launchIntent(activity.getPackageManager(), STREMIO) == null) return false;
+        infoStreamPending = false;
+        if (p.upcoming() || !stremioOnTv()) return false;
         Integer known = StremioStreams.known(p);
-        if (known == null) {
-            StremioStreams.check(p, answer -> handler.post(() -> {
-                if (answer == StremioStreams.NO || !infoOpen || infoPick != p || infoActions.contains(STREAM) || infoActions.size() >= MENU_MAX) return;
-                int at = 0;   // after the TV's apps, as openInfo puts it
-                while (at < infoItems.size() && infoItems.get(at) != null) at++;
-                infoActions.add(at, STREAM);
-                infoItems.add(at, null);
-                if (infoIndex >= at) infoIndex++;
+        if (known != null) return known != StremioStreams.NO;
+        infoStreamPending = true;
+        StremioStreams.check(p, answer -> handler.post(() -> {
+            if (!infoOpen || infoPick != p || !infoStreamPending) return;
+            infoStreamPending = false;
+            int at = infoActions.indexOf(STREAM);
+            if (answer == StremioStreams.NO && at >= 0) {
+                infoActions.remove(at);
+                infoItems.remove(at);
+                if (infoIndex > at) infoIndex--;
+                else if (infoIndex == at) infoIndex = at > 0 && infoRow(at - 1) == 1 ? at - 1 : firstOfRow(0);   // the tile before it, or the first pill
                 layoutInfoPills();
                 aim(infoFocus, infoIndex, true);
-                toastLayer.invalidate();
-                wake();
-            }));
-            return false;
-        }
-        return known != StremioStreams.NO;
+            }
+            toastLayer.invalidate();
+            wake();
+        }));
+        return true;
+    }
+
+    private boolean stremioOnTv() {
+        return HomeApps.launchIntent(activity.getPackageManager(), STREMIO) != null;
     }
 
     /** Stremio on the title's page (its IMDb id; Torrentio lists the streams there), or its search when TMDB has no id. */
@@ -4427,6 +4437,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     iTile.setTextSize(30 * k * s);
                     c.drawText(name, cx - total / 2 + mark + 12 * k * s, cy + Ui.halfCap(iTile), iTile);
                     iTile.setTextSize(30 * k);
+                    if (infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
+                        fill.setColor(0x8C000000);
+                        c.drawRoundRect(cell, rad, rad, fill);
+                        sweep(c, cell, rad, 0.09f);
+                    }
                 }
             }
         }
@@ -6149,17 +6164,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fill.setShader(null);
         fill.setColor(dark ? 0xFF2C2C2E : tone(0xFFDADADF, 0xFF2C2C2E));
         c.drawRoundRect(cell, r, r, fill);
+        sweep(c, cell, r, dark ? 0.09f : tone(0.55f, 0.09f));
+        cardsLoading = true;
+    }
+
+    /** The soft light sweeping across the screen, over `cell`. */
+    private void sweep(Canvas c, RectF cell, float r, float alpha) {
         if (shimmer == null) shimmer = new LinearGradient(0, 0, 1, 0, new int[] {0x00FFFFFF, 0xFFFFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
         float band = 520 * k, phase = (SystemClock.uptimeMillis() % SHIMMER_MS) / (float) SHIMMER_MS;
         shaderMatrix.setScale(band, 1);
         shaderMatrix.postTranslate(-band + phase * (w + 2 * band) - band / 2, 0);   // one sweep for the whole row
         shimmer.setLocalMatrix(shaderMatrix);
         fill.setShader(shimmer);
-        fill.setAlpha(Math.round(255 * (dark ? 0.09f : tone(0.55f, 0.09f))));
+        fill.setAlpha(Math.round(255 * alpha));
         c.drawRoundRect(cell, r, r, fill);
         fill.setShader(null);
         fill.setAlpha(255);
-        cardsLoading = true;
     }
 
     /** 0 → 1 over the first moments a card's picture shows. */

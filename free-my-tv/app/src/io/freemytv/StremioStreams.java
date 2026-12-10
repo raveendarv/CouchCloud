@@ -27,6 +27,7 @@ final class StremioStreams {
     private static final long ADDONS_FOR = 6 * 3600_000L, YES_FOR = 24 * 3600_000L, NO_FOR = 6 * 3600_000L;
     private static final ExecutorService io = Ui.background(1), asks = Ui.background(6);
     private static final Map<String, long[]> answers = new HashMap<>();   // "movie/tt…" → {answer, at}; guarded by itself
+    private static final Map<String, List<java.util.function.IntConsumer>> asking = new HashMap<>();   // asked, no answer yet; guarded by `answers`
     private static List<Object[]> addons;   // {base url, manifest}; guarded by the class; read only on `io`
     private static long addonsAt;
 
@@ -45,16 +46,41 @@ final class StremioStreams {
         }
     }
 
-    /** Asks in the background; `done` runs on that thread with the answer. */
+    /**
+     * Asks in the background; `done` (or null) runs on that thread with the answer. A title already being asked about
+     * isn't asked twice: `done` waits for that answer.
+     */
     static void check(Recs.Pick p, java.util.function.IntConsumer done) {
         final String id = id(p), type = p.kind.equals("tv") ? "series" : "movie";
         final String videoId = p.kind.equals("tv") ? p.imdbId + ":1:1" : p.imdbId;
+        synchronized (answers) {
+            List<java.util.function.IntConsumer> waiting = asking.get(id);
+            boolean started = waiting != null;
+            if (!started) asking.put(id, waiting = new ArrayList<>());
+            if (done != null) waiting.add(done);
+            if (started) return;
+        }
         io.execute(() -> {
-            int answer = ask(type, videoId);
-            AppLog.w("stremio streams " + id + ": " + (answer == YES ? "yes" : answer == NO ? "none" : "can't tell"));
-            if (answer != UNKNOWN) synchronized (answers) { answers.put(id, new long[] {answer, System.currentTimeMillis()}); }
-            done.accept(answer);
+            int answer = UNKNOWN;
+            List<java.util.function.IntConsumer> waiting;
+            try {
+                answer = ask(type, videoId);
+                AppLog.w("stremio streams " + id + ": " + (answer == YES ? "yes" : answer == NO ? "none" : "can't tell"));
+            } finally {   // the page waiting on it gets an answer whatever happened
+                synchronized (answers) {
+                    if (answer != UNKNOWN) answers.put(id, new long[] {answer, System.currentTimeMillis()});
+                    waiting = asking.remove(id);
+                }
+            }
+            for (java.util.function.IntConsumer w : waiting) w.accept(answer);
         });
+    }
+
+    /** Asks ahead (the focus rests on the title's card), so its page opens with the answer: one title at a time. */
+    static void prefetch(Recs.Pick p) {
+        if (p.upcoming() || known(p) != null) return;
+        synchronized (answers) { if (!asking.isEmpty()) return; }   // a slow add-on mustn't queue the title you open behind others
+        check(p, null);
     }
 
     private static String id(Recs.Pick p) {
