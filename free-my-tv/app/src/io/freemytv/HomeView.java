@@ -277,6 +277,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
     private int dlSession, dlState, dlIndex, dlSendIndex, dlFailState;
     private Recs.Pick dlPick;
+    private Radarr.Cancel dlSearch;
     private List<Releases.Row> dlRows = new ArrayList<>();
     private List<DlRow> dlItems = new ArrayList<>();
     private String dlHeader = "", dlStatus = "", dlMessage = "", dlFailMessage = "", dlSendText = "";
@@ -4617,6 +4618,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         final int session = dlSession;
         final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), title = p.title == null ? "" : p.title;
         final int id = p.id, year = p.year;
+        final Radarr.Cancel search = new Radarr.Cancel();
+        dlSearch = search;
         DOWNLOADS.execute(() -> {
             Radarr.Result r;
             try {
@@ -4626,14 +4629,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     layoutDownload();
                     announceForAccessibility(dlStatus);
                     toastLayer.invalidate();
-                }));
+                }), search);
             } catch (Throwable t) {   // nothing may leave this thread: three crashes send the TV back to its own home screen
                 r = new Radarr.Result();
                 r.state = Radarr.BAD_ANSWER;
             }
             final Radarr.Result done = r;
             handler.post(() -> {
-                if (dlOpen && session == dlSession) dlArrived(done);
+                if (dlOpen && session == dlSession) {
+                    dlSearch = null;
+                    dlArrived(done);
+                }
             });
         });
         announceForAccessibility(Ui.tr("Download") + ". " + dlStatus);
@@ -4667,6 +4673,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void closeDownload(boolean quiet) {
         dlOpen = false;
         dlSession++;   // an answer still on its way is dropped
+        if (dlSearch != null) {
+            dlSearch.cancel();
+            dlSearch = null;
+        }
         dl.target = 0;
         dlSending = dlOkDown = false;
         if (!quiet) {

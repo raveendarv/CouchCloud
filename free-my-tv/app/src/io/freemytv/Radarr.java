@@ -29,6 +29,30 @@ final class Radarr {
         List<Releases.Row> rows = new ArrayList<>();
     }
 
+    static final class Cancel {
+        private boolean cancelled;
+        private HttpURLConnection connection;
+
+        synchronized void cancel() {
+            if (cancelled) return;
+            cancelled = true;
+            if (connection != null) connection.disconnect();
+        }
+
+        private synchronized void check() throws Failure {
+            if (cancelled) throw new Failure(UNREACHABLE, "");
+        }
+
+        private synchronized void attach(HttpURLConnection c) throws Failure {
+            check();
+            connection = c;
+        }
+
+        private synchronized void detach(HttpURLConnection c) {
+            if (connection == c) connection = null;
+        }
+    }
+
     /** A failed call, ready to become the Result's state. */
     private static final class Failure extends Exception {
         final int state;
@@ -40,23 +64,27 @@ final class Radarr {
     }
 
     static Result search(String base, String key, int tmdbId, String title, int year, Runnable asking) {
+        return search(base, key, tmdbId, title, year, asking, null);
+    }
+
+    static Result search(String base, String key, int tmdbId, String title, int year, Runnable asking, Cancel cancel) {
         Result r = new Result();
         try {
             String b = trim(base);
-            int[] have = Releases.movie(call(b, key, "GET", "/api/v3/movie?tmdbId=" + tmdbId, null, READ));
+            int[] have = Releases.movie(call(b, key, "GET", "/api/v3/movie?tmdbId=" + tmdbId, null, READ, cancel));
             int id;
             if (have == null) {
-                String path = Releases.firstPath(call(b, key, "GET", "/api/v3/rootfolder", null, READ));
-                int profile = Releases.firstId(call(b, key, "GET", "/api/v3/qualityprofile", null, READ));
+                String path = Releases.firstPath(call(b, key, "GET", "/api/v3/rootfolder", null, READ, cancel));
+                int profile = Releases.firstId(call(b, key, "GET", "/api/v3/qualityprofile", null, READ, cancel));
                 if (path == null || profile < 0) throw new Failure(NOT_SET_UP, "");
-                id = Releases.addedId(call(b, key, "POST", "/api/v3/movie", Releases.addMovieBody(title, year, tmdbId, profile, path), ADD_MOVIE));
+                id = Releases.addedId(call(b, key, "POST", "/api/v3/movie", Releases.addMovieBody(title, year, tmdbId, profile, path), ADD_MOVIE, cancel));
             } else {
                 id = have[0];
                 r.hasFile = have[1] == 1;
             }
             if (id < 0) throw new Failure(BAD_ANSWER, "");
             if (asking != null) asking.run();
-            r.rows = Releases.parse(call(b, key, "GET", "/api/v3/release?movieId=" + id, null, SEARCH), MAX_ROWS);
+            r.rows = Releases.parse(call(b, key, "GET", "/api/v3/release?movieId=" + id, null, SEARCH, cancel), MAX_ROWS);
         } catch (Failure f) {
             fail(r, f);
         } catch (RuntimeException e) {
@@ -68,7 +96,7 @@ final class Radarr {
     static Result grab(String base, String key, String guid, int indexerId) {
         Result r = new Result();
         try {
-            call(trim(base), key, "POST", "/api/v3/release", Releases.grabBody(guid, indexerId), GRAB);
+            call(trim(base), key, "POST", "/api/v3/release", Releases.grabBody(guid, indexerId), GRAB, null);
         } catch (Failure f) {
             fail(r, f);
         } catch (RuntimeException e) {
@@ -91,7 +119,7 @@ final class Radarr {
     }
 
     /** The text of a 2xx answer; anything else is a Failure. */
-    private static String call(String base, String key, String method, String path, String body, int readTimeout) throws Failure {
+    private static String call(String base, String key, String method, String path, String body, int readTimeout, Cancel cancel) throws Failure {
         if (!base.startsWith("http://") && !base.startsWith("https://")) throw new Failure(UNREACHABLE, "");
         HttpURLConnection c = null;
         try {
@@ -105,6 +133,13 @@ final class Radarr {
             if (body != null) {
                 c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json");
+            }
+            if (cancel != null) {
+                cancel.attach(c);
+                c.connect();
+                cancel.check();   // disconnect may have raced with opening the socket
+            }
+            if (body != null) {
                 c.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
             }
             int code = c.getResponseCode();
@@ -120,7 +155,10 @@ final class Radarr {
         } catch (IOException e) {
             throw new Failure(UNREACHABLE, "");
         } finally {
-            if (c != null) c.disconnect();
+            if (c != null) {
+                if (cancel != null) cancel.detach(c);
+                c.disconnect();
+            }
         }
     }
 

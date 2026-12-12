@@ -14,6 +14,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Run by tools/test.sh: Radarr's client against a fake Radarr on 127.0.0.1. */
@@ -94,6 +98,48 @@ public class RadarrTest {
         eq(true, r.rows != null && r.rows.isEmpty(), what + ": rows empty, not null");
     }
 
+    private static void cancelSearch() throws Exception {
+        Fake f = new Fake();
+        try {
+            CountDownLatch requested = new CountDownLatch(1);
+            f.route("GET /api/v3/movie", 200, "[{\"id\":42}]");
+            f.server.createContext("/api/v3/release", ex -> {
+                if (!"k".equals(ex.getRequestHeaders().getFirst("X-Api-Key"))) {
+                    ex.sendResponseHeaders(401, -1);
+                    ex.close();
+                } else {
+                    requested.countDown();   // keep the exchange open without answering
+                }
+            });
+            Radarr.Cancel cancel = new Radarr.Cancel();
+            FutureTask<Radarr.Result> search = new FutureTask<>(
+                () -> Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null, cancel));
+            Thread worker = new Thread(search);
+            worker.setDaemon(true);
+            worker.start();
+            if (!requested.await(5, TimeUnit.SECONDS)) {
+                eq(true, false, "cancel search: release request reached the fake");
+                return;
+            }
+            Thread closer = new Thread(cancel::cancel);
+            closer.setDaemon(true);
+            closer.start();
+            try {
+                check("cancel search", search.get(2, TimeUnit.SECONDS), Radarr.UNREACHABLE, "");
+            } catch (TimeoutException e) {
+                eq(true, false, "cancel search: returned within 2 s");
+            }
+            f.seen.clear();
+            Radarr.Cancel beforeSearch = new Radarr.Cancel();
+            beforeSearch.cancel();
+            check("cancel before search", Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null, beforeSearch),
+                Radarr.UNREACHABLE, "");
+            eq(0, f.seen.size(), "cancel before search: no requests");
+        } finally {
+            f.stop();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         // In the library, with a file.
         final Fake lib = new Fake();
@@ -170,7 +216,7 @@ public class RadarrTest {
         f.route("GET /api/v3/qualityprofile", 200, "[{\"id\":4,\"name\":\"Any\"}]");
         f.route("POST /api/v3/movie", 201, "{\"id\":43}");
         f.route("GET /api/v3/release", 200, "[]");
-        r = Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null);
+        r = Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null, new Radarr.Cancel());
         eq(Radarr.OK, r.state, "add: state");
         eq(false, r.hasFile, "add: hasFile");
         want = new ArrayList<>();
@@ -201,6 +247,7 @@ public class RadarrTest {
         check("closed port", Radarr.search("http://127.0.0.1:" + port, "k", 603, "The Matrix", 1999, null), Radarr.UNREACHABLE, "");
         check("not a URL", Radarr.search("garbage", "k", 603, "The Matrix", 1999, null), Radarr.UNREACHABLE, "");
         eq(Radarr.UNREACHABLE, Radarr.grab("http://127.0.0.1:" + port, "k", "g", 1).state, "grab: closed port");
+        cancelSearch();
 
         if (failures > 0) {
             System.out.println(failures + " failed");
