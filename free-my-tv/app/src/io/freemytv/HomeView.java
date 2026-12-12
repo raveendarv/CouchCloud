@@ -4590,7 +4590,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         rim.setColor(Ui.alpha(0xFFFFFFFF, f));
                         c.drawRoundRect(cell, rad, rad, rim);
                     }
-                    String name = stream ? "Stremio" : infoLabels[i];   // a name, not translated
+                    String name = stream ? "Stremio" : infoLabels[i];   // Stremio is a name; Download is translated in infoLabels
                     float tw = iTile.measureText(name), mark = 30 * k * s, total = mark + 12 * k + tw;
                     drawBrand(c, act, cx - total / 2 + mark / 2, cy, mark);
                     iTile.setTextSize(30 * k * s);
