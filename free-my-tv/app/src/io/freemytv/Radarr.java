@@ -133,7 +133,7 @@ final class Radarr {
                 if (buffer.size() + n > MAX_BYTES) throw new Failure(BAD_ANSWER, "");
                 buffer.write(chunk, 0, n);
             }
-            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+            return buffer.toString(StandardCharsets.UTF_8.name());
         }
     }
 }

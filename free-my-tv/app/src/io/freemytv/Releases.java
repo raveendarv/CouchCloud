@@ -41,10 +41,14 @@ final class Releases {
     }
 
     static List<Row> parse(String json, int max) {
-        Object root = read(json);
-        if (!(root instanceof List)) throw new IllegalArgumentException("not an array");
+        if (json == null) throw new IllegalArgumentException("no text");
+        Reader reader = new Reader(json);
+        reader.skipSpace();
+        reader.expect('[');
+        reader.skipSpace();
         List<Row> rows = new ArrayList<>();
-        for (Object o : (List<?>) root) {
+        if (!reader.take(']')) do {
+            Object o = reader.value(1, Fields.ROW);
             if (!(o instanceof Map)) continue;
             Map<?, ?> m = (Map<?, ?>) o;
             String guid = str(m.get("guid"));
@@ -93,7 +97,8 @@ final class Releases {
                 }
             }
             rows.add(r);
-        }
+        } while (reader.more(']'));
+        reader.end();
         // Collections.sort is stable: ties keep Radarr's order.
         Collections.sort(rows, new Comparator<Row>() {
             @Override public int compare(Row a, Row b) {
@@ -202,10 +207,33 @@ final class Releases {
     private static Object read(String text) {
         if (text == null) throw new IllegalArgumentException("no text");
         Reader r = new Reader(text);
-        Object v = r.value(0);
-        r.skipSpace();
-        if (r.i != text.length()) throw new IllegalArgumentException("text after the value");
+        Object v = r.value(0, Fields.ALL);
+        r.end();
         return v;
+    }
+
+    // Keep only the fields the release row needs; other endpoint parsers still use ALL.
+    private enum Fields {
+        ALL, SKIP, SCALAR, ROW, QUALITY, QUALITY_NAME, REJECTIONS, REASON;
+
+        Fields field(String name) {
+            switch (this) {
+                case ALL: return ALL;
+                case ROW:
+                    switch (name) {
+                        case "guid": case "indexerId": case "title": case "size": case "indexer":
+                        case "protocol": case "seeders": case "leechers": case "rejected":
+                        case "downloadAllowed": case "ageHours": case "age": return SCALAR;
+                        case "quality": return QUALITY;
+                        case "rejections": return REJECTIONS;
+                        default: return SKIP;
+                    }
+                case QUALITY: return name.equals("quality") ? QUALITY_NAME : SKIP;
+                case QUALITY_NAME: return name.equals("name") ? SCALAR : SKIP;
+                case REASON: return name.equals("reason") || name.equals("message") ? SCALAR : SKIP;
+                default: return SKIP;
+            }
+        }
     }
 
     /** Objects become LinkedHashMap, arrays ArrayList, numbers Double. Bad text: IllegalArgumentException. */
@@ -237,94 +265,120 @@ final class Releases {
             i++;
         }
 
-        Object value(int depth) {
+        private boolean take(char c) {
+            if (i == s.length() || s.charAt(i) != c) return false;
+            i++;
+            return true;
+        }
+
+        private boolean more(char end) {
+            skipSpace();
+            if (take(end)) return false;
+            expect(',');
+            return true;
+        }
+
+        private void end() {
+            skipSpace();
+            if (i != s.length()) throw bad("text after the value");
+        }
+
+        Object value(int depth, Fields fields) {
             if (depth > MAX_DEPTH) throw bad("too deep");
             skipSpace();
             char c = next();
-            if (c == '{') return object(depth);
-            if (c == '[') return array(depth);
-            if (c == '"') return string();
+            if (c == '{') return object(depth, fields == Fields.SCALAR || fields == Fields.REJECTIONS ? Fields.SKIP : fields);
+            if (c == '[') return array(depth, fields);
+            boolean keep = fields == Fields.ALL || fields == Fields.SCALAR || fields == Fields.REASON;
+            if (c == '"') return string(keep);
             if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
             if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
             if (s.startsWith("null", i)) { i += 4; return null; }
-            return number();
+            return number(keep);
         }
 
-        private Object object(int depth) {
-            Map<String, Object> m = new LinkedHashMap<>();
+        private Object object(int depth, Fields fields) {
+            Map<String, Object> m = fields == Fields.SKIP ? null : new LinkedHashMap<>();
             expect('{');
             skipSpace();
-            if (next() == '}') { i++; return m; }
-            while (true) {
+            if (take('}')) return m;
+            do {
                 skipSpace();
-                if (next() != '"') throw bad("expected a name");
-                String name = string();
+                String name = string(m != null);
                 skipSpace();
                 expect(':');
-                m.put(name, value(depth + 1));
-                skipSpace();
-                char c = next();
-                i++;
-                if (c == '}') return m;
-                if (c != ',') throw bad("expected , or }");
-            }
+                Fields field = m == null ? Fields.SKIP : fields.field(name);
+                Object v = value(depth + 1, field);
+                if (field != Fields.SKIP) m.put(name, v);
+            } while (more('}'));
+            return m;
         }
 
-        private Object array(int depth) {
-            List<Object> a = new ArrayList<>();
+        private Object array(int depth, Fields fields) {
+            Fields item = fields == Fields.ALL ? Fields.ALL : fields == Fields.REJECTIONS ? Fields.REASON : Fields.SKIP;
+            List<Object> a = item == Fields.SKIP ? null : new ArrayList<>();
             expect('[');
             skipSpace();
-            if (next() == ']') { i++; return a; }
-            while (true) {
-                a.add(value(depth + 1));
-                skipSpace();
-                char c = next();
-                i++;
-                if (c == ']') return a;
-                if (c != ',') throw bad("expected , or ]");
-            }
+            if (take(']')) return a;
+            do {
+                Object v = value(depth + 1, item);
+                if (a != null) a.add(v);
+            } while (more(']'));
+            return a;
         }
 
-        private String string() {
+        private String string(boolean keep) {
             expect('"');
-            StringBuilder b = new StringBuilder();
+            StringBuilder b = keep ? new StringBuilder() : null;
             while (true) {
                 char c = next();
                 i++;
-                if (c == '"') return b.toString();
-                if (c != '\\') { b.append(c); continue; }
-                char e = next();
-                i++;
-                switch (e) {
-                    case '"': case '\\': case '/': b.append(e); break;
-                    case 'b': b.append('\b'); break;
-                    case 'f': b.append('\f'); break;
-                    case 'n': b.append('\n'); break;
-                    case 'r': b.append('\r'); break;
-                    case 't': b.append('\t'); break;
-                    case 'u':
-                        if (i + 4 > s.length()) throw bad("cut off");
-                        try {
-                            b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
-                        } catch (NumberFormatException x) {
-                            throw bad("bad \\u escape");
-                        }
-                        i += 4;
-                        break;
-                    default: throw bad("bad escape");
+                if (c == '"') return b == null ? null : b.toString();
+                if (c < 0x20) throw bad("control character in string");
+                if (c == '\\') {
+                    c = next();
+                    i++;
+                    switch (c) {
+                        case '"': case '\\': case '/': break;
+                        case 'b': c = '\b'; break;
+                        case 'f': c = '\f'; break;
+                        case 'n': c = '\n'; break;
+                        case 'r': c = '\r'; break;
+                        case 't': c = '\t'; break;
+                        case 'u':
+                            int code = 0;
+                            for (int j = 0; j < 4; j++) {
+                                char hex = next();
+                                int digit = hex < 128 ? Character.digit(hex, 16) : -1;
+                                if (digit < 0) throw bad("bad \\u escape");
+                                code = (code << 4) | digit;
+                                i++;
+                            }
+                            c = (char) code;
+                            break;
+                        default: throw bad("bad escape");
+                    }
                 }
+                if (b != null) b.append(c);
             }
         }
 
-        private Object number() {
+        private void digits() {
             int start = i;
-            while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
-            if (i == start) throw bad("unexpected character");
-            try {
-                return Double.valueOf(s.substring(start, i));
-            } catch (NumberFormatException x) {
-                throw bad("bad number");
+            while (i < s.length() && s.charAt(i) >= '0' && s.charAt(i) <= '9') i++;
+            if (i == start) throw bad("expected a digit");
+        }
+
+        private Object number(boolean keep) {
+            int start = i;
+            take('-');
+            if (!take('0')) digits();
+            if (take('.')) digits();
+            if (take('e') || take('E')) {
+                if (!take('+')) take('-');
+                digits();
             }
+            return keep ? Double.valueOf(s.substring(start, i)) : null;
         }
     }
 }

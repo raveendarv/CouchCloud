@@ -155,6 +155,8 @@ public class RadarrTest {
         // Answers that are not what Radarr sends.
         f.route("GET /api/v3/release", 200, "<html>");
         check("html", Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null), Radarr.BAD_ANSWER, "");
+        f.route("GET /api/v3/release", 200, "[" + " ".repeat((9 << 20) - 2) + "]");
+        check("9 MB answer", Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null), Radarr.BAD_ANSWER, "");
         f.route("GET /api/v3/release", 500, "{\"message\":\"boom\"}");
         check("500 boom", Radarr.search(f.base(), "k", 603, "The Matrix", 1999, null), Radarr.ERROR, "boom");
         f.route("GET /api/v3/release", 500, "");
