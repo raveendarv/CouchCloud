@@ -290,6 +290,36 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private List<Releases.Row> dlRows = new ArrayList<>();
     private List<DlRow> dlItems = new ArrayList<>();
     private String dlHeader = "", dlStatus = "", dlMessage = "", dlFailMessage = "", dlSendText = "";
+    // Downloads: Radarr's queue. A ring on a top button while something is on its way, and a panel from the right.
+    private static final int[] Q_COLORS = {0xFF30D158, 0xFFB8B8BE, 0xFFFF9F0A, 0xFFB8B8BE, 0xFF64D2FF, 0xFFFF453A};   // by Downloads' states
+    private static final float Q_LEFT = 1020, Q_PAD = 56, Q_TOP = 196, Q_ROW_H = 172, Q_STEP = 186, Q_IN = 26, Q_PILL = 68, Q_PILL_STEP = 80;
+    private static final long Q_SLOW_MS = 29_000, Q_FAST_MS = 3000;   // the home screen's tick is 15 s: every other one
+    private static final String Q_PAUSE = "pause", Q_RESUME = "resume", Q_FORCE = "force", Q_REMOVE = "remove",
+            Q_CANCEL = "cancel", Q_KEEP = "keep", Q_DELETE = "delete";
+    /** One download as drawn: its texts, made when the queue arrives. */
+    private static final class QRow {
+        Downloads.Item it;
+        String title, state, chips, facts;
+        float stateX;
+        int color;
+    }
+    private List<Downloads.Item> queue = new ArrayList<>();   // replaced whole by each answer, never changed in place by a thread
+    private List<QRow> qRows = new ArrayList<>();
+    private final java.util.HashSet<Integer> qRemoved = new java.util.HashSet<>();   // taken out here: Radarr may list them a moment longer
+    private final Spring q = new Spring(0.3f, 0.85f, 0), qFocus = new Spring(0.26f, 0.85f, 0), qScroll = new Spring(0.34f, 1f, 0);
+    private final Spring qMenu = new Spring(0.26f, 0.9f, 0), qMenuFocus = new Spring(0.22f, 0.85f, 0);
+    private final RectF qPanel = new RectF(), qMenuRect = new RectF();
+    private boolean qBusy, qOpen, qOkDown, qMenuOpen, qConfirm, qImporting;
+    private int qSession, qIndex, qOverall = -1, qFail, qMenuIndex;
+    private long qAt;
+    private String qSummary = "", qCount = "", qFailMessage = "", qMenuTitle = "", qMenuSub = "";
+    private Downloads.Item qMenuItem;
+    private final List<String> qActions = new ArrayList<>(), qLabels = new ArrayList<>(), qSymbols = new ArrayList<>();
+    private final Runnable qPoll = new Runnable() {
+        @Override public void run() {
+            pollQueue();
+        }
+    };
     private float dlMessageX, dlSendX;
     private TextPaint dName;
     private Paint dTitle, dMeta;
@@ -513,7 +543,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case DRAWER: drawDrawer(c); break;
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
-                default: drawInfo(c); drawDownload(c); drawMenu(c); drawToast(c); break;
+                default: drawInfo(c); drawQueue(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
             scene.setOffset(0, 0);
         }
@@ -550,6 +580,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             updatePalette();
             checkNight(true);
             updatePicks();      // three new ones every hour
+            if (SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
             handler.postDelayed(this, 15_000);
         }
     };
@@ -666,6 +697,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         watching.refreshStremioIfStale();
         if (tvInputs != null) tvInputs.registerCallback(inputCallback, handler);
         handler.postDelayed(tick, 15_000);
+        if (qOpen || SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
         checkNotices();
         if (!again) reload();
         updatePalette();
@@ -755,6 +787,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         Choreographer.getInstance().removeFrameCallback(this);
         handler.removeCallbacks(tick);
         handler.removeCallbacks(reloadSoon);
+        handler.removeCallbacks(qPoll);
+        qSession++;   // an answer still on its way is dropped
+        qBusy = false;
         data.removeListener(this);
         recs.removeListener(this);
         if (tvInputs != null) tvInputs.unregisterCallback(inputCallback);
@@ -776,7 +811,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     void reset(boolean animated) {
         wake();
         cancelReorder(!animated);
-        boolean page = infoOpen || searchOpen || menuOpen || sheetOpen;
+        boolean page = infoOpen || searchOpen || menuOpen || sheetOpen || qOpen;
+        if (qOpen) closeQueue(true);
         if (infoOpen) closeInfo();
         if (searchOpen) closeSearch();
         if (menuOpen) closeMenu();
@@ -815,8 +851,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The round buttons at the top right (Settings > Top Buttons), with their names in the current language. */
     private void setLightButtons(List<HomeApps.Item> list) {
+        boolean had = !lightButtons.isEmpty() && lightButtons.get(0).kind == HomeApps.DOWNLOADS, has = !queue.isEmpty();
         lightButtons.clear();
+        if (has) lightButtons.add(HomeApps.downloads());   // first, and only while something is downloading
         lightButtons.addAll(list);
+        if (had != has && zone == Z_TOP && topIndex != SEARCH_SLOT && topIndex >= TABS) {   // the focused button keeps the focus as Downloads comes or goes
+            if (has) topIndex++;
+            else if (topIndex > TABS) topIndex--;
+            retarget(true);
+        }
         if (zone == Z_TOP && topIndex != SEARCH_SLOT && topIndex >= TABS + lightButtons.size()) {
             topIndex = lightButtons.isEmpty() ? nTabs() - 1 : TABS + lightButtons.size() - 1;
             if (topIndex < TABS && !picksOn()) zone = Z_SHELF;   // without the picks the tabs can't hold focus
@@ -1041,6 +1084,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dName = new TextPaint(Ui.text(Ui.semibold, 26 * k, 0xFFFFFFFF));
         dMeta = Ui.text(Ui.medium, 22 * k, 0xB3FFFFFF);
         dlPanel.set(240 * k, 130 * k, 1680 * k, 1030 * k);
+        qPanel.set(Q_LEFT * k, 0, 2040 * k, 1080 * k);   // past the right edge: only its left corners are round
+        for (String symbol : new String[] {"pause", "play", "bolt", "delete", "close", "swap"}) Symbols.warm(getContext(), symbol, 26 * k);
+        layoutQueue();
         infoTitle = infoOverview = null;
         if (infoPick != null) layoutInfo();
         if (dlOpen) layoutDownload();
@@ -1094,6 +1140,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 | (infoOpen && infoStreamPending);
         boolean dlMoving = dl.step(dt) | dlFocus.step(dt) | dlScroll.step(dt);
         boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
+        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt);
+        dlSweeping |= qOpen && qImporting;   // an import's bar moves
         if (!dlOpen && dl.value <= 0.001f && !dlItems.isEmpty()) {   // faded out: the list goes
             dlRows = new ArrayList<>();
             dlItems = new ArrayList<>();
@@ -1146,7 +1194,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean busy = tilesMoving || statusMoving || heroMoving || drawerItemsMoving || gridMoving || drawerMoving
                 || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sheetOpen || searchOpen || sheet.value > 0.001f
                 || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty() || menuOpen || menu.value > 0.001f
-                || infoOpen || info.value > 0.001f || dlOpen || dl.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
+                || infoOpen || info.value > 0.001f || dlOpen || dl.value > 0.001f || qOpen || q.value > 0.001f || qMenu.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
         if (gap > 0) movingFrames++;
         if (gap > SLOW_FRAME_MS) {
             slowFrames++;
@@ -2707,6 +2755,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (reordering) return reorderKey(e, down);
         if (menuOpen) return menuKey(e, down);
         if (dlOpen) return dlKey(e, down);
+        if (qOpen) return qKey(e, down);
         if (infoOpen) return infoKey(e, down);
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_SEARCH || code == KeyEvent.KEYCODE_ASSIST || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
@@ -2984,6 +3033,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.open();
         if (it.kind == HomeApps.ALL_APPS) {
             openSheet();
+            return;
+        }
+        if (it.kind == HomeApps.DOWNLOADS) {
+            openQueue(0);
             return;
         }
         if (it.kind == HomeApps.CLEAN) {
@@ -4947,6 +5000,444 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
 
+    // MARK: - Downloads: Radarr's queue as a ring on a top button, and a panel from the right listing every download
+
+    private static boolean radarrOn() {
+        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty();
+    }
+
+    /** Asks Radarr (and qBittorrent) off the UI thread; one question at a time, never without Radarr's address. */
+    private void pollQueue() {
+        if (!running || !radarrOn() || qBusy) return;
+        qBusy = true;
+        qAt = SystemClock.uptimeMillis();
+        final int session = qSession;
+        final List<Downloads.Item> before = queue;
+        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
+        DOWNLOADS.execute(() -> {
+            Radarr.Result r;
+            try {
+                r = Radarr.queue(base, key, qbit, before);
+            } catch (Throwable t) {   // nothing may leave this thread: three crashes send the TV back to its own home screen
+                r = new Radarr.Result();
+                r.state = Radarr.BAD_ANSWER;
+            }
+            final Radarr.Result done = r;
+            handler.post(() -> {
+                if (session != qSession) return;   // the home screen was left meanwhile (pause() freed qBusy)
+                qBusy = false;
+                if (running) queueArrived(done);
+            });
+        });
+    }
+
+    private void queueArrived(Radarr.Result r) {
+        int focused = qIndex < qRows.size() ? qRows.get(qIndex).it.id : -1;
+        qFail = r.state;
+        qFailMessage = r.message;
+        List<Downloads.Item> now = new ArrayList<>();
+        for (Downloads.Item it : r.items) if (!qRemoved.contains(it.id)) now.add(it);
+        queue = now;   // Radarr didn't answer: nothing is known to be downloading
+        for (Downloads.Item it : r.ready) showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
+        layoutQueue();
+        for (int i = 0; i < qRows.size(); i++) {
+            if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
+                qIndex = i;
+                qFocus.snap(i);
+                qScrollTo();
+            }
+        }
+        handler.removeCallbacks(qPoll);
+        if (qOpen) handler.postDelayed(qPoll, Q_FAST_MS);
+    }
+
+    private static String leftText(int seconds) {
+        int[] r = Downloads.rounded(seconds);
+        if (r[1] == 'm') return Ui.plural("plural|one:{n} min left|other:{n} min left", r[0]);
+        if (r[1] == 'h') return Ui.plural("plural|one:{n} hour left|other:{n} hours left", r[0]);
+        return Ui.plural("plural|one:{n} day left|other:{n} days left", r[0]);
+    }
+
+    private static String stateText(Downloads.Item it) {
+        switch (it.state) {
+            case Downloads.DOWNLOADING: return Ui.trf("Downloading · {n}%", "n", it.percent());
+            case Downloads.PAUSED: return Ui.trf("Paused · {n}%", "n", it.percent());
+            case Downloads.STALLED: return Ui.trf("Stalled · {n}%", "n", it.percent());
+            case Downloads.QUEUED: return Ui.tr("Queued");
+            case Downloads.IMPORTING: return Ui.tr("Importing…");
+            default: return Ui.tr("Failed");
+        }
+    }
+
+    private static String factsText(Downloads.Item it) {
+        if (it.state == Downloads.FAILED) return it.message.isEmpty() ? Ui.tr("Radarr couldn't import it") : it.message;
+        if (it.state == Downloads.IMPORTING) return Ui.tr("Moving it into your library");
+        StringBuilder s = new StringBuilder();
+        if (it.size > 0) {
+            String done = Releases.size(it.size - it.left);
+            s.append(Ui.trf("{done} of {total}", "done", done.isEmpty() ? "0 MB" : done, "total", Releases.size(it.size)));
+        }
+        String[] more = {it.state == Downloads.STALLED ? it.message : "", Downloads.speed(it.speed), it.secondsLeft >= 0 ? leftText(it.secondsLeft) : ""};
+        for (String part : more) if (!part.isEmpty()) s.append(s.length() > 0 ? " · " : "").append(part);
+        return s.toString();
+    }
+
+    /** Every text of the button and the panel, for the queue as it is now (nothing is built while drawing). */
+    private void layoutQueue() {
+        if (dName == null) return;
+        float inner = (1920 - Q_LEFT - 2 * Q_PAD - 2 * Q_IN) * k;
+        List<QRow> rows = new ArrayList<>();
+        long speed = 0;
+        qImporting = false;
+        for (Downloads.Item it : queue) {
+            QRow row = new QRow();
+            row.it = it;
+            row.color = Q_COLORS[it.state];
+            row.state = stateText(it);
+            float sw = dName.measureText(row.state);
+            row.stateX = Q_IN * k + inner - sw;
+            row.title = cut(it.year > 0 ? it.title + " (" + it.year + ")" : it.title, dName, inner - sw - 24 * k);
+            row.chips = cut(it.chips.isEmpty() ? it.release : String.join(" · ", it.chips), dMeta, inner);
+            row.facts = cut(factsText(it), dMeta, inner);
+            if (it.speed > 0) speed += it.speed;
+            qImporting |= it.state == Downloads.IMPORTING;
+            rows.add(row);
+        }
+        qRows = rows;
+        qOverall = Downloads.overall(queue);
+        qCount = queue.size() > 1 ? String.valueOf(queue.size()) : "";
+        qSummary = qFail != Radarr.OK ? dlFailText(qFail, qFailMessage) : queue.isEmpty() ? Ui.tr("Nothing is downloading")
+                : Ui.plural("plural|one:{n} download|other:{n} downloads", queue.size()) + (speed > 0 ? " · " + Downloads.speed(speed) : "");
+        boolean shown = !lightButtons.isEmpty() && lightButtons.get(0).kind == HomeApps.DOWNLOADS;
+        if (shown == queue.isEmpty()) setLightButtons(HomeApps.topButtons());   // the button comes with the first download and goes with the last
+        if (!queue.isEmpty()) lightButtons.get(0).label = qOverall >= 0 ? Ui.trf("Downloads · {n}%", "n", qOverall) : Ui.tr("Downloads");
+        status.invalidate();
+        if (qIndex >= qRows.size()) {
+            qIndex = Math.max(0, qRows.size() - 1);
+            qFocus.target = qIndex;
+            qScrollTo();
+        }
+        if (qMenuOpen) {   // the menu's download, as it is now; gone: the menu closes
+            Downloads.Item still = null;
+            for (Downloads.Item it : queue) if (it.id == qMenuItem.id) still = it;
+            if (still == null) closeQMenu();
+            else qMenuItem = still;
+        }
+        if (qOpen) {
+            wake();
+            toastLayer.invalidate();
+        }
+    }
+
+    /** The panel, on the download of the movie `tmdbId` when it has one. */
+    private void openQueue(int tmdbId) {
+        if (qOpen) return;
+        qOpen = true;
+        q.target = 1;
+        qOkDown = qMenuOpen = false;
+        qMenu.snap(0);
+        qIndex = 0;
+        for (int i = 0; i < qRows.size(); i++) if (tmdbId > 0 && qRows.get(i).it.tmdbId == tmdbId) qIndex = i;
+        qFocus.snap(qIndex);
+        qScroll.snap(0);
+        qScrollTo();
+        qScroll.snap(qScroll.target);
+        pollQueue();   // fresh numbers now, then every few seconds while it is open
+        handler.removeCallbacks(qPoll);
+        handler.postDelayed(qPoll, Q_FAST_MS);
+        announceForAccessibility(Ui.tr("Downloads") + ". " + qSummary + (qRows.isEmpty() ? "" : ". " + qRowText(qIndex)));
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    /** Back, Home, or another page taking over. `quiet`: the caller makes the sound. */
+    private void closeQueue(boolean quiet) {
+        qOpen = qMenuOpen = qOkDown = false;
+        q.target = 0;
+        qMenu.target = 0;
+        handler.removeCallbacks(qPoll);
+        if (!quiet && running) click.move();
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    private String qRowText(int i) {
+        QRow d = qRows.get(i);
+        return d.title + ", " + d.state + (d.facts.isEmpty() ? "" : ", " + d.facts) + ", " + Ui.trf("{i} of {n}", "i", i + 1, "n", qRows.size());
+    }
+
+    /** The smallest scroll that keeps the focused row among the four whole ones. */
+    private void qScrollTo() {
+        float first = qScroll.target;
+        if (qIndex < first) first = qIndex;
+        else if (qIndex > first + 3) first = qIndex - 3;
+        qScroll.target = Math.max(0, first);
+    }
+
+    private void qRowRect(float index, float scrollTo, RectF out) {
+        float top = (Q_TOP + (index - scrollTo) * Q_STEP) * k;
+        out.set((Q_LEFT + Q_PAD - Q_IN / 2) * k, top, (1920 - Q_PAD + Q_IN / 2) * k, top + Q_ROW_H * k);
+    }
+
+    private boolean qKey(KeyEvent e, boolean down) {
+        int code = e.getKeyCode();
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    int d = code == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
+                    if (qMenuOpen) {
+                        int to = Math.max(0, Math.min(qActions.size() - 1, qMenuIndex + d));
+                        if (to != qMenuIndex) {
+                            qMenuIndex = to;
+                            qMenuFocus.target = to;
+                            click.move();
+                            announceForAccessibility(qLabels.get(to));
+                            wake();
+                        }
+                    } else if (!qRows.isEmpty()) {
+                        int to = Math.max(0, Math.min(qRows.size() - 1, qIndex + d));
+                        if (to != qIndex) {
+                            qIndex = to;
+                            qFocus.target = to;
+                            qScrollTo();
+                            click.move();
+                            announceForAccessibility(qRowText(to));
+                            wake();
+                        }
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0) qOkDown = true;   // the OK that opened the panel came up before it: it never acts
+                } else {
+                    if (qOkDown && !e.isCanceled()) {
+                        if (qMenuOpen) qAct();
+                        else if (qIndex < qRows.size()) openQMenu(qRows.get(qIndex).it);
+                    }
+                    qOkDown = false;
+                }
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) {
+                    if (qMenuOpen && qConfirm) {   // from "are you sure" back to the choices
+                        fillQMenu(false);
+                        click.move();
+                    } else if (qMenuOpen) {
+                        closeQMenu();
+                        click.move();
+                    } else {
+                        closeQueue(false);
+                    }
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void openQMenu(Downloads.Item it) {
+        qMenuItem = it;
+        qMenuOpen = true;
+        qMenu.target = 1;
+        fillQMenu(false);
+        click.open();
+    }
+
+    private void closeQMenu() {
+        qMenuOpen = false;
+        qMenu.target = 0;
+        wake();
+        toastLayer.invalidate();
+    }
+
+    private void qChoice(String action, String label, String symbol) {
+        qActions.add(action);
+        qLabels.add(label);
+        qSymbols.add(symbol);
+    }
+
+    /** What OK on a download offers; `confirm`: the step after Remove, the safe answer first. */
+    private void fillQMenu(boolean confirm) {
+        Downloads.Item it = qMenuItem;
+        boolean pausable = !Config.QBITTORRENT_URL.trim().isEmpty() && it.inClient && it.transferring();
+        qConfirm = confirm;
+        qActions.clear();
+        qLabels.clear();
+        qSymbols.clear();
+        if (confirm) {
+            qChoice(Q_CANCEL, it.transferring() ? Ui.tr("Keep downloading") : Ui.tr("Cancel"), "close");
+            // Kept data goes on downloading in qBittorrent unless it can be stopped there first.
+            if (pausable || !it.transferring()) qChoice(Q_KEEP, Ui.tr("Remove, keep the data on the computer"), "delete");
+            qChoice(Q_DELETE, Ui.tr("Remove and delete the data"), "delete");
+            qMenuSub = it.size > it.left ? Ui.trf("{size} downloaded so far", "size", Releases.size(it.size - it.left)) : "";
+        } else {
+            if (pausable && it.state == Downloads.PAUSED) qChoice(Q_RESUME, Ui.tr("Resume"), "play");
+            else if (pausable) qChoice(Q_PAUSE, Ui.tr("Pause"), "pause");
+            if (pausable && (it.state == Downloads.STALLED || it.state == Downloads.QUEUED)) qChoice(Q_FORCE, Ui.tr("Start now"), "bolt");
+            qChoice(Q_REMOVE, Ui.tr("Remove…"), "delete");
+            qMenuSub = stateText(it);
+        }
+        float mw = (confirm ? 780 : 620) * k, mh = (150 + qActions.size() * Q_PILL_STEP + 22) * k;
+        qMenuRect.set((w - mw) / 2, (h - mh) / 2, (w + mw) / 2, (h + mh) / 2);
+        String title = confirm ? Ui.trf("Remove {title}?", "title", it.title) : it.title;
+        qMenuTitle = cut(title, iTile, mw - 92 * k);
+        qMenuIndex = 0;
+        qMenuFocus.snap(0);
+        announceForAccessibility(qMenuTitle + ". " + qLabels.get(0));
+        wake();
+        toastLayer.invalidate();
+    }
+
+    private void qAct() {
+        if (qMenuIndex >= qActions.size() || qMenuItem == null) return;
+        final String a = qActions.get(qMenuIndex);
+        final Downloads.Item it = qMenuItem;
+        click.open();
+        if (a.equals(Q_REMOVE)) {
+            fillQMenu(true);
+            return;
+        }
+        closeQMenu();
+        if (a.equals(Q_CANCEL)) return;
+        // What the TV shows at once; the next answer from Radarr confirms it.
+        if (a.equals(Q_KEEP) || a.equals(Q_DELETE)) {
+            qRemoved.add(it.id);
+            List<Downloads.Item> now = new ArrayList<>(queue);
+            now.remove(it);
+            queue = now;
+        } else {
+            it.state = a.equals(Q_PAUSE) ? Downloads.PAUSED : Downloads.DOWNLOADING;
+            it.speed = it.secondsLeft = -1;
+        }
+        layoutQueue();
+        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
+        DOWNLOADS.execute(() -> {
+            Radarr.Result r;
+            try {
+                if (a.equals(Q_KEEP) || a.equals(Q_DELETE)) r = Radarr.remove(base, key, qbit, it, a.equals(Q_DELETE));
+                else r = Radarr.torrent(qbit, it.hash, a.equals(Q_PAUSE) ? Radarr.STOP : a.equals(Q_RESUME) ? Radarr.START : Radarr.FORCE);
+            } catch (Throwable t) {
+                r = new Radarr.Result();
+                r.state = Radarr.BAD_ANSWER;
+            }
+            final Radarr.Result done = r;
+            handler.post(() -> {
+                if (!running) return;
+                boolean removal = a.equals(Q_KEEP) || a.equals(Q_DELETE);
+                if (done.state != Radarr.OK) {
+                    if (removal) qRemoved.remove(it.id);
+                    showToast(removal || done.state != Radarr.UNREACHABLE ? dlFailText(done.state, done.message) : Ui.tr("Can't reach qBittorrent. Is it running?"), NOTE_ERROR);
+                } else if (removal) {
+                    showToast(Ui.trf("Removed: {title}", "title", it.title), NOTE_DONE);
+                }
+                handler.removeCallbacks(qPoll);
+                handler.postDelayed(qPoll, 800);   // the truth, once Radarr and qBittorrent have taken it in
+            });
+        });
+    }
+
+    private void drawQueue(Canvas c) {
+        float m = Ui.clamp(q.value);
+        if (m <= 0.001f || dName == null) return;
+        fill.setShader(null);
+        fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
+        c.drawRect(screen, fill);
+        int save = c.saveLayerAlpha(qPanel.left - 4, 0, w, h, Math.round(255 * m));
+        c.translate((1 - m) * 80 * k, 0);
+        scene.glass(c, qPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
+        float left = (Q_LEFT + Q_PAD) * k;
+        c.drawText(Ui.tr("Downloads"), left, 112 * k, dTitle);
+        dMeta.setColor(0xB3FFFFFF);
+        c.drawText(qSummary, left, 156 * k, dMeta);
+        float scrolled = qScroll.value, pos = qFocus.value, rad = 26 * k, bh = 8 * k;
+        c.save();
+        c.clipRect(qPanel.left, 180 * k, w, h);
+        int first = Math.max(0, (int) scrolled), last = Math.min(qRows.size() - 1, (int) scrolled + 5);
+        for (int i = first; i <= last; i++) {
+            qRowRect(i, scrolled, tmp);
+            fill.setColor(0x12FFFFFF);
+            c.drawRoundRect(tmp, rad, rad, fill);
+        }
+        if (!qRows.isEmpty()) {   // the one white highlight, sliding between the rows
+            qRowRect(pos, scrolled, tmp);
+            fill.setColor(0xFFFFFFFF);
+            c.drawRoundRect(tmp, rad, rad, fill);
+        }
+        for (int i = first; i <= last; i++) {
+            QRow d = qRows.get(i);
+            qRowRect(i, scrolled, cell);
+            float t = Ui.clamp(1 - Math.abs(i - pos)), x = cell.left + Q_IN * k, right = cell.right - Q_IN * k;
+            int color = blend(d.color, 0xFF000000, 0.36f * t);   // darker on the white row
+            dName.setColor(blend(0xFFFFFFFF, L_INK, t));
+            c.drawText(d.title, x, cell.top + 48 * k, dName);
+            dName.setColor(color);
+            c.drawText(d.state, cell.left + d.stateX, cell.top + 48 * k, dName);
+            dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
+            c.drawText(d.chips, x, cell.top + 84 * k, dMeta);
+            tmp.set(x, cell.top + 104 * k, right, cell.top + 104 * k + bh);
+            fill.setColor(blend(0x2EFFFFFF, 0x24000000, t));
+            c.drawRoundRect(tmp, bh / 2, bh / 2, fill);
+            boolean importing = d.it.state == Downloads.IMPORTING;
+            float p = importing ? 1 : d.it.percent() / 100f;
+            if (p > 0) {
+                tmp.right = x + Math.max(bh, (right - x) * p);
+                fill.setColor(color);
+                c.drawRoundRect(tmp, bh / 2, bh / 2, fill);
+                if (importing) sweep(c, tmp, bh / 2, 0.7f);   // no amount to show: the bar is full and a light runs along it
+            }
+            if (d.it.state == Downloads.FAILED) dMeta.setColor(blend(0xFFFF8A80, 0xFFB3261E, t));
+            c.drawText(d.facts, x, cell.top + 148 * k, dMeta);
+        }
+        c.restore();
+        c.restoreToCount(save);
+        drawQMenu(c);
+    }
+
+    /** A download's choices: pills one under the other on dark glass, in the middle of the screen. */
+    private void drawQMenu(Canvas c) {
+        float m = Ui.clamp(qMenu.value);
+        if (m <= 0.001f || qMenuItem == null) return;
+        fill.setShader(null);
+        fill.setColor(Ui.alpha(0xFF000000, 0.5f * m));
+        c.drawRect(screen, fill);
+        int save = c.saveLayerAlpha(qMenuRect.left - 30 * k, qMenuRect.top - 30 * k, qMenuRect.right + 30 * k, qMenuRect.bottom + 60 * k, Math.round(255 * m));
+        c.translate(0, (1 - m) * 16 * k);
+        scene.glass(c, qMenuRect, 40 * k, SMOKE, 0.9f, 0, 0, 0.02f, 1);
+        float left = qMenuRect.left + 34 * k, right = qMenuRect.right - 34 * k, top = qMenuRect.top + 128 * k, ph = Q_PILL * k, pos = qMenuFocus.value;
+        c.drawText(qMenuTitle, left + 12 * k, qMenuRect.top + 66 * k, iTile);
+        dMeta.setColor(0xB3FFFFFF);
+        c.drawText(qMenuSub, left + 12 * k, qMenuRect.top + 104 * k, dMeta);
+        for (int i = 0; i < qActions.size(); i++) {
+            tmp.set(left, top + i * Q_PILL_STEP * k, right, top + i * Q_PILL_STEP * k + ph);
+            fill.setColor(0x14FFFFFF);
+            c.drawRoundRect(tmp, ph / 2, ph / 2, fill);
+        }
+        tmp.set(left - 8 * k, top + pos * Q_PILL_STEP * k - 2 * k, right + 8 * k, top + pos * Q_PILL_STEP * k + ph + 2 * k);
+        fill.setColor(0xFFFFFFFF);
+        c.drawRoundRect(tmp, tmp.height() / 2, tmp.height() / 2, fill);
+        for (int i = 0; i < qActions.size(); i++) {
+            float t = Ui.clamp(1 - Math.abs(i - pos)), cy = top + i * Q_PILL_STEP * k + ph / 2;
+            String a = qActions.get(i);
+            boolean danger = a.equals(Q_REMOVE) || a.equals(Q_KEEP) || a.equals(Q_DELETE);
+            int ink = blend(danger ? 0xFFFF8A80 : 0xFFFFFFFF, danger ? 0xFFB3261E : L_INK, t);
+            Symbols.draw(getContext(), c, qSymbols.get(i), left + 40 * k, cy, 26 * k, ink);
+            iChip.setColor(ink);
+            c.drawText(qLabels.get(i), left + 72 * k, cy + Ui.halfCap(iChip), iChip);
+        }
+        iChip.setColor(0xFFFFFFFF);
+        c.restoreToCount(save);
+    }
+
+
     // MARK: - Search page: the remote's Assistant button (or the magnifier left of the tabs) opens it, by voice or
     // with the TV's keyboard; the results open the title in its app, like the cards
 
@@ -6822,6 +7313,30 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < lightButtons.size(); i++) {
             HomeApps.Item it = lightButtons.get(i);
             drawRoundButton(c, it.symbol, it.label, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value), 27 * k);
+            if (it.kind == HomeApps.DOWNLOADS) drawQueueRing(c, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value));
+        }
+    }
+
+    /** All the downloads as a ring around their button, and how many there are when more than one. */
+    private void drawQueueRing(Canvas c, RectF r, float f) {
+        float cx = r.centerX(), cy = r.centerY(), rad = r.width() / 2 * (1 + 0.1f * f) + 7 * k;
+        rim.setShader(null);
+        rim.setStrokeWidth(5 * k);
+        rim.setColor(Ui.alpha(tone(L_INK, WHITE), 0.22f));
+        c.drawCircle(cx, cy, rad, rim);
+        if (qOverall > 0) {
+            rim.setColor(Q_COLORS[Downloads.DOWNLOADING]);
+            tmp.set(cx - rad, cy - rad, cx + rad, cy + rad);
+            c.drawArc(tmp, -90, 3.6f * qOverall, false, rim);
+        }
+        rim.setStrokeWidth(2.5f * k);
+        if (!qCount.isEmpty() && dMeta != null) {
+            float bx = cx + rad * 0.74f, by = cy - rad * 0.74f;
+            fill.setShader(null);
+            fill.setColor(Q_COLORS[Downloads.DOWNLOADING]);
+            c.drawCircle(bx, by, 15 * k, fill);
+            dMeta.setColor(0xFF04220D);
+            c.drawText(qCount, bx - dMeta.measureText(qCount) / 2, by + Ui.halfCap(dMeta), dMeta);
         }
     }
 

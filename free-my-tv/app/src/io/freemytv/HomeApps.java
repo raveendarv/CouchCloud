@@ -62,6 +62,8 @@ final class HomeApps {
     static final int CLEAN = 8, POWER = 9;
     /** The top button that says whether the Wi-Fi is connected and opens the TV's network settings. */
     static final int WIFI = 10;
+    /** The top button that shows Radarr's downloads; the home screen adds it itself, only while there are any. */
+    static final int DOWNLOADS = 11;
     /** Kept by the home screen (its network callback): the TV is on a Wi-Fi network. */
     static volatile boolean wifiOn;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
@@ -241,7 +243,11 @@ final class HomeApps {
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
     /** Every button Top Buttons offers: the default ones and HDMI Inputs (the drawer has the inputs too). */
     static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_INPUTS, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
-    static final int MAX_TOP = TOP_ALL.size();
+    static final int MAX_TOP = TOP_ALL.size() + 1;   // + Downloads, which comes and goes by itself
+
+    static Item downloads() {
+        return action(DOWNLOADS, "downloads", Ui.tr("Downloads"), "download");
+    }
 
     /** The keys of the top buttons, in order (Settings > Top Buttons; by default Turn off, Free up memory, Wi-Fi, Settings). */
     static List<String> topButtonKeys() {

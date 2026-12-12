@@ -164,7 +164,7 @@ final class Radarr {
     static Result remove(String base, String key, String qbit, Downloads.Item item, boolean deleteData) {
         Result r = new Result();
         try {
-            if (!deleteData && !trim(qbit).isEmpty() && item.inClient) torrents(qbit, "stop", item.hash, "");
+            if (!deleteData && !trim(qbit).isEmpty() && item.inClient && item.transferring()) torrents(qbit, "stop", item.hash, "");
             call(trim(base), key, "DELETE", "/api/v3/queue/" + item.id + "?removeFromClient=" + deleteData + "&blocklist=false", null, READ, null);
         } catch (Failure f) {
             fail(r, f);

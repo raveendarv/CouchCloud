@@ -33,6 +33,9 @@ MAP = {
     # the top buttons that look after the TV (TvCare)
     "clean": ("cleaning_services", 1), "power": ("power_settings_new", 0),
     "wifi": ("wifi", 0), "wifi_off": ("wifi_off", 0),
+    # downloads (Radarr): the top button, a download's menu, the release picker
+    "download": ("download", 0), "pause": ("pause", 1), "delete": ("delete", 1), "swap": ("swap_horiz", 0),
+    "bolt": ("bolt", 1), "warning": ("warning", 1), "star": ("star", 1),
 }
 
 
