@@ -138,7 +138,7 @@ final class Recs {
     private static final int SERIES_MIN_VOTES = 3;
     private static final long LIST_EVERY = 6 * 3600_000L, THIN_EVERY = 30 * 60_000L;
     /** Bump when what is saved for each title changes (the saved list is discarded and fetched again). */
-    private static final int CACHE_VERSION = 18;   // 18: backdrops are TMDB's primary again
+    private static final int CACHE_VERSION = 20;   // 20: the most voted picture only when clearly the favourite (19: the most voted; 18: TMDB's primary again)
     /** Your TMDB account's token (a v4 user access token), in files/recs, put there by tools/recs/recs.py token. */
     static final String TOKEN_FILE = Account.TOKEN_FILE;
     private static final int MANHA = 0, TARDE = 1, NOITE = 2;
@@ -250,10 +250,45 @@ final class Recs {
     }
     private volatile String listLanguage = "";   // language used for the saved titles, genres and texts
 
+    /**
+     * The picture chosen for a title (bestBackdrop, once its details came), kept by title: one that comes back in a
+     * new set or a refetched list starts with it, not with TMDB's default picture it would swap away from later.
+     */
+    private static final Map<String, String> CHOSEN = new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> e) { return size() > 600; }
+    };
+
+    private static String chosen(String kind, int id, String fallback) {
+        synchronized (CHOSEN) {
+            String c = CHOSEN.get(kind + ":" + id);
+            return c != null ? c : fallback;
+        }
+    }
+
+    private void choose(Pick p) {
+        if (p.backdrop == null) return;
+        String json;
+        synchronized (CHOSEN) {
+            if (p.backdrop.equals(CHOSEN.put(p.kind + ":" + p.id, p.backdrop))) return;
+            json = new JSONObject(CHOSEN).toString();
+        }
+        cache.edit().putString("chosen", json).apply();
+    }
+
     private Recs(Context c) {
         context = c;
         cache = c.getSharedPreferences("recs", Context.MODE_PRIVATE);
         if (cache.getInt("version", 0) != CACHE_VERSION) cache.edit().clear().putInt("version", CACHE_VERSION).apply();
+        try {
+            JSONObject saved = new JSONObject(cache.getString("chosen", "{}"));
+            synchronized (CHOSEN) {
+                for (java.util.Iterator<String> it = saved.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    CHOSEN.put(k, saved.getString(k));
+                }
+            }
+        } catch (Exception ignored) {   // unreadable: the pictures are chosen again as details come
+        }
         try {
             String saved = cache.getString("lists", null);
             if (saved != null) {
@@ -1255,7 +1290,7 @@ final class Recs {
         p.id = o.optInt("id");
         p.kind = kind;
         p.title = o.optString(kind.equals("movie") ? "title" : "name");
-        p.backdrop = backdrop;
+        p.backdrop = chosen(kind, p.id, backdrop);
         p.lang = o.optString("original_language", language);
         p.popularity = o.optDouble("popularity", 0);
         p.setScore(o.optDouble("vote_average", 0));
@@ -1301,6 +1336,7 @@ final class Recs {
         String best = bestBackdrop(o.optJSONObject("images"), primary);
         if (best != null) p.backdrop = best;
         else if (!primary.isEmpty()) p.backdrop = primary;
+        choose(p);
         List<String> parts = new ArrayList<>();
         JSONArray genres = o.optJSONArray("genres");
         if (p.kind.equals("tv")) parts.add(Ui.tr("Series"));
@@ -1620,26 +1656,43 @@ final class Recs {
 
     /**
      * The title's backdrop: TMDB's own choice (`backdrop_path`, the one its members voted up, usually the key art) when
-     * no text is written over it; otherwise the best-voted one without text (our own text goes on top of it), at least
-     * 1280 wide when there is one. Null: nothing without text, keep TMDB's choice. The width never outranks the votes:
-     * "closest to 1920" swapped a 4K key art with 6 votes for an unvoted 1920 frame (Retro, and most Tamil titles).
+     * no text is written over it, unless another picture is clearly the favourite (10 votes or more, twice the default's:
+     * most titles have a few votes per picture, where "most voted" is a coin flip). When the default has text over it:
+     * the most voted one without text (our own text goes on top of it). At least 1280 wide when there is one. Null:
+     * nothing without text, keep TMDB's choice. The width never outranks the votes beyond that 1280: "closest to 1920"
+     * swapped a 4K key art with 6 votes for an unvoted 1920 frame (Retro, and most Tamil titles).
      */
     private static String bestBackdrop(JSONObject images, String primary) {
         JSONArray list = images == null ? null : images.optJSONArray("backdrops");
         String best = null;
-        double bestScore = -1;
+        boolean bestWide = false, primaryWide = false, primaryFound = false;
+        int bestVotes = -1, primaryVotes = 0;
+        double bestRating = -1;
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject b = list.optJSONObject(i);
             String path = b == null ? "" : b.optString("file_path", "");
-            if (path.isEmpty() || !b.isNull("iso_639_1")) continue;
-            if (path.equals(primary)) return primary;
-            double score = (b.optInt("width") >= 1280 ? 1e4 : 0) + b.optDouble("vote_average", 0) * 100 + Math.min(b.optInt("vote_count"), 99);
-            if (score > bestScore) {
-                bestScore = score;
+            if (path.isEmpty() || !b.isNull("iso_639_1")) continue;   // no text written on it
+            boolean wide = b.optInt("width") >= 1280;
+            int votes = b.optInt("vote_count");
+            double rating = b.optDouble("vote_average", 0);
+            if (path.equals(primary)) {
+                primaryFound = true;
+                primaryWide = wide;
+                primaryVotes = votes;
+            }
+            // Wide enough first, then the most voted, then the best rated.
+            if (best == null || (wide ? 1 : 0) > (bestWide ? 1 : 0) || (wide == bestWide && (votes > bestVotes || (votes == bestVotes && rating > bestRating)))) {
                 best = path;
+                bestWide = wide;
+                bestVotes = votes;
+                bestRating = rating;
             }
         }
-        return best;
+        if (!primaryFound) return best;   // TMDB's default has text on it (or isn't listed): the favourite of the rest
+        // The default stays unless another picture is clearly the favourite: 10 votes or more, and twice the default's.
+        // (Most titles have a handful of votes per picture: there "most voted" is a coin flip, and the default is as good.)
+        if (best != null && !best.equals(primary) && bestWide && (!primaryWide || (bestVotes >= 10 && bestVotes >= 2 * primaryVotes))) return best;
+        return primary;
     }
 
     /** The SERVICES row for a TMDB name: the installed one first, when a service has more than one package. */
@@ -2191,7 +2244,7 @@ final class Recs {
                         p.kind = kind;
                         p.title = o.optString(kind.equals("movie") ? "title" : "name");
                         String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
-                        p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : backdrop;
+                        p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : chosen(kind, p.id, backdrop);
                         p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
                         p.lang = o.optString("original_language", "");
                         p.popularity = o.optDouble("popularity", 0);

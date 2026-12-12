@@ -2883,7 +2883,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 return;
             }
             if (topIndex < TABS) {
-                if (topIndex == tab) reloadTab(0); else selectTab(topIndex);   // OK on the open tab: its cards fetched again
+                if (topIndex == tab) otherPicks(); else selectTab(topIndex);   // OK on the open tab: its next set, now
                 return;
             }
             it = lightButtons.get(topIndex - TABS);
@@ -3512,7 +3512,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "r-year": return Ui.tr("Year");
             case "mode:trend": return Ui.tr("Trending");
             case "mode:rated": return Ui.tr("Top rated");
-            case Feedback.WATCHED: return Ui.tr("Watched");
+            case Feedback.WATCHED: return Ui.tr("Mark as watched");
             case "rate:4": return Ui.tr("Not for me");
             case "rate:6": return Ui.tr("Okay");
             case "rate:8": return Ui.tr("Good");
@@ -4205,7 +4205,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case Feedback.UP: return up ? Ui.tr("On watchlist") : Ui.tr("Watchlist");
             case REMIND: return up ? Ui.tr("Reminder set") : Ui.tr("Remind me");
             case Feedback.DOWN: return Ui.tr("Not interested");
-            case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated) : Ui.tr("Watched");
+            case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated) : Ui.tr("Mark as watched");
             default: return menuLabel(a);
         }
     }
@@ -4387,20 +4387,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
             if (!infoCast.isEmpty()) c.drawText(infoCast, left, y + Ui.cap(iMeta), iMeta);
         }
-        // The action pills: outlined, white when focused; the verdict given lit in green.
+        // The action pills: smoked glass as the Search page's, white when focused; the verdict given lit in green.
         for (int i = 0; i < infoActions.size(); i++) {
             if (infoRow(i) != 0) continue;
             String a = infoActions.get(i);
             RectF rr = infoRects[i];
             float f = Ui.clamp(infoFocus[i].value), rad = rr.height() / 2;
             boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watchedRating(getContext(), Recs.key(p)) > 0);
+            tmp.set(rr);
+            tmp.offset(0, (6 + 8 * f) * k);
+            shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.2f * f));
+            shadows.draw(c, tmp, rad, SHADOW_BLUR * k, shadow);
+            scene.glass(c, rr, rad, SMOKE, 0.55f, 0, 0, 0.02f, 1 - f);
             fill.setShader(null);
+            if (given && f < 0.99f) {   // a verdict already given: the capsule is tinted green
+                fill.setColor(Ui.alpha(GIVEN, 0.2f * (1 - f)));
+                c.drawRoundRect(rr, rad, rad, fill);
+            }
             if (f > 0.01f) {
                 fill.setColor(Ui.alpha(0xFFFFFFFF, f));
                 c.drawRoundRect(rr, rad, rad, fill);
             }
-            border.setColor(Ui.alpha(0xFFFFFFFF, 0.38f * (1 - f)));
-            c.drawRoundRect(rr, rad, rad, border);
             float icx = rr.left + 22 * k + 14 * k, icy = rr.centerY();
             if (!drawBrand(c, a, icx, icy, 20 * k)) Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
             iChip.setColor(blend(0xFFFFFFFF, L_INK, f));
@@ -5706,7 +5713,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return reloadingTab != null && SystemClock.uptimeMillis() - reloadAt < 20_000 && recs.reloading(reloadingTab);
     }
 
-    /** "Other picks": the open tab's next set of cards, now (in a card's menu). */
+    /** "Other picks": the open tab's next set of cards, now (OK on the tab's name, or in a card's menu). */
     private void otherPicks() {
         if (!picksOn() || nTabs() == 0) return;
         recs.turn(tabList.get(Math.min(tab, nTabs() - 1)));
@@ -6015,12 +6022,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void drawLightCard(Canvas c, int i) {
         Recs.Pick p = i < visible() ? cards.get(cardAt(i)) : null;
         if (p == null) {
-            // Nothing yet while the titles are being fetched (a cold start): the row's shape, in gray, and a word under
-            // it, instead of a blank screen. Fewer picks than slots (a thin tab) draws no empty card.
-            if (cards.isEmpty() && picksOn() && recs.fetching()) {
-                drawLightCard(c, null, cardRects[i], 0, cardShare[i], 1);
-                if (i == 0) c.drawText(Ui.tr("Fetching titles…"), cardRects[0].left, cardRects[0].bottom + 46 * k, lCardTitle);
-            }
+            // Nothing yet while the titles are being fetched (a cold start): the row's shape, in gray (the loading
+            // light is on it), instead of a blank screen. Fewer picks than slots (a thin tab) draws no empty card.
+            if (cards.isEmpty() && picksOn() && recs.fetching()) drawLightCard(c, null, cardRects[i], 0, cardShare[i], 1);
             return;
         }
         float t = slide.value;
