@@ -4683,7 +4683,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int at = infoActions.indexOf(DOWNLOAD);
             if (at >= 0) infoIndex = at;
             aim(infoFocus, infoIndex, false);
-            click.move();
+            if (running) click.move();
         }
         wake();
         toastLayer.invalidate();
