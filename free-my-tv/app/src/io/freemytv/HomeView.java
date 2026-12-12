@@ -169,7 +169,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public boolean bounds(int id, Rect out) { return a11yBounds(id, out); }
         @Override public int focused() { return a11yFocused(); }
         @Override public void focus(int id) { a11yFocus(id); }
-        @Override public void click(int id) { if (infoOpen) infoAct(); else activate(); }
+        @Override public void click(int id) { if (dlOpen) dlSend(); else if (infoOpen) infoAct(); else activate(); }
         @Override public boolean clickable(int id) { return (id - 1) / 1000 != WIDGETS; }
         @Override public boolean holdable(int id) {
             int group = (id - 1) / 1000, i = (id - 1) % 1000;
@@ -258,6 +258,31 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final String[] infoPills = new String[4], infoLabels = new String[MENU_MAX];
     private TextPaint iTitle, iBody;
     private Paint iMeta, iLabel, iPill, iChip, iTile;
+    // Download picker (the Download tile on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
+    private static final ExecutorService DOWNLOADS = Ui.background(3);
+    private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
+    private static final float D_TOP = 278, D_STEP = 140, D_ROW_H = 128, D_LEFT = 280, D_W = 1360, D_PAD = 28, D_TEXT_W = 1030;
+    /** One release as drawn: its texts and where they sit, made once when the list arrives. */
+    private static final class DlRow {
+        Releases.Row row;
+        StaticLayout name;
+        String facts, lineA, lineB = "", seed, leech = "", rejected = "";
+        float lineAW, seedX, leechX;
+        int seedColor;   // 0: white like the name
+    }
+    private final Spring dl = new Spring(0.3f, 0.85f, 0);
+    private final Spring dlFocus = new Spring(0.26f, 0.85f, 0);    // the focused row as a float: the white highlight slides
+    private final Spring dlScroll = new Spring(0.34f, 1f, 0);      // the first row shown
+    private final RectF dlPanel = new RectF();
+    private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
+    private int dlSession, dlState, dlIndex, dlSendIndex, dlFailState;
+    private Recs.Pick dlPick;
+    private List<Releases.Row> dlRows = new ArrayList<>();
+    private List<DlRow> dlItems = new ArrayList<>();
+    private String dlHeader = "", dlStatus = "", dlMessage = "", dlFailMessage = "", dlSendText = "";
+    private float dlMessageX, dlSendX;
+    private TextPaint dName;
+    private Paint dTitle, dMeta;
     // Search page
     private boolean searchOpen, sheetIsSearch, searchDirty, editing, jumpToResults;
     private int sZone = S_FIELD, sIndex;
@@ -478,7 +503,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case DRAWER: drawDrawer(c); break;
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
-                default: drawInfo(c); drawMenu(c); drawToast(c); break;
+                default: drawInfo(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
             scene.setOffset(0, 0);
         }
@@ -749,6 +774,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (sheetOpen) closeSheet();
             if (!animated) {   // coming from an app: the page is simply gone, not seen fading
                 info.snap(0);
+                dl.snap(0);
                 menu.snap(0);
             }
             retarget(!animated);
@@ -1001,8 +1027,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         iTile = Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF);
         iLabel.setTextAlign(Paint.Align.CENTER);
         iPill = Ui.numbers(Ui.semibold, 22 * k, 0xFFFFFFFF);
+        dTitle = Ui.text(Ui.displaySemibold, 40 * k, 0xFFFFFFFF);
+        dName = new TextPaint(Ui.text(Ui.semibold, 26 * k, 0xFFFFFFFF));
+        dMeta = Ui.text(Ui.medium, 22 * k, 0xB3FFFFFF);
+        dlPanel.set(240 * k, 130 * k, 1680 * k, 1030 * k);
         infoTitle = infoOverview = null;
         if (infoPick != null) layoutInfo();
+        if (dlOpen) layoutDownload();
         sQuery = Ui.text(Ui.medium, 32 * k, 0xEBFFFFFF);
         sHint = Ui.text(Ui.medium, 32 * k, 0x80FFFFFF);
         sPill = Ui.text(Ui.medium, 28 * k, 0xEBFFFFFF);
@@ -1051,11 +1082,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
                 | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000)
                 | (infoOpen && infoStreamPending);
+        boolean dlMoving = dl.step(dt) | dlFocus.step(dt) | dlScroll.step(dt);
+        boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
+        if (!dlOpen && dl.value <= 0.001f && !dlItems.isEmpty()) {   // faded out: the list goes
+            dlRows = new ArrayList<>();
+            dlItems = new ArrayList<>();
+        }
         if (!infoOpen && info.value <= 0.001f) infoPhoto = null;   // faded out: its GPU memory goes
         if (wideMoving) layoutCards();
         if (topMoving) status.invalidate();
         // Only while they move: redrawn every frame while merely open, the Info page cost the TV ~50% of a core.
-        if (menuMoving || infoMoving) toastLayer.invalidate();
+        if (menuMoving || infoMoving || dlMoving || dlSweeping) toastLayer.invalidate();
         heroMoving |= topMoving | cardsMoving | wideMoving | slideMoving | menuMoving;
         boolean drawerItemsMoving = step(drawerFocus, dt);
         boolean watchMoving = step(watchFocus, dt) | watchScroll.step(dt);
@@ -1099,7 +1136,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean busy = tilesMoving || statusMoving || heroMoving || drawerItemsMoving || gridMoving || drawerMoving
                 || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sheetOpen || searchOpen || sheet.value > 0.001f
                 || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty() || menuOpen || menu.value > 0.001f
-                || infoOpen || info.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
+                || infoOpen || info.value > 0.001f || dlOpen || dl.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
         if (gap > 0) movingFrames++;
         if (gap > SLOW_FRAME_MS) {
             slowFrames++;
@@ -2659,6 +2696,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (reordering) return reorderKey(e, down);
         if (menuOpen) return menuKey(e, down);
+        if (dlOpen) return dlKey(e, down);
         if (infoOpen) return infoKey(e, down);
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_SEARCH || code == KeyEvent.KEYCODE_ASSIST || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
@@ -3091,6 +3129,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
+    private static final String DOWNLOAD = "download";   // the Info page's Download tile (Radarr), after Stremio's
     private static final String STREAM = "stream", STREMIO = "com.stremio.one";   // Stremio (with its Torrentio add-on) finds a stream for any title
     private static final String YOUTUBE_TV = "com.google.android.youtube.tv";
 
@@ -3593,6 +3632,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case REMOVE_WATCH: return Ui.tr("Remove from Continue Watching");
             case TRAILER: return Ui.tr("Trailer");
             case STREAM: return "Stremio";   // a name, not translated
+            case DOWNLOAD: return Ui.tr("Download");
             case REMIND: return Ui.tr("Remind me");
             case "lang:": return Ui.tr("All languages");
             case "lang:en": return Ui.tr("International");   // the New & upcoming tab's English-language films
@@ -3718,10 +3758,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
      */
     private boolean drawBrand(Canvas c, String action, float cx, float cy, float pt) {
         boolean yt = TRAILER.equals(action);
-        if (!yt && !STREAM.equals(action)) return false;
+        boolean down = DOWNLOAD.equals(action);
+        if (!yt && !down && !STREAM.equals(action)) return false;
         float e = pt * 1.05f;   // about the symbols' ink
         fill.setShader(null);
         brandPath.rewind();
+        if (down) {   // a down arrow over a short tray line, in Apple's green
+            float d = e * 0.66f;
+            brandPath.addRect(cx - d * 0.16f, cy - d, cx + d * 0.16f, cy, Path.Direction.CW);
+            brandPath.moveTo(cx - d * 0.62f, cy - d * 0.08f);
+            brandPath.lineTo(cx + d * 0.62f, cy - d * 0.08f);
+            brandPath.lineTo(cx, cy + d * 0.52f);
+            brandPath.close();
+            brandPath.addRoundRect(cx - d * 0.78f, cy + d * 0.76f, cx + d * 0.78f, cy + d, d * 0.1f, d * 0.1f, Path.Direction.CW);
+            fill.setColor(GIVEN);
+            c.drawPath(brandPath, fill);
+            return true;
+        }
         if (yt) {
             float hw = e * 0.72f, hh = e * 0.5f;
             tmp.set(cx - hw, cy - hh, cx + hw, cy + hh);
@@ -4018,13 +4071,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
             for (String[] alt : p.alts) {
-                if (infoActions.size() >= MENU_MAX - 5) break;   // room for Stremio, the trailer and three verdicts
+                if (infoActions.size() >= MENU_MAX - (downloadOn(p) ? 6 : 5)) break;   // room for Stremio, Download, the trailer and three verdicts
                 infoActions.add(alt[0]);
                 infoItems.add(HomeApps.service(getContext(), alt[0], alt[1]));
             }
         }
         if (streamable(p)) {
             infoActions.add(STREAM);
+            infoItems.add(null);
+        }
+        if (downloadOn(p)) {
+            infoActions.add(DOWNLOAD);
             infoItems.add(null);
         }
         if (p.trailer != null) {
@@ -4060,7 +4117,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         spoken.focusMoved();
     }
 
+    /** Radarr is set up (address and key in config.properties) and the title is a movie TMDB knows. */
+    private static boolean downloadOn(Recs.Pick p) {
+        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty() && p.kind.equals("movie") && p.id > 0;
+    }
+
     private void closeInfo() {
+        if (dlOpen) closeDownload(true);
         infoOpen = false;
         info.target = 0;
         aim(infoFocus, -1, false);
@@ -4139,7 +4202,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** 1: a place to watch it (a service's tile, Stremio); 0: an action pill (trailer, watchlist, watched, not interested). */
     private int infoRow(int i) {
-        return infoItems.get(i) != null || STREAM.equals(infoActions.get(i)) ? 1 : 0;
+        return infoItems.get(i) != null || STREAM.equals(infoActions.get(i)) || DOWNLOAD.equals(infoActions.get(i)) ? 1 : 0;
     }
 
     private int firstOfRow(int row) {
@@ -4360,6 +4423,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             playTrailer(p, r);
         } else if (a.equals(STREAM)) {
             openStream(p, r);
+        } else if (a.equals(DOWNLOAD)) {
+            openDownload();
         } else if (a.equals(Feedback.WATCHED)) {
             openRatingMenu(p, r);
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
@@ -4498,7 +4563,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 HomeApps.Item it = infoItems.get(i);
                 if (it != null) {
                     drawCard(c, it, rr, 16 * k, f, 0.1f);
-                } else {   // Stremio: its purple, its diamond and its name
+                } else {   // Stremio (its purple, its diamond and its name) or Download (dark green, an arrow)
+                    String act = infoActions.get(i);
+                    boolean stream = STREAM.equals(act);
                     float s = 1 + 0.1f * f, cx = rr.centerX(), cy = rr.centerY(), rad = 16 * k * s;
                     cell.set(cx - rr.width() * s / 2, cy - rr.height() * s / 2, cx + rr.width() * s / 2, cy + rr.height() * s / 2);
                     tmp.set(cell);
@@ -4506,20 +4573,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.3f * f));
                     shadows.draw(c, tmp, rad, SHADOW_BLUR * k, shadow);
                     fill.setShader(null);
-                    fill.setColor(0xFF241A52);
+                    fill.setColor(stream ? 0xFF241A52 : 0xFF0F2E1D);
                     c.drawRoundRect(cell, rad, rad, fill);
                     if (f > 0.01f) {
                         rim.setShader(null);
                         rim.setColor(Ui.alpha(0xFFFFFFFF, f));
                         c.drawRoundRect(cell, rad, rad, rim);
                     }
-                    String name = "Stremio";   // a name, not translated
+                    String name = stream ? "Stremio" : infoLabels[i];   // a name, not translated
                     float tw = iTile.measureText(name), mark = 30 * k * s, total = mark + 12 * k + tw;
-                    drawBrand(c, STREAM, cx - total / 2 + mark / 2, cy, mark);
+                    drawBrand(c, act, cx - total / 2 + mark / 2, cy, mark);
                     iTile.setTextSize(30 * k * s);
                     c.drawText(name, cx - total / 2 + mark + 12 * k * s, cy + Ui.halfCap(iTile), iTile);
                     iTile.setTextSize(30 * k);
-                    if (infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
+                    if (stream && infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
                         fill.setColor(0x8C000000);
                         c.drawRoundRect(cell, rad, rad, fill);
                         sweep(c, cell, rad, 0.09f);
@@ -4529,6 +4596,334 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         c.restoreToCount(save);
     }
+
+    // MARK: - Download picker: a glass panel over the Info page with what Radarr's indexers have, best seeded first
+
+    private void openDownload() {   // the OK on the tile already clicked
+        Recs.Pick p = infoPick;
+        if (p == null || dlOpen) return;
+        dlPick = p;
+        dlSession++;
+        dlState = D_LOADING;
+        dlAsked = dlSending = dlHasFile = dlOkDown = false;
+        dlRows = new ArrayList<>();
+        dlItems = new ArrayList<>();
+        dlIndex = 0;
+        dlFocus.snap(0);
+        dlScroll.snap(0);
+        dlOpen = true;
+        dl.target = 1;
+        layoutDownload();
+        final int session = dlSession;
+        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), title = p.title == null ? "" : p.title;
+        final int id = p.id, year = p.year;
+        DOWNLOADS.execute(() -> {
+            Radarr.Result r;
+            try {
+                r = Radarr.search(base, key, id, title, year, () -> handler.post(() -> {
+                    if (!dlOpen || session != dlSession || dlState != D_LOADING) return;
+                    dlAsked = true;
+                    layoutDownload();
+                    announceForAccessibility(dlStatus);
+                    toastLayer.invalidate();
+                }));
+            } catch (Throwable t) {   // nothing may leave this thread: three crashes send the TV back to its own home screen
+                r = new Radarr.Result();
+                r.state = Radarr.BAD_ANSWER;
+            }
+            final Radarr.Result done = r;
+            handler.post(() -> {
+                if (dlOpen && session == dlSession) dlArrived(done);
+            });
+        });
+        announceForAccessibility(Ui.tr("Download") + ". " + dlStatus);
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    private void dlArrived(Radarr.Result r) {
+        if (r.state == Radarr.OK) {
+            dlRows = r.rows;
+            dlHasFile = r.hasFile;
+            dlState = dlRows.isEmpty() ? D_EMPTY : D_LIST;
+        } else {
+            dlState = D_FAILED;
+            dlFailState = r.state;
+            dlFailMessage = r.message;
+        }
+        dlIndex = 0;
+        dlFocus.snap(0);
+        dlScroll.snap(0);
+        layoutDownload();
+        announceForAccessibility(dlState == D_LIST ? dlStatus + ". " + dlRowText(0) : dlMessage.isEmpty() ? dlStatus : dlMessage);
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    /** Back, Home or the Info page closing. `quiet`: the caller makes the sound. */
+    private void closeDownload(boolean quiet) {
+        dlOpen = false;
+        dlSession++;   // an answer still on its way is dropped
+        dl.target = 0;
+        dlSending = dlOkDown = false;
+        if (!quiet) {
+            int at = infoActions.indexOf(DOWNLOAD);
+            if (at >= 0) infoIndex = at;
+            aim(infoFocus, infoIndex, false);
+            click.move();
+        }
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    private boolean dlKey(KeyEvent e, boolean down) {
+        switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down && dlState == D_LIST && !dlSending) {
+                    int to = Math.max(0, Math.min(dlItems.size() - 1, dlIndex + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1)));
+                    if (to != dlIndex) {
+                        dlIndex = to;
+                        dlFocus.target = to;
+                        dlScrollTo();
+                        click.move();
+                        announceForAccessibility(dlRowText(to));
+                        wake();
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0) dlOkDown = true;   // the OK that opened the picker came up before it: it never sends
+                } else {
+                    if (dlOkDown && !e.isCanceled()) dlSend();
+                    dlOkDown = false;
+                }
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) closeDownload(false);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** The smallest scroll that keeps the focused row among the five whole ones. */
+    private void dlScrollTo() {
+        float first = dlScroll.target;
+        if (dlIndex < first) first = dlIndex;
+        else if (dlIndex > first + 4) first = dlIndex - 4;
+        dlScroll.target = first;
+    }
+
+    /** OK on the focused release: Radarr hands it to its download client (it can take 10 to 30 s). */
+    private void dlSend() {
+        if (!dlOpen || dlState != D_LIST || dlSending || dlIndex >= dlItems.size()) return;
+        final Releases.Row row = dlItems.get(dlIndex).row;
+        final int session = dlSession;
+        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim();
+        dlSending = true;
+        dlSendIndex = dlIndex;
+        click.open();
+        announceForAccessibility(dlSendText);
+        wake();
+        toastLayer.invalidate();
+        DOWNLOADS.execute(() -> {
+            Radarr.Result r;
+            try {
+                r = Radarr.grab(base, key, row.guid, row.indexerId);
+            } catch (Throwable t) {
+                r = new Radarr.Result();
+                r.state = Radarr.BAD_ANSWER;
+            }
+            final Radarr.Result done = r;
+            handler.post(() -> {
+                boolean here = dlOpen && session == dlSession;
+                if (done.state == Radarr.OK) {
+                    if (running) showToast(Ui.trf("Sent to download: {name}", "name", row.title), NOTE_DONE);
+                    if (here) closeDownload(false);
+                } else {
+                    if (running) showToast(dlFailText(done.state, done.message), NOTE_ERROR);
+                    if (here) {
+                        dlSending = false;
+                        toastLayer.invalidate();
+                    }
+                }
+            });
+        });
+    }
+
+    private String dlFailText(int state, String message) {
+        switch (state) {
+            case Radarr.UNREACHABLE: return Ui.tr("Can't reach Radarr. Is it running?");
+            case Radarr.UNAUTHORIZED: return Ui.tr("Radarr refused the key (radarr_key).");
+            case Radarr.NOT_SET_UP: return Ui.tr("Radarr has no root folder or quality profile yet.");
+            case Radarr.BAD_ANSWER: return Ui.tr("Radarr sent an answer I couldn't read.");
+            default: return cut(Ui.trf("Radarr: {message}", "message", message), iMeta, 1300 * k);
+        }
+    }
+
+    /** Where row `index` sits when the list is scrolled to `scrollTo` (both may be fractions). */
+    private void dlRowRect(float index, float scrollTo, RectF out) {
+        float top = (D_TOP + (index - scrollTo) * D_STEP) * k;
+        out.set(D_LEFT * k, top, (D_LEFT + D_W) * k, top + D_ROW_H * k);
+    }
+
+    /** `text` cut with an ellipsis to `max` px. */
+    private static String cut(String text, Paint paint, float max) {
+        if (paint.measureText(text) <= max) return text;
+        if (max <= 0) return "";
+        return text.substring(0, paint.breakText(text, true, Math.max(0, max - paint.measureText("…")), null)) + "…";
+    }
+
+    private String dlRowText(int i) {
+        DlRow d = dlItems.get(i);
+        StringBuilder s = new StringBuilder(d.row.title.isEmpty() ? d.row.guid : d.row.title);
+        for (String part : new String[] {d.facts, d.seed, d.leech, d.rejected}) if (!part.isEmpty()) s.append(", ").append(part);
+        return s.append(", ").append(Ui.trf("{i} of {n}", "i", i + 1, "n", dlItems.size())).toString();
+    }
+
+    private static String ageText(Releases.Row r) {
+        switch (r.ageUnit) {
+            case 'h': return Ui.plural("plural|one:{n} hour|other:{n} hours", r.ageN);
+            case 'd': return Ui.plural("plural|one:{n} day|other:{n} days", r.ageN);
+            case 'y': return Ui.plural("plural|one:{n} year|other:{n} years", r.ageN);
+            default: return "";
+        }
+    }
+
+    /** All the picker's texts, for the state it is in (when the state changes, and when the screen size does). */
+    private void layoutDownload() {
+        Recs.Pick p = dlPick;
+        if (p == null || dName == null) return;
+        String title = p.title == null ? "" : p.title;
+        dlHeader = cut(p.year > 0 ? title + " (" + p.year + ")" : title, dTitle, 1288 * k);
+        dlMessage = "";
+        dlSendText = Ui.tr("Sending…");
+        dlSendX = (D_W - D_PAD) * k - dName.measureText(dlSendText);
+        dlItems = new ArrayList<>();
+        switch (dlState) {
+            case D_LOADING:
+                dlStatus = dlAsked ? Ui.tr("Asking your indexers… this can take a minute") : Ui.tr("Checking Radarr…");
+                break;
+            case D_LIST:
+                dlStatus = (dlHasFile ? Ui.tr("Already in your library") + " · " : "")
+                        + Ui.plural("plural|one:{n} release|other:{n} releases", dlRows.size()) + " · " + Ui.tr("Most seeders first");
+                for (Releases.Row r : dlRows) dlItems.add(dlItem(r));
+                break;
+            case D_EMPTY:
+                dlStatus = dlHasFile ? Ui.tr("Already in your library") : "";
+                dlMessage = Ui.tr("No releases found");
+                break;
+            default:
+                dlStatus = "";
+                dlMessage = dlFailText(dlFailState, dlFailMessage);
+        }
+        dlMessageX = 960 * k - iMeta.measureText(dlMessage) / 2;
+    }
+
+    private DlRow dlItem(Releases.Row r) {
+        DlRow d = new DlRow();
+        d.row = r;
+        String name = r.title.isEmpty() ? r.guid : r.title;
+        d.name = StaticLayout.Builder.obtain(name, 0, name.length(), dName, Math.round(D_TEXT_W * k))
+                .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build();
+        String age = ageText(r), facts = r.facts();
+        d.facts = facts.isEmpty() ? age : age.isEmpty() ? facts : facts + " · " + age;
+        float room = D_TEXT_W * k;
+        d.lineA = cut(d.facts, dMeta, room);
+        d.lineAW = dMeta.measureText(d.lineA);
+        if (r.rejected) {
+            d.rejected = Ui.trf("Rejected: {reason}", "reason", r.reason.isEmpty() ? "—" : r.reason);
+            if (d.lineA.equals(d.facts)) d.lineB = cut((d.lineA.isEmpty() ? "" : " · ") + d.rejected, dMeta, room - d.lineAW);   // the facts first, the reason gets what is left
+        }
+        float right = (D_W - D_PAD) * k;
+        if (r.seeders >= 0) {
+            d.seed = Ui.plural("plural|one:{n} seeder|other:{n} seeders", r.seeders);
+            d.seedColor = r.seeders >= 10 ? 0xFF30D158 : r.seeders >= 1 ? 0xFFFF9F0A : 0xFFFF453A;
+        } else {
+            d.seed = r.protocol.equals("torrent") ? Ui.tr("Torrent") : Ui.tr("Usenet");
+        }
+        d.seedX = right - dName.measureText(d.seed);
+        if (r.leechers >= 0) {
+            d.leech = Ui.plural("plural|one:{n} leecher|other:{n} leechers", r.leechers);
+            d.leechX = right - dMeta.measureText(d.leech);
+        }
+        return d;
+    }
+
+    private void drawDownload(Canvas c) {
+        float m = Ui.clamp(dl.value);
+        if (m <= 0.001f || dlPick == null || dlHeader == null) return;
+        fill.setShader(null);
+        fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
+        c.drawRect(screen, fill);
+        int save = c.saveLayerAlpha(dlPanel.left - 4, dlPanel.top - 4, dlPanel.right + 4, dlPanel.bottom + 28 * k, Math.round(255 * m));
+        c.translate(0, (1 - m) * 24 * k);
+        scene.glass(c, dlPanel, 40 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
+        c.drawText(dlHeader, 296 * k, 196 * k, dTitle);
+        c.drawText(dlStatus, 296 * k, 240 * k, dMeta);
+        float left = D_LEFT * k, scrolled = dlScroll.value, pos = dlFocus.value, rad = 22 * k;
+        c.save();
+        c.clipRect(left, 270 * k, (D_LEFT + D_W) * k, 1010 * k);
+        if (dlState == D_LOADING) {   // five placeholders with the cards' loading light
+            for (int i = 0; i < 5; i++) {
+                dlRowRect(i, 0, tmp);
+                fill.setColor(0x12FFFFFF);
+                c.drawRoundRect(tmp, rad, rad, fill);
+                sweep(c, tmp, rad, 0.09f);
+            }
+        } else if (dlState == D_LIST) {
+            int first = Math.max(0, (int) scrolled), last = Math.min(dlItems.size() - 1, (int) scrolled + 6);
+            for (int i = first; i <= last; i++) {
+                dlRowRect(i, scrolled, tmp);
+                fill.setColor(0x12FFFFFF);
+                c.drawRoundRect(tmp, rad, rad, fill);
+            }
+            dlRowRect(pos, scrolled, tmp);   // the one white highlight, sliding between the rows
+            fill.setColor(0xFFFFFFFF);
+            c.drawRoundRect(tmp, rad, rad, fill);
+            for (int i = first; i <= last; i++) {
+                DlRow d = dlItems.get(i);
+                dlRowRect(i, scrolled, tmp);
+                float t = Ui.clamp(1 - Math.abs(i - pos)), x = left + D_PAD * k, base = tmp.bottom - 18 * k;
+                dName.setColor(blend(0xFFFFFFFF, L_INK, t));
+                c.save();
+                c.translate(x, tmp.top + 14 * k);
+                d.name.draw(c);
+                c.restore();
+                dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
+                c.drawText(d.lineA, x, base, dMeta);
+                if (!d.lineB.isEmpty()) {
+                    dMeta.setColor(blend(0x73FFFFFF, L_FAINT, t));
+                    c.drawText(d.lineB, x + d.lineAW, base, dMeta);
+                }
+                if (dlSending && i == dlSendIndex) {   // the row being sent: only "Sending…", the light over it
+                    c.drawText(dlSendText, left + dlSendX, tmp.top + 54 * k, dName);
+                    sweep(c, tmp, rad, 0.09f);
+                    continue;
+                }
+                if (d.seedColor != 0) dName.setColor(d.seedColor);
+                c.drawText(d.seed, left + d.seedX, tmp.top + 54 * k, dName);
+                if (!d.leech.isEmpty()) {
+                    dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
+                    c.drawText(d.leech, left + d.leechX, tmp.top + 90 * k, dMeta);
+                }
+            }
+        }
+        c.restore();
+        if (!dlMessage.isEmpty()) c.drawText(dlMessage, dlMessageX, 640 * k, iMeta);
+        c.restoreToCount(save);
+    }
+
 
     // MARK: - Search page: the remote's Assistant button (or the magnifier left of the tabs) opens it, by voice or
     // with the TV's keyboard; the results open the title in its app, like the cards
@@ -5336,6 +5731,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void a11yItems(List<Integer> out) {
+        if (dlOpen) {
+            for (int i = 0; i < dlItems.size(); i++) out.add(a11yId(DOWNLOAD_ROWS, i));
+            return;
+        }
         if (infoOpen) {
             for (int i = 0; i < infoActions.size(); i++) out.add(a11yId(INFO_ROW, i));
             return;
@@ -5378,6 +5777,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 return Ui.trf("{name}, tab {i} of {n}", "name", tabs()[i], "i", i + 1, "n", nTabs());
             case Z_CARDS: return i < visible() ? pickText(cards.get(cardAt(i))) : "";
             case INFO_ROW: return i < infoActions.size() ? infoLabel(i) : "";
+            case DOWNLOAD_ROWS: return i < dlItems.size() ? dlRowText(i) : "";
             case SEARCH:
                 if (i == 0) return field.getText().length() == 0 ? Ui.tr("Search for a film or a show") : field.getText().toString();
                 if (i == 1) return Ui.tr("Search by voice");
@@ -5427,6 +5827,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 a11yRect.set(topRects[i]);
                 dy = (i < TABS || i == SEARCH_SLOT ? heroLayer : status).getTranslationY();
                 break;
+            case DOWNLOAD_ROWS: {
+                if (!dlOpen || i >= dlItems.size()) return false;
+                dlRowRect(i, dlScroll.target, a11yRect);
+                if (a11yRect.bottom <= 270 * k || a11yRect.top >= 1010 * k) return false;
+                dy = 0;
+                break;
+            }
             case INFO_ROW:
                 if (!infoOpen || i >= infoActions.size()) return false;
                 a11yRect.set(infoRects[i]);
@@ -5483,6 +5890,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private int a11yFocused() {
+        if (dlOpen) return dlItems.isEmpty() ? -1 : a11yId(DOWNLOAD_ROWS, dlIndex);
         if (infoOpen) return infoActions.isEmpty() ? -1 : a11yId(INFO_ROW, infoIndex);
         if (searchOpen) return a11yId(SEARCH, sZone == S_RESULTS ? 3 + sIndex : sZone == S_CLEAR ? 2 : sZone == S_KIND ? 900 : sZone == S_LANG ? 901 : sZone == S_RECENT ? 910 + sIndex : sZone);
         if (sheetOpen) return others.isEmpty() ? -1 : a11yId(GRID, gridIndex);
@@ -5517,6 +5925,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void a11yFocus(int id) {
         wake();
         int group = (id - 1) / 1000, i = (id - 1) % 1000;
+        if (group == DOWNLOAD_ROWS) {
+            if (dlOpen && !dlSending && i < dlItems.size()) {
+                dlIndex = i;
+                dlFocus.target = i;
+                dlScrollTo();
+                click.move();
+            }
+            return;
+        }
         if (group == INFO_ROW) {
             if (!infoOpen || i >= infoActions.size()) return;
             infoIndex = i;
