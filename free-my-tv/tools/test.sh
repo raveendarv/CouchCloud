@@ -8,10 +8,11 @@ JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 "$JAVAC" -nowarn -d "$out" app/src/io/freemytv/Profile.java app/src/io/freemytv/Scorer.java app/src/io/freemytv/Outbox.java app/src/io/freemytv/Titles.java \
-    app/src/io/freemytv/Releases.java \
-    tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java
+    app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java \
+    tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java
 "$JAVA" -cp "$out" io.freemytv.ScorerTest
 "$JAVA" -cp "$out" io.freemytv.OutboxTest
 "$JAVA" -cp "$out" io.freemytv.TitlesTest
 "$JAVA" -cp "$out" io.freemytv.ReleasesTest
+"$JAVA" -cp "$out" io.freemytv.RadarrTest
 python3 -I -m unittest discover -s tools/recs/tests -t tools/recs -p 'test_*.py'
