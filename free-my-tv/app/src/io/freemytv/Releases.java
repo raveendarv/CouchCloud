@@ -21,8 +21,21 @@ final class Releases {
     static final class Row {
         String guid = "", title = "", size = "", quality = "", indexer = "", protocol = "unknown", reason = "";
         int indexerId, seeders = -1, leechers = -1, ageN;
+        int order;   // its place in Radarr's own answer: Radarr lists what it would pick first
+        long bytes;
+        List<String> chips = new ArrayList<>();   // "1080p", "WEB-DL", "HEVC"…: what the name says, readable
         char ageUnit;
         boolean rejected;
+
+        /** "1080p", "4K"… or "" when the name doesn't say. */
+        String resolution() {
+            return !chips.isEmpty() && isResolution(chips.get(0)) ? chips.get(0) : "";
+        }
+
+        /** Radarr would take it, and a torrent has more than a handful of seeders. */
+        boolean healthy() {
+            return !rejected && (!protocol.equals("torrent") || seeders > 10);
+        }
 
         /** "4.2 GB · WEBDL-1080p · 1337x": the parts that are known. */
         String facts() {
@@ -59,7 +72,10 @@ final class Releases {
             r.guid = guid;
             r.indexerId = (int) num(m.get("indexerId"), 0);
             r.title = orEmpty(str(m.get("title")));
-            r.size = size((long) num(m.get("size"), 0));
+            r.order = rows.size();
+            r.chips = chips(r.title);
+            r.bytes = (long) num(m.get("size"), 0);
+            r.size = size(r.bytes);
             r.indexer = orEmpty(str(m.get("indexer")));
             if (r.indexer.endsWith(PROWLARR_SUFFIX)) {
                 r.indexer = r.indexer.substring(0, r.indexer.length() - PROWLARR_SUFFIX.length());
@@ -112,6 +128,94 @@ final class Releases {
             }
         });
         return rows.size() > max ? new ArrayList<>(rows.subList(0, max)) : rows;
+    }
+
+    static final int BEST = 0, SEEDERS = 1, SMALLEST = 2;
+
+    /**
+     * The rows to show: only `resolution` ("" = all), in the order asked. BEST is Radarr's own order with what it
+     * rejects last; SEEDERS is the order parse() gave; SMALLEST puts unknown sizes last.
+     */
+    static List<Row> view(List<Row> rows, String resolution, int sort) {
+        List<Row> out = new ArrayList<>();
+        for (Row r : rows) if (resolution.isEmpty() || r.resolution().equals(resolution)) out.add(r);
+        if (sort == BEST) {
+            Collections.sort(out, new Comparator<Row>() {
+                @Override public int compare(Row a, Row b) {
+                    return a.rejected != b.rejected ? (a.rejected ? 1 : -1) : a.order - b.order;
+                }
+            });
+        } else if (sort == SMALLEST) {
+            Collections.sort(out, new Comparator<Row>() {
+                @Override public int compare(Row a, Row b) {
+                    return Long.compare(a.bytes > 0 ? a.bytes : Long.MAX_VALUE, b.bytes > 0 ? b.bytes : Long.MAX_VALUE);
+                }
+            });
+        }
+        return out;
+    }
+
+    /** The one to suggest: the first that Radarr would take and that is well seeded, in Radarr's order; or null. */
+    static Row best(List<Row> rows) {
+        Row best = null;
+        for (Row r : rows) if (r.healthy() && (best == null || r.order < best.order)) best = r;
+        return best;
+    }
+
+    private static boolean isResolution(String chip) {
+        for (String[] row : RESOLUTION) if (row[0].equals(chip)) return true;
+        return false;
+    }
+
+    // Each row: the chip, then the words that mean it (whole words, lower case, punctuation read as spaces).
+    private static final String[][] RESOLUTION = {{"4K", "2160p", "4k", "uhd"}, {"1080p", "1080p", "1080i"}, {"720p", "720p"}, {"480p", "480p", "576p"}};
+    private static final String[][] SOURCE = {{"Remux", "remux"}, {"BluRay", "bluray", "blu ray", "bdrip", "brrip"}, {"WEBRip", "webrip", "web rip"},
+        {"WEB-DL", "web dl", "webdl", "web"}, {"HDTV", "hdtv"}, {"DVD", "dvdrip", "dvd"},
+        {"CAM", "hdcam", "camrip", "cam", "hdts", "telesync", "hdtc", "predvd", "pre dvd"}};
+    private static final String[][] VISION = {{"Dolby Vision", "dv", "dovi", "dolby vision"}};
+    private static final String[][] HDR = {{"HDR", "hdr", "hdr10", "hdr10plus"}};
+    private static final String[][] CODEC = {{"HEVC", "x265", "h265", "h 265", "hevc"}, {"H.264", "x264", "h264", "h 264", "avc"}, {"AV1", "av1"}, {"XviD", "xvid", "divx"}};
+    private static final String[][] AUDIO = {{"Atmos", "atmos"}, {"TrueHD", "truehd"}, {"DTS-HD", "dts hd", "dtshd"}, {"DTS", "dts"},
+        {"DD+", "ddp", "ddp5", "ddp7", "ddp2", "eac3", "e ac3", "dd+"}, {"DD", "dd", "dd5", "ac3"}, {"AAC", "aac", "aac5", "aac2"}};
+    private static final String[][] LANGUAGE = {{"Tamil", "tamil", "tam"}, {"Telugu", "telugu"}, {"Hindi", "hindi", "hin"}, {"Malayalam", "malayalam"},
+        {"Kannada", "kannada"}, {"English", "english", "eng"}};
+
+    private static String pick(String name, String[][] table) {
+        for (String[] row : table) {
+            for (int i = 1; i < row.length; i++) if (name.contains(" " + row[i] + " ")) return row[0];
+        }
+        return null;
+    }
+
+    /**
+     * A release name as chips, most telling first: resolution, source, HDR, codec, sound, language. Plain word
+     * matching, no regular expressions (Android's differ from the JDK's). Nothing recognised: an empty list.
+     */
+    static List<String> chips(String title) {
+        StringBuilder b = new StringBuilder(" ");
+        String lower = title == null ? "" : title.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            boolean word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+';
+            if (word) b.append(c);
+            else if (b.charAt(b.length() - 1) != ' ') b.append(' ');
+        }
+        if (b.charAt(b.length() - 1) != ' ') b.append(' ');
+        String name = b.toString();
+        List<String> out = new ArrayList<>();
+        for (String[][] table : new String[][][] {RESOLUTION, SOURCE, VISION, HDR, CODEC}) {
+            String chip = pick(name, table);
+            if (chip != null) out.add(chip);
+        }
+        String audio = pick(name, AUDIO), channels = name.contains("7 1 ") ? "7.1" : name.contains("5 1 ") ? "5.1" : null;
+        if (audio != null || channels != null) out.add(audio == null ? channels : channels == null ? audio : audio + " " + channels);
+        List<String> languages = new ArrayList<>();
+        for (String[] row : LANGUAGE) {
+            if (pick(name, new String[][] {row}) != null) languages.add(row[0]);
+        }
+        if (languages.size() > 2 || (languages.isEmpty() && (name.contains(" multi ") || name.contains(" dual ")))) out.add("Multi");
+        else out.addAll(languages);
+        return out;
     }
 
     /** 1024-based, a dot whatever the locale; "" when unknown. */
@@ -179,6 +283,11 @@ final class Releases {
         if (list.isEmpty()) return null;
         if (!(list.get(0) instanceof Map)) throw new IllegalArgumentException("not an object");
         return (Map<?, ?>) list.get(0);
+    }
+
+    /** Any JSON text as LinkedHashMap, ArrayList, String, Double, Boolean or null; bad text: IllegalArgumentException. */
+    static Object json(String text) {
+        return read(text);
     }
 
     private static String str(Object o) {

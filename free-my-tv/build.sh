@@ -55,6 +55,7 @@ final class Config {
     static final String STREMIO_AUTH_KEY = "$(prop stremio_auth_key '')";
     static final String RADARR_URL = "$(prop radarr_url '')";
     static final String RADARR_KEY = "$(prop radarr_key '')";
+    static final String QBITTORRENT_URL = "$(prop qbittorrent_url '')";
     static final String TMDB_REGION = "$(prop tmdb_region US)";
     static final String LATITUDE = "$LAT";
     static final String LONGITUDE = "$LON";
@@ -76,17 +77,23 @@ EOF
 
 # --- Build
 "$BT/aapt2" compile --dir app/res -o out/res.zip
-# Radarr on the home network speaks plain http: allowed for that one host, nothing else (the host is private, so
-# this file is generated, never committed).
-RADARR_HOST=""
-case "$(prop radarr_url '')" in http://*) RADARR_HOST="$(prop radarr_url '' | sed -E 's#^http://##; s#[:/].*$##')" ;; esac
-[[ "$RADARR_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || RADARR_HOST=""
+# Radarr and qBittorrent on the home network speak plain http: allowed for their hosts, nothing else (the hosts are
+# private, so this file is generated, never committed).
+HTTP_HOSTS=""
+for key in radarr_url qbittorrent_url; do
+  host=""
+  case "$(prop $key '')" in http://*) host="$(prop $key '' | sed -E 's#^http://##; s#[:/].*$##')" ;; esac
+  [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || continue
+  case " $HTTP_HOSTS " in *" $host "*) ;; *) HTTP_HOSTS="$HTTP_HOSTS $host" ;; esac
+done
 mkdir -p out/res-gen/xml
 {
   echo '<?xml version="1.0" encoding="utf-8"?>'
   echo '<network-security-config>'
   echo '    <base-config cleartextTrafficPermitted="false" />'
-  [ -z "$RADARR_HOST" ] || echo "    <domain-config cleartextTrafficPermitted=\"true\"><domain includeSubdomains=\"false\">$RADARR_HOST</domain></domain-config>"
+  for host in $HTTP_HOSTS; do
+    echo "    <domain-config cleartextTrafficPermitted=\"true\"><domain includeSubdomains=\"false\">$host</domain></domain-config>"
+  done
   echo '</network-security-config>'
 } > out/res-gen/xml/network_security_config.xml
 "$BT/aapt2" compile --dir out/res-gen -o out/res-gen.zip

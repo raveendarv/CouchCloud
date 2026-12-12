@@ -27,6 +27,8 @@ final class Radarr {
         String message = "";
         boolean hasFile;
         List<Releases.Row> rows = new ArrayList<>();
+        List<Downloads.Item> items = new ArrayList<>();   // queue(): what is downloading or waiting to import
+        List<Downloads.Item> ready = new ArrayList<>();   // queue(): what left the queue since `before` and is in the library now
     }
 
     static final class Cancel {
@@ -105,11 +107,102 @@ final class Radarr {
         return r;
     }
 
+    /**
+     * The download queue. `qbit` (qBittorrent's address, or "") adds speed and its own state; when it doesn't answer,
+     * the queue is Radarr's alone. `before` is the last queue seen: what left it is looked up, and comes back in
+     * `ready` when Radarr has its file.
+     */
+    static Result queue(String base, String key, String qbit, List<Downloads.Item> before) {
+        Result r = new Result();
+        try {
+            String b = trim(base);
+            r.items = Downloads.parse(call(b, key, "GET", "/api/v3/queue?includeMovie=true&pageSize=50", null, READ, null));
+            StringBuilder hashes = new StringBuilder();
+            for (Downloads.Item it : r.items) {
+                if (it.hash.matches("[0-9a-f]{40}|[0-9a-f]{64}")) hashes.append(hashes.length() > 0 ? "%7C" : "").append(it.hash);
+            }
+            if (!trim(qbit).isEmpty() && hashes.length() > 0) {
+                try {
+                    Downloads.merge(r.items, call(trim(qbit), "", "GET", "/api/v2/torrents/info?hashes=" + hashes, null, READ, null));
+                } catch (Failure | RuntimeException e) {
+                    // qBittorrent is an extra: without it there is no speed and no pause
+                }
+            }
+            int checks = 0;
+            for (Downloads.Item gone : Downloads.gone(before, r.items)) {
+                if (gone.tmdbId <= 0 || checks++ >= 5) continue;
+                int[] have = Releases.movie(call(b, key, "GET", "/api/v3/movie?tmdbId=" + gone.tmdbId, null, READ, null));
+                if (have != null && have[1] == 1) r.ready.add(gone);
+            }
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
+    /** Whether Radarr has the movie's file (Result.hasFile). */
+    static Result library(String base, String key, int tmdbId) {
+        Result r = new Result();
+        try {
+            int[] have = Releases.movie(call(trim(base), key, "GET", "/api/v3/movie?tmdbId=" + tmdbId, null, READ, null));
+            r.hasFile = have != null && have[1] == 1;
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
+    /**
+     * Takes a download out of the queue. `deleteData`: Radarr also removes it, with what it downloaded, from the
+     * download client. Otherwise the data stays, and qBittorrent (when `qbit` is set) is told to stop it first, so it
+     * doesn't go on downloading unseen.
+     */
+    static Result remove(String base, String key, String qbit, Downloads.Item item, boolean deleteData) {
+        Result r = new Result();
+        try {
+            if (!deleteData && !trim(qbit).isEmpty() && item.inClient) torrents(qbit, "stop", item.hash, "");
+            call(trim(base), key, "DELETE", "/api/v3/queue/" + item.id + "?removeFromClient=" + deleteData + "&blocklist=false", null, READ, null);
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
+    static final int STOP = 0, START = 1, FORCE = 2;
+
+    /** qBittorrent 5: stop (pause), start (resume) or start now, whatever the queue says. */
+    static Result torrent(String qbit, String hash, int what) {
+        Result r = new Result();
+        try {
+            if (what == FORCE) torrents(qbit, "setForceStart", hash, "&value=true");
+            else torrents(qbit, what == STOP ? "stop" : "start", hash, "");
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
+    // No Referer or Origin is sent: qBittorrent's CSRF check lets such a request through, and refuses a wrong one.
+    private static void torrents(String qbit, String action, String hash, String more) throws Failure {
+        if (!hash.matches("[0-9a-f]{40}|[0-9a-f]{64}")) throw new Failure(ERROR, "");
+        call(trim(qbit), "", "POST", "/api/v2/torrents/" + action, "hashes=" + hash + more, READ, null);
+    }
+
     private static void fail(Result r, Failure f) {
         r.state = f.state;
         r.message = f.getMessage() == null ? "" : f.getMessage();
         r.hasFile = false;
         r.rows = new ArrayList<>();
+        r.items = new ArrayList<>();
+        r.ready = new ArrayList<>();
     }
 
     private static String trim(String base) {
@@ -128,11 +221,11 @@ final class Radarr {
             c.setConnectTimeout(5000);
             c.setReadTimeout(readTimeout);
             c.setRequestMethod(method);
-            c.setRequestProperty("X-Api-Key", key);
+            if (!key.isEmpty()) c.setRequestProperty("X-Api-Key", key);   // qBittorrent has none: the home network is let in
             c.setRequestProperty("Accept", "application/json");
             if (body != null) {
                 c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("Content-Type", body.startsWith("{") ? "application/json" : "application/x-www-form-urlencoded");
             }
             if (cancel != null) {
                 cancel.attach(c);
