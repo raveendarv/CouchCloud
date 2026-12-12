@@ -15,6 +15,8 @@ import java.util.LinkedHashMap;
 final class Releases {
     private Releases() {}
 
+    private static final String PROWLARR_SUFFIX = " (Prowlarr)";
+
     /** One release the indexers offered. Unknown numbers are -1. */
     static final class Row {
         String guid = "", title = "", size = "", quality = "", indexer = "", protocol = "unknown", reason = "";
@@ -59,6 +61,9 @@ final class Releases {
             r.title = orEmpty(str(m.get("title")));
             r.size = size((long) num(m.get("size"), 0));
             r.indexer = orEmpty(str(m.get("indexer")));
+            if (r.indexer.endsWith(PROWLARR_SUFFIX)) {
+                r.indexer = r.indexer.substring(0, r.indexer.length() - PROWLARR_SUFFIX.length());
+            }
             String protocol = str(m.get("protocol"));
             if (protocol != null) r.protocol = protocol;
             r.seeders = (int) num(m.get("seeders"), -1);

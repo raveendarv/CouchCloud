@@ -76,6 +76,14 @@ public class ReleasesTest {
         eq("[z-torrent, a-torrent, z-usenet, a-usenet]", guids(Releases.parse(ties, 60)).toString(),
             "unknown-seeder torrents and usenet ties keep Radarr's order");
 
+        List<Releases.Row> indexers = Releases.parse("[{\"guid\":\"suffix\",\"size\":1932735283,"
+            + "\"quality\":{\"quality\":{\"name\":\"WEBRip-1080p\"}},\"indexer\":\"The Pirate Bay (Prowlarr)\"},"
+            + "{\"guid\":\"name\",\"indexer\":\"Prowlarr\"},"
+            + "{\"guid\":\"middle\",\"indexer\":\"X (Prowlarr) Y\"}]", 60);
+        eq("1.8 GB · WEBRip-1080p · The Pirate Bay", row(indexers, "suffix").facts(), "strip Prowlarr suffix from facts");
+        eq("Prowlarr", row(indexers, "name").facts(), "Prowlarr is a standalone name");
+        eq("X (Prowlarr) Y", row(indexers, "middle").facts(), "keep Prowlarr in the middle of an indexer name");
+
         Releases.Row a = row(rows, "g-A");
         eq(12, a.seeders, "g-A seeders");
         eq(3, a.leechers, "g-A leechers");
