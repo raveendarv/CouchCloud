@@ -4235,7 +4235,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 float s = Math.max((float) sw / b.getWidth(), (float) sh / b.getHeight());
                 Bitmap scaled = Bitmap.createScaledBitmap(b, Math.round(b.getWidth() * s), Math.round(b.getHeight() * s), true);
-                Bitmap cropped = Bitmap.createBitmap(scaled, (scaled.getWidth() - sw) / 2, 0, sw, sh);   // the top: faces sit high
+                // The faces come out from behind the words: the photo moves right until they sit in the clear part
+                // (72% across), by 30% of the screen at most. What it uncovers on the left is under the black scrim.
+                float[] face = Backdrop.subject(scaled);
+                int shift = face == null ? 0 : Math.round(sw * Math.max(0, Math.min(0.30f, 0.72f - face[0])));
+                Bitmap cropped;
+                if (shift == 0) {
+                    cropped = Bitmap.createBitmap(scaled, (scaled.getWidth() - sw) / 2, 0, sw, sh);   // the top: faces sit high
+                } else {
+                    cropped = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+                    new Canvas(cropped).drawBitmap(scaled, shift - (scaled.getWidth() - sw) / 2f, 0, null);
+                }
                 Bitmap gpu = cropped.copy(Bitmap.Config.HARDWARE, false);   // GPU memory only, as the backdrops
                 Bitmap ready = gpu != null ? gpu : cropped;
                 handler.post(() -> {
