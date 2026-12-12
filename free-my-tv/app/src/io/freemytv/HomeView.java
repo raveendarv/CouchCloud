@@ -169,7 +169,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public boolean bounds(int id, Rect out) { return a11yBounds(id, out); }
         @Override public int focused() { return a11yFocused(); }
         @Override public void focus(int id) { a11yFocus(id); }
-        @Override public void click(int id) { if (dlOpen) dlSend(); else if (infoOpen) infoAct(); else activate(); }
+        @Override public void click(int id) {
+            if (dlOpen) {
+                int group = (id - 1) / 1000, i = (id - 1) % 1000;
+                if (group == DOWNLOAD_ROWS && i < dlItems.size() && !dlSending) {
+                    if (dlIndex != i) a11yFocus(id);
+                    dlSend();
+                }
+            } else if (infoOpen) infoAct();
+            else activate();
+        }
         @Override public boolean clickable(int id) { return (id - 1) / 1000 != WIDGETS; }
         @Override public boolean holdable(int id) {
             int group = (id - 1) / 1000, i = (id - 1) % 1000;
