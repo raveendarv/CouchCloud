@@ -247,18 +247,32 @@ final class Releases {
         }
     }
 
-    /** The Id of the item of Jellyfin's {"Items":[…]} whose ProviderIds.Tmdb is `tmdbId`, or null. */
-    static String jellyfinId(String json, int tmdbId) {
+    /**
+     * The Id of the item of Jellyfin's {"Items":[…]} for this movie, or null: its ProviderIds.Tmdb, else its Imdb (Jellyfin
+     * often has only that one), else the one item named exactly `title`.
+     */
+    static String jellyfinId(String json, int tmdbId, String imdbId, String title) {
         Object root = read(json);
         Object items = root instanceof Map ? ((Map<?, ?>) root).get("Items") : null;
         if (!(items instanceof List)) throw new IllegalArgumentException("no Items");
+        String byImdb = null, byName = null;
+        int named = 0;
         for (Object o : (List<?>) items) {
             if (!(o instanceof Map)) continue;
-            Object ids = ((Map<?, ?>) o).get("ProviderIds");
-            String id = str(((Map<?, ?>) o).get("Id"));
-            if (id != null && !id.isEmpty() && ids instanceof Map && String.valueOf(tmdbId).equals(str(((Map<?, ?>) ids).get("Tmdb")))) return id;
+            Map<?, ?> m = (Map<?, ?>) o;
+            String id = str(m.get("Id"));
+            if (id == null || id.isEmpty()) continue;
+            Object ids = m.get("ProviderIds");
+            if (ids instanceof Map) {
+                if (String.valueOf(tmdbId).equals(str(((Map<?, ?>) ids).get("Tmdb")))) return id;
+                if (byImdb == null && imdbId != null && imdbId.equalsIgnoreCase(str(((Map<?, ?>) ids).get("Imdb")))) byImdb = id;
+            }
+            if (title != null && title.equalsIgnoreCase(str(m.get("Name")))) {
+                named++;
+                byName = id;
+            }
         }
-        return null;
+        return byImdb != null ? byImdb : named == 1 ? byName : null;
     }
 
     static String addMovieBody(String title, int year, int tmdbId, int qualityProfileId, String rootFolderPath) {

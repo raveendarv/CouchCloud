@@ -4207,7 +4207,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return null;
     }
 
-    /** Radarr has the movie's file and Jellyfin is on the TV: a Jellyfin tile joins "Watch on", after the TV's apps. */
+    /** Radarr has the movie's file and Jellyfin is on the TV: a Jellyfin tile leads "Watch on". */
     private void checkLibrary(final Recs.Pick p) {
         if (infoActions.contains(JELLYFIN) || HomeApps.launchIntent(activity.getPackageManager(), JELLYFIN_PKG) == null) return;
         final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim();
@@ -4222,11 +4222,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (!has) return;
             handler.post(() -> {
                 if (!infoOpen || infoPick != p || infoActions.contains(JELLYFIN) || infoActions.size() >= MENU_MAX) return;
-                int at = 0;
-                while (at < infoActions.size() && infoItems.get(at) != null) at++;
-                infoActions.add(at, JELLYFIN);
-                infoItems.add(at, HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
-                if (infoIndex >= at) infoIndex++;   // the focus stays on what it was on
+                infoActions.add(0, JELLYFIN);   // your own copy: first, and the focus while it's still on the first entry
+                infoItems.add(0, HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
+                if (infoIndex > 0) infoIndex++;
                 layoutInfoPills();
                 for (Spring sp : infoFocus) sp.snap(0);
                 aim(infoFocus, infoOnMore ? -1 : infoIndex, true);
@@ -4241,29 +4239,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         final int x = Math.round(from.left), y = Math.round(from.top), fw = Math.round(from.width()), fh = Math.round(from.height());
         final String base = Config.JELLYFIN_URL.trim(), key = Config.JELLYFIN_KEY.trim(), title = p.title == null ? "" : p.title;
         final int id = p.id, year = p.year;
+        final String imdb = p.imdbId;
         if (base.isEmpty() || key.isEmpty()) {
-            launchJellyfin(null, x, y, fw, fh);
+            launchJellyfin(null, title, x, y, fw, fh);
             return;
         }
         DOWNLOADS.execute(() -> {
             String item;
             try {
-                item = Radarr.jellyfinItem(base, key, id, title, year);
+                item = Radarr.jellyfinItem(base, key, id, imdb, title, year);
             } catch (Throwable t) {
                 item = null;
             }
             final String found = item;
             handler.post(() -> {
-                if (running && infoOpen && infoPick == p) launchJellyfin(found, x, y, fw, fh);
+                if (running && infoOpen && infoPick == p) launchJellyfin(found, title, x, y, fw, fh);
             });
         });
     }
 
-    private void launchJellyfin(String item, int x, int y, int fw, int fh) {
-        if (item != null) {
-            try {   // Jellyfin's start screen takes the item to open (not documented: any failure opens the app instead)
-                activity.startActivity(new Intent(Intent.ACTION_MAIN).setClassName(JELLYFIN_PKG, JELLYFIN_PKG + ".ui.startup.StartupActivity")
-                        .putExtra("ItemId", item).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+    private void launchJellyfin(String item, String title, int x, int y, int fw, int fh) {
+        if (item != null || !title.isEmpty()) {
+            // Jellyfin's StartupActivity opens an item's page from "ItemId", or its search from ACTION_SEARCH (0.20 source)
+            Intent i = new Intent(item != null ? Intent.ACTION_MAIN : Intent.ACTION_SEARCH)
+                    .setClassName(JELLYFIN_PKG, JELLYFIN_PKG + ".ui.startup.StartupActivity")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            if (item != null) i.putExtra("ItemId", item);
+            else i.putExtra(android.app.SearchManager.QUERY, title);
+            try {
+                activity.startActivity(i);
                 return;
             } catch (RuntimeException e) {
                 AppLog.w("jellyfin item: " + e.getClass().getSimpleName());

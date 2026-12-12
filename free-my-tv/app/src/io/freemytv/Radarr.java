@@ -175,14 +175,14 @@ final class Radarr {
     }
 
     /**
-     * The id of the movie in Jellyfin (its /Items, by name and year, matched on the TMDB id), or null: not there, not
+     * The id of the movie in Jellyfin (its /Items, by name and year, matched as `Releases.jellyfinId` does), or null: not there, not
      * reachable, or the key refused. `key` is an API key made in Jellyfin's dashboard.
      */
-    static String jellyfinItem(String base, String key, int tmdbId, String title, int year) {
+    static String jellyfinItem(String base, String key, int tmdbId, String imdbId, String title, int year) {
         try {
             String path = "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=" + java.net.URLEncoder.encode(title, "UTF-8")
                 + (year > 0 ? "&years=" + (year - 1) + "," + year + "," + (year + 1) : "");   // TMDB's year and the file's can differ by one
-            return Releases.jellyfinId(call(trim(base), "MediaBrowser Token=\"" + key.replace("\"", "") + "\"", "GET", path, null, READ, null), tmdbId);
+            return Releases.jellyfinId(call(trim(base), "MediaBrowser Token=\"" + key.replace("\"", "") + "\"", "GET", path, null, READ, null), tmdbId, imdbId, title);
         } catch (Failure | RuntimeException | java.io.UnsupportedEncodingException e) {
             return null;
         }
