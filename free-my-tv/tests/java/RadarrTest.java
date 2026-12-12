@@ -57,6 +57,7 @@ public class RadarrTest {
                     Object[] r = routes.get(ex.getRequestMethod() + " " + ex.getRequestURI().getPath());
                     status = r == null ? 404 : (Integer) r[0];
                     body = r == null ? "" : (String) r[1];
+                    if (r != null && r.length > 2) ex.getResponseHeaders().set("Location", (String) r[2]);
                 }
                 byte[] out = body.getBytes(StandardCharsets.UTF_8);
                 ex.sendResponseHeaders(status, out.length == 0 ? -1 : out.length);
@@ -131,6 +132,15 @@ public class RadarrTest {
         eq("Couldn't find requested release in cache, try searching again", r.message, "grab 404: message");
         r = Radarr.grab(f.base(), "wrong", "g-A", 3);
         eq(Radarr.UNAUTHORIZED, r.state, "grab: wrong key");
+        Fake target = new Fake();
+        try {
+            target.route("GET /redirected", 200, "{}");
+            f.routes.put("POST /api/v3/release", new Object[] {301, "", target.base() + "/redirected"});
+            check("grab 301", Radarr.grab(f.base(), "k", "g-A", 3), Radarr.ERROR, "HTTP 301");
+            eq(0, target.seen.size(), "grab 301: requests to redirect target");
+        } finally {
+            target.stop();
+        }
 
         // Trailing slash on the base.
         f.seen.clear();

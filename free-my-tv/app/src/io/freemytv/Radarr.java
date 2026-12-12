@@ -96,6 +96,7 @@ final class Radarr {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(base + path).openConnection();
+            c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(5000);
             c.setReadTimeout(readTimeout);
             c.setRequestMethod(method);
@@ -107,11 +108,11 @@ final class Radarr {
                 c.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
             }
             int code = c.getResponseCode();
+            if (code == 401 || code == 403) throw new Failure(UNAUTHORIZED, "");
             // The body of an error is in the error stream.
             InputStream stream = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String text = stream == null ? "" : read(stream);
-            if (code == 401 || code == 403) throw new Failure(UNAUTHORIZED, "");
-            if (code >= 400) {
+            if (code < 200 || code >= 300) {
                 String message = Releases.error(text);
                 throw new Failure(ERROR, message != null ? message : "HTTP " + code);
             }
