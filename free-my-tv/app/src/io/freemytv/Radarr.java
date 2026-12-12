@@ -142,6 +142,15 @@ final class Radarr {
         return r;
     }
 
+    /** The TMDB ids of the movies Radarr has a file for, the newest first; none when Radarr can't be asked. */
+    static List<Integer> downloaded(String base, String key, int max) {
+        try {
+            return Releases.downloaded(call(trim(base), key, "GET", "/api/v3/movie", null, READ, null), max);
+        } catch (Failure | RuntimeException e) {   // plain Java (tools/test.sh): no AppLog here
+            return new ArrayList<>();
+        }
+    }
+
     /** Whether Radarr has the movie's file (Result.hasFile). */
     static Result library(String base, String key, int tmdbId) {
         Result r = new Result();

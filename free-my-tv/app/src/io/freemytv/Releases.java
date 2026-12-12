@@ -63,6 +63,7 @@ final class Releases {
             r.title = orEmpty(str(m.get("title")));
             r.order = rows.size();
             r.chips = chips(r.title);
+            addLanguages(r.chips, m.get("languages"));
             r.bytes = (long) num(m.get("size"), 0);
             r.size = size(r.bytes);
             r.indexer = orEmpty(str(m.get("indexer")));
@@ -116,12 +117,16 @@ final class Releases {
     static final int BEST = 0, SEEDERS = 1, SMALLEST = 2;
 
     /**
-     * The rows to show: only `resolution` ("" = all), in the order asked. BEST is Radarr's own order with what it
-     * rejects last; SEEDERS is the order parse() gave; SMALLEST puts unknown sizes last.
+     * The rows to show: only `resolution` and only indexers whose name holds `site` (either "" = all), in the order
+     * asked. BEST is Radarr's own order with what it rejects last; SEEDERS is the order parse() gave; SMALLEST puts
+     * unknown sizes last.
      */
-    static List<Row> view(List<Row> rows, String resolution, int sort) {
+    static List<Row> view(List<Row> rows, String resolution, String site, int sort) {
         List<Row> out = new ArrayList<>();
-        for (Row r : rows) if (resolution.isEmpty() || r.resolution().equals(resolution)) out.add(r);
+        String s = site.toLowerCase(Locale.ROOT);
+        for (Row r : rows) {
+            if ((resolution.isEmpty() || r.resolution().equals(resolution)) && r.indexer.toLowerCase(Locale.ROOT).contains(s)) out.add(r);
+        }
         if (sort == BEST) {
             Collections.sort(out, new Comparator<Row>() {
                 @Override public int compare(Row a, Row b) {
@@ -201,11 +206,42 @@ final class Releases {
         return out;
     }
 
+    /** The name doesn't say its language: Radarr's own reading of the release (its "languages"), three or more as "Multi". */
+    private static void addLanguages(List<String> chips, Object languages) {
+        if (!(languages instanceof List) || chips.contains("Multi")) return;
+        for (String[] row : LANGUAGE) if (chips.contains(row[0])) return;
+        List<String> names = new ArrayList<>();
+        for (Object o : (List<?>) languages) {
+            String name = o instanceof Map ? str(((Map<?, ?>) o).get("name")) : null;
+            if (name != null && !name.isEmpty() && !name.equals("Unknown") && !names.contains(name)) names.add(name);
+        }
+        if (names.size() > 2) chips.add("Multi");
+        else chips.addAll(names);
+    }
+
     /** 1024-based, a dot whatever the locale; "" when unknown. */
     static String size(long bytes) {
         if (bytes <= 0) return "";
         if (bytes >= 1L << 30) return String.format(Locale.ROOT, "%.1f GB", bytes / (double) (1L << 30));
         return Math.max(1, Math.round(bytes / (double) (1L << 20))) + " MB";
+    }
+
+    /** Radarr's GET /api/v3/movie: the TMDB ids of the movies with a file on disk, the newest file first, at most `max`. */
+    static List<Integer> downloaded(String json, int max) {
+        Object root = read(json);
+        if (!(root instanceof List)) throw new IllegalArgumentException("not a list");
+        List<Object[]> have = new ArrayList<>();   // {dateAdded, tmdbId}
+        for (Object o : (List<?>) root) {
+            if (!(o instanceof Map)) continue;
+            Map<?, ?> m = (Map<?, ?>) o;
+            Object file = m.get("movieFile");
+            int id = (int) num(m.get("tmdbId"), -1);
+            if (Boolean.TRUE.equals(m.get("hasFile")) && file instanceof Map && id > 0) have.add(new Object[] {orEmpty(str(((Map<?, ?>) file).get("dateAdded"))), id});
+        }
+        Collections.sort(have, (a, b) -> ((String) b[0]).compareTo((String) a[0]));   // ISO 8601 in UTC: text order is time order
+        List<Integer> out = new ArrayList<>();
+        for (Object[] h : have) if (out.size() < max) out.add((Integer) h[1]);
+        return out;
     }
 
     /** {id, hasFile ? 1 : 0} of the movie Radarr has, or null for []. */
@@ -349,10 +385,10 @@ final class Releases {
                         case "guid": case "indexerId": case "title": case "size": case "indexer":
                         case "protocol": case "seeders": case "rejected":
                         case "downloadAllowed": case "ageHours": case "age": return SCALAR;
-                        case "rejections": return REJECTIONS;
+                        case "rejections": case "languages": return REJECTIONS;   // lists of small objects: REASON keeps their text
                         default: return SKIP;
                     }
-                case REASON: return name.equals("reason") || name.equals("message") ? SCALAR : SKIP;
+                case REASON: return name.equals("reason") || name.equals("message") || name.equals("name") ? SCALAR : SKIP;
                 default: return SKIP;
             }
         }

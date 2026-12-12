@@ -54,11 +54,15 @@ public class DownloadsTest {
         List<Releases.Row> rows = Releases.parse(ReleasesTest.SAMPLE, 60);
         Releases.Row best = Releases.best(rows);
         eq("g-A", best == null ? null : best.guid, "best: Radarr's first that it accepts and that is seeded");
-        eq("g-A", Releases.view(rows, "", Releases.BEST).get(0).guid, "view: best first");
-        eq(true, Releases.view(rows, "", Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
-        eq(rows.size(), Releases.view(rows, "", Releases.SEEDERS).size(), "view: all");
-        for (Releases.Row r : Releases.view(rows, "720p", Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
-        List<Releases.Row> small = Releases.view(rows, "", Releases.SMALLEST);
+        eq("g-A", Releases.view(rows, "", "", Releases.BEST).get(0).guid, "view: best first");
+        eq(true, Releases.view(rows, "", "", Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
+        eq(rows.size(), Releases.view(rows, "", "", Releases.SEEDERS).size(), "view: all");
+        for (Releases.Row r : Releases.view(rows, "720p", "", Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
+        List<Releases.Row> yts = Releases.view(rows, "", "yts", Releases.BEST);
+        eq(1, yts.size(), "view: only YTS (any case)");
+        eq("YTS", yts.get(0).indexer, "view: the YTS row");
+        eq(0, Releases.view(rows, "720p", "yts", Releases.BEST).size(), "view: site and resolution together");
+        List<Releases.Row> small = Releases.view(rows, "", "", Releases.SMALLEST);
         for (int i = 1; i < small.size(); i++) {
             if (small.get(i).bytes > 0 && small.get(i - 1).bytes > small.get(i).bytes) eq("ascending", "not", "view: smallest first");
         }

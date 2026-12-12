@@ -440,7 +440,7 @@ final class Recs {
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
             if (tab.other && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;   // New & upcoming: its language (the watchlist too)...
-            if (tab.other && (when.isEmpty() ? WATCH.equals(p.window) : !when.equals(p.window))) continue;   // ...and its side (both: not the watchlist)
+            if (tab.other && (when.isEmpty() ? ownSide(p.window) : !when.equals(p.window))) continue;   // ...and its side (both: not the watchlist or downloads)
             if (!language.isEmpty() && !p.lang.equals(language)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
             // Whether its details are in doesn't matter here: the row must not change as they arrive (they fill the card in
@@ -449,7 +449,7 @@ final class Recs {
             langs.add(p.lang);
         }
         if (list.isEmpty()) return list;
-        if (WATCH.equals(when)) {   // your watchlist as it is, newest first, CARDS at a time (Other picks: the next ones); no ranking, no hour
+        if (ownSide(when)) {   // your watchlist or downloads as they are, newest first, CARDS at a time (Other picks: the next ones); no ranking, no hour
             List<Pick> out = new ArrayList<>();
             int start = (turnOf(tab) * CARDS) % list.size();
             for (int i = 0; i < Math.min(CARDS, list.size()); i++) out.add(list.get((start + i) % list.size()));
@@ -586,7 +586,7 @@ final class Recs {
      */
     void turn(Tabs.Tab tab) {
         if (tab == null) return;
-        if (tab.other && WATCH.equals(otherWhen())) listAts.remove(tab.id);   // Other picks on the watchlist: fetched again, now
+        if (tab.other && ownSide(otherWhen())) listAts.remove(tab.id);   // Other picks on the watchlist or downloads: fetched again, now
         int n = turnOf(tab) + 1;
         turns.put(tab.id, n);
         cache.edit().putInt("turn:" + tab.id, n).apply();
@@ -1124,17 +1124,45 @@ final class Recs {
     /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
     private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
     /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
-    static final String SOON = "soon", OUT = "out", WATCH = "list";   // WATCH: your TMDB watchlist, a side of its own
+    static final String SOON = "soon", OUT = "out", WATCH = "list", GOT = "got";   // WATCH: your TMDB watchlist; GOT: Radarr's newest files; each a side of its own
     private static final int WATCH_MAX = 40;
+
+    /** A side of its own (WATCH, GOT): fetched as it is now when it opens, shown in its order, never with the others. */
+    static boolean ownSide(String when) {
+        return WATCH.equals(when) || GOT.equals(when);
+    }
+
+    /** Radarr answered the last time its queue was asked (HomeView asks every 30 s): the home server can be off. */
+    static volatile boolean radarrUp;
+
+    /** Radarr's address and key are in config.properties. */
+    static boolean radarrSetUp() {
+        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty();
+    }
+
+    /** Set up and answering: what the Download pill, the Jellyfin tile and "Recently downloaded" need. */
+    static boolean radarrOn() {
+        return radarrSetUp() && radarrUp;
+    }
 
     /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
     String otherWhen() {
+        String when = savedWhen();
+        return GOT.equals(when) && !radarrOn() ? "" : when;   // Radarr taken out of config.properties, or the server off: both sides
+    }
+
+    /** The side as chosen, Recently downloaded even while Radarr doesn't answer. */
+    String savedWhen() {
         return cache.getString("otherWhen", "");
     }
 
     void setOtherWhen(String when) {
         cache.edit().putString("otherWhen", when).apply();
-        if (WATCH.equals(when)) listAts.remove("other");   // the watchlist as it is now (a title added a minute ago too)
+        if (ownSide(when)) {   // as it is now (a title added or downloaded a minute ago too), from its newest
+            listAts.remove("other");
+            turns.put("other", 0);
+            cache.edit().putInt("turn:other", 0).apply();
+        }
         chosen();
     }
 
@@ -1193,6 +1221,19 @@ final class Recs {
                 }
             } catch (Exception e) {
                 AppLog.w("watchlist " + k + ": " + e.getMessage());
+            }
+        }
+        // Radarr's newest files (the movies it has on disk), the same way: only on its side.
+        for (int id : GOT.equals(otherWhen()) ? Radarr.downloaded(Config.RADARR_URL, Config.RADARR_KEY, WATCH_MAX) : java.util.Collections.<Integer>emptyList()) {
+            try {
+                List<Pick> one = new ArrayList<>();
+                add(one, get("/movie/" + id + "?language=" + lang()), "movie", "", false, java.util.Collections.<String>emptySet());
+                for (Pick x : one) {
+                    x.window = GOT;
+                    list.add(x);
+                }
+            } catch (Exception e) {
+                AppLog.w("downloaded movie/" + id + ": " + e.getMessage());
             }
         }
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);

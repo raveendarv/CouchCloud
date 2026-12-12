@@ -234,7 +234,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 10;   // the Trending tab's menu: 2 lists, 4 windows, 3 kinds
+    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming's menu: 4 sides, All and 6 languages; the Info page: its tiles and pills
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private int featured;
@@ -260,25 +260,26 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> infoActions = new ArrayList<>();   // INFO page row: TRAILER, the services' keys, the verdicts
     private final List<HomeApps.Item> infoItems = new ArrayList<>();   // the services' tiles, one per action (null for a round button)
     private final Spring info = new Spring(0.3f, 0.85f, 0);
-    private final Spring[] infoFocus = new Spring[MENU_MAX];
-    private final RectF[] infoRects = new RectF[MENU_MAX];
+    private final Spring[] infoFocus = new Spring[INFO_MAX];
+    private final RectF[] infoRects = new RectF[INFO_MAX];
     private StaticLayout infoTitle, infoOverview;
     private String infoMeta = "", infoDirector = "", infoCast = "";   // already cut to the column (nothing is built per frame)
-    private final String[] infoPills = new String[4], infoLabels = new String[MENU_MAX];
+    private final String[] infoPills = new String[4], infoLabels = new String[INFO_MAX];
     private TextPaint iTitle, iBody;
     private Paint iMeta, iLabel, iPill, iChip, iTile;
     // Download picker (the Download pill on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
     private static final ExecutorService DOWNLOADS = Ui.background(3);
     private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
-    private static final float D_TOP = 280, D_STEP = 140, D_ROW_H = 128, D_LEFT = 250, D_W = 1420, D_PAD = 28, D_TEXT_W = 1090;
-    private static final String[] D_RES = {"", "4K", "1080p", "720p"};   // the filter chips; after them come the three orders
+    private static final float D_TOP = 280, D_STEP = 146, D_ROW_H = 140, D_LEFT = 250, D_W = 1420, D_PAD = 28, D_TEXT_W = 1090;
+    private static final String[] D_RES = {"", "4K", "1080p", "720p"};   // the filter chips; after them the sites, then the three orders
+    private static final String[] D_SITE = {"yts", "tamilmv"};   // matched in the indexer's name; OK again shows every site
     /** One release as drawn: its texts and where they sit, made once when the list arrives. */
     private static final class DlRow {
         Releases.Row row;
         String[] chips;
         float[] chipX, chipW;
         boolean resolution, best;   // the first chip is the resolution (drawn filled); Radarr's own first choice
-        String title = "", warn = "", line = "", seed = "";
+        String title = "", name = "", warn = "", line = "", seed = "";   // name: the torrent's, on a line of its own
         float bestX, warnW, sizeX, seedX;
         int seedColor;   // 0: no count (usenet)
     }
@@ -289,14 +290,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
     private int dlSession, dlState, dlIndex, dlFailState;
     private int dlMovie, dlYear, dlSort, dlFilterIndex;   // the movie's TMDB id and year; the order; the focused filter chip
-    private String dlTitle, dlRes = "", dlBestText = "", dlButton = "";
+    private String dlTitle, dlRes = "", dlSite = "", dlBestText = "", dlButton = "";
     private boolean dlOnFilter;
     private Downloads.Item dlReplace;   // "Pick another release": the download the choice takes the place of
     private Releases.Row dlBest;
     private StaticLayout dlHelp;        // what to do next, under an empty or failed search
     private float dlSortX, dlBestW;
-    private final RectF[] dlFilterRects = new RectF[7];
-    private final String[] dlFilterLabels = new String[7];
+    private final RectF[] dlFilterRects = new RectF[9];
+    private final String[] dlFilterLabels = new String[9];
     private final Spring dlFilter = new Spring(0.22f, 0.9f, 0);   // 1: the focus is on the filter chips
     private TextPaint dSub;
     private Radarr.Cancel dlSearch;
@@ -312,7 +313,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** One download as drawn: its texts, made when the queue arrives. */
     private static final class QRow {
         Downloads.Item it;
-        String title, state, chips, facts;
+        String title, state, release, facts;   // release: the torrent's name, as Radarr has it
         float stateX;
         int color;
     }
@@ -662,6 +663,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < menuFocus.length; i++) {
             menuFocus[i] = new Spring(0.26f, 0.85f, 0);
             menuRects[i] = new RectF();
+        }
+        for (int i = 0; i < infoFocus.length; i++) {
             infoFocus[i] = new Spring(0.26f, 0.85f, 0);
             infoRects[i] = new RectF();
         }
@@ -3153,6 +3156,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             menuActions.add("when:" + Recs.OUT);
             menuActions.add("when:" + Recs.SOON);
             menuActions.add("when:" + Recs.WATCH);
+            if (radarrOn()) menuActions.add("when:" + Recs.GOT);
             menuActions.add("lang:");
             for (String l : t.languages) menuActions.add("lang:" + l);
         } else {   // Movies, Series: each on or off
@@ -3197,9 +3201,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
         else {
             String pressed = a.substring("when:".length()), now = recs.otherWhen();
-            // The watchlist is a side of its own: on, it's alone; New releases or Upcoming from it shows that side.
-            if (pressed.equals(Recs.WATCH)) recs.setOtherWhen(now.equals(Recs.WATCH) ? "" : Recs.WATCH);
-            else if (now.equals(Recs.WATCH)) recs.setOtherWhen(pressed);
+            // The watchlist and the downloads are sides of their own: on, each is alone; New releases or Upcoming from one shows that side.
+            if (Recs.ownSide(pressed)) recs.setOtherWhen(now.equals(pressed) ? "" : pressed);
+            else if (Recs.ownSide(now)) recs.setOtherWhen(pressed);
             else recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
         }
         layoutLight();   // the tab's name says what is on; the check marks change the pills' widths
@@ -3241,6 +3245,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoStreamPending = false;
             int at = infoActions.indexOf(STREAM);
             if (answer == StremioStreams.NO && at >= 0) {
+                int dl = infoQ == null ? infoActions.indexOf(DOWNLOAD) : -1;   // no torrent for Stremio: none for Radarr either
+                if (dl >= 0) {   // the last pill: gone before STREAM so `at` still holds
+                    infoActions.remove(dl);
+                    infoItems.remove(dl);
+                    if (infoIndex == dl) infoIndex = dl - 1;
+                }
                 infoActions.remove(at);
                 infoItems.remove(at);
                 if (infoIndex > at) infoIndex--;
@@ -3709,6 +3719,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
             case "when:list": return Ui.tr("Watchlist");
+            case "when:got": return Ui.tr("Recently downloaded");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "te": case "hi": case "kn": case "ml": case "ta": case "en": return Ui.tr(Scorer.languageName(action));
@@ -4144,7 +4155,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
             for (String[] alt : p.alts) {
-                if (infoActions.size() >= MENU_MAX - (downloadOn(p) ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download, the trailer and three verdicts
+                if (infoActions.size() >= INFO_MAX - (downloadOn(p) ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download, the trailer and three verdicts
                 infoActions.add(alt[0]);
                 infoItems.add(HomeApps.service(getContext(), alt[0], alt[1]));
             }
@@ -4170,7 +4181,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 infoItems.add(null);
             }
         }
-        if (downloadOn(p)) {   // last of the pills
+        if (downloadOn(p) && (queueItem(p) != null || !noTorrent(p))) {   // last of the pills
             infoActions.add(DOWNLOAD);
             infoItems.add(null);
         }
@@ -4195,9 +4206,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         spoken.focusMoved();
     }
 
-    /** Radarr is set up (address and key in config.properties) and the title is a movie TMDB knows. */
+    /** Radarr is set up (address and key in config.properties) and the title is a movie TMDB knows that is out to stream or buy. */
     private static boolean downloadOn(Recs.Pick p) {
-        return radarrOn() && p.kind.equals("movie") && p.id > 0;
+        return radarrOn() && p.kind.equals("movie") && p.id > 0 && !unreleased(p);
+    }
+
+    /** Not out digitally yet: upcoming, a release date ahead (a search result), or only in cinemas so far (dates 0 = unknown). */
+    private static boolean unreleased(Recs.Pick p) {
+        long now = System.currentTimeMillis();
+        return p.upcoming() || p.releasedAt > now || p.streamingAt > now;
+    }
+
+    /** Stremio's add-ons were asked and list no stream for it (no IMDb id means it couldn't be asked: not a no). */
+    private static boolean noTorrent(Recs.Pick p) {
+        return p.imdbId != null && Integer.valueOf(StremioStreams.NO).equals(StremioStreams.known(p));
     }
 
     /** The movie's download in Radarr's queue, or null. */
@@ -4221,7 +4243,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
             if (!has) return;
             handler.post(() -> {
-                if (!infoOpen || infoPick != p || infoActions.contains(JELLYFIN) || infoActions.size() >= MENU_MAX) return;
+                if (!infoOpen || infoPick != p || infoActions.contains(JELLYFIN) || infoActions.size() >= INFO_MAX) return;
                 infoActions.add(0, JELLYFIN);   // your own copy: first, and the focus while it's still on the first entry
                 infoItems.add(0, HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
                 if (infoIndex > 0) infoIndex++;
@@ -4785,7 +4807,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dlTitle = title;
         dlYear = year;
         dlReplace = replace;
-        dlRes = "";
+        dlRes = dlSite = "";
         dlSort = Releases.BEST;
         dlOnFilter = false;
         dlFilterIndex = 0;
@@ -4915,7 +4937,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (down && dlState == D_LIST && dlOnFilter && !dlSending) {
-                    int to = Math.max(0, Math.min(dlFilterRects.length - 1, dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1)));
+                    int n = dlFilterRects.length, to = (dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : n - 1)) % n;   // wraps: left of All is Smallest
                     if (to != dlFilterIndex) {
                         dlFilterIndex = to;
                         click.move();
@@ -4963,8 +4985,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** OK on a filter chip: only that resolution, or that order. The focus stays on the chips. */
     private void dlApplyFilter() {
-        if (dlFilterIndex < D_RES.length) dlRes = D_RES[dlFilterIndex];
-        else dlSort = dlFilterIndex - D_RES.length;
+        int site = dlFilterIndex - D_RES.length;
+        if (site < 0) dlRes = D_RES[dlFilterIndex];
+        else if (site < D_SITE.length) dlSite = dlSite.equals(D_SITE[site]) ? "" : D_SITE[site];
+        else dlSort = site - D_SITE.length;
         dlIndex = 0;
         dlFocus.snap(0);
         dlScroll.snap(0);
@@ -5098,7 +5122,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 dlStatus = dlAsked ? Ui.tr("Asking your indexers… this can take a minute") : Ui.tr("Checking Radarr…");
                 break;
             case D_LIST:
-                List<Releases.Row> shown = Releases.view(dlRows, dlRes, dlSort);
+                List<Releases.Row> shown = Releases.view(dlRows, dlRes, dlSite, dlSort);
                 dlStatus = (library.isEmpty() ? "" : library + " · ") + Ui.plural("plural|one:{n} release|other:{n} releases", shown.size());
                 for (Releases.Row r : shown) dlItems.add(dlItem(r));
                 layoutFilters();
@@ -5125,12 +5149,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0, 1.25f).setIncludePad(false).build();
     }
 
-    /** The chips over the list: All, 4K, 1080p, 720p, then the three orders after "Sort". */
+    /** The chips over the list: All, 4K, 1080p, 720p, the sites, then the three orders after "Sort". */
     private void layoutFilters() {
-        String[] labels = {Ui.tr("All"), "4K", "1080p", "720p", Ui.tr("Best match"), Ui.tr("Most seeders"), Ui.tr("Smallest")};
+        String[] labels = {Ui.tr("All"), "4K", "1080p", "720p", "YTS", "1TamilMV", Ui.tr("Best match"), Ui.tr("Most seeders"), Ui.tr("Smallest")};
         float x = (D_LEFT + 20) * k, top = 204 * k, ph = 52 * k;
         for (int i = 0; i < labels.length; i++) {
-            if (i == D_RES.length) {
+            if (i == D_RES.length) x += 16 * k;   // the sites: a group of their own
+            if (i == D_RES.length + D_SITE.length) {
                 dlSortX = x + 28 * k;
                 x = dlSortX + dMeta.measureText(Ui.tr("Sort")) + 18 * k;
             }
@@ -5163,7 +5188,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         d.bestX = x + 6 * k;
         String age = ageText(r), rest = "";
-        for (String part : new String[] {r.indexer, age, n == 0 ? "" : name}) if (!part.isEmpty()) rest += (rest.isEmpty() ? "" : " · ") + part;
+        for (String part : new String[] {r.indexer, age}) if (!part.isEmpty()) rest += (rest.isEmpty() ? "" : " · ") + part;
+        if (n > 0) d.name = cut(name, dMeta, right - D_PAD * k);   // n == 0: already the row's title
         if (r.rejected) {
             d.warn = cut(Ui.trf("Radarr would skip it: {reason}", "reason", r.reason.isEmpty() ? "—" : r.reason), dMeta, room * 0.6f);
             d.warnW = dMeta.measureText(d.warn);
@@ -5197,7 +5223,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (dlState == D_LIST) {   // the filter and the order: the chosen ones lighter, the focused one white
             for (int i = 0; i < dlFilterRects.length; i++) {
                 RectF r = dlFilterRects[i];
-                boolean chosen = i < D_RES.length ? D_RES[i].equals(dlRes) : dlSort == i - D_RES.length;
+                int site = i - D_RES.length;
+                boolean chosen = site < 0 ? D_RES[i].equals(dlRes) : site < D_SITE.length ? D_SITE[site].equals(dlSite) : dlSort == site - D_SITE.length;
                 float t = i == dlFilterIndex ? onFilter : 0;
                 fill.setColor(blend(chosen ? 0x47FFFFFF : 0x14FFFFFF, 0xFFFFFFFF, t));
                 c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill);
@@ -5258,7 +5285,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     iChip.setColor(0xFF04220D);
                     c.drawText(dlBestText, tmp.left + 44 * k, cy + Ui.halfCap(iChip), iChip);
                 }
-                float base = cell.bottom - 22 * k;
+                float base = cell.bottom - 20 * k;
+                dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
+                c.drawText(d.name, x, top + 86 * k, dMeta);
                 if (!d.warn.isEmpty()) {
                     dMeta.setColor(blend(0xFFFFB340, 0xFF9A5B00, t));
                     c.drawText(d.warn, x, base, dMeta);
@@ -5308,12 +5337,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // MARK: - Downloads: Radarr's queue as a ring on a top button, and a panel from the right listing every download
 
     private static boolean radarrOn() {
-        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty();
+        return Recs.radarrOn();
     }
 
     /** Asks Radarr (and qBittorrent) off the UI thread; one question at a time, never without Radarr's address. */
     private void pollQueue() {
-        if (!running || !radarrOn() || qBusy) return;
+        if (!running || !Recs.radarrSetUp() || qBusy) return;   // asked while the server is off too: that is how it is seen back
         qBusy = true;
         qAt = SystemClock.uptimeMillis();
         final int session = qSession;
@@ -5340,6 +5369,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int focused = qIndex < qRows.size() ? qRows.get(qIndex).it.id : -1;
         qFail = r.state;
         qFailMessage = r.message;
+        boolean wasUp = Recs.radarrUp;
+        Recs.radarrUp = r.state == Radarr.OK;
         List<Downloads.Item> now = new ArrayList<>();
         for (Downloads.Item it : r.items) if (!qRemoved.contains(it.id)) now.add(it);
         queue = now;   // Radarr didn't answer: nothing is known to be downloading
@@ -5347,6 +5378,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
             if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
         }
+        boolean onGot = tab < nTabs() && tabList.get(tab).other && Recs.GOT.equals(recs.otherWhen());
+        boolean flipped = wasUp != Recs.radarrUp && Recs.GOT.equals(recs.savedWhen());   // the server went or came back: Recently downloaded with it
+        if ((onGot && !r.ready.isEmpty()) || (flipped && tab < nTabs() && tabList.get(tab).other)) reloadTab(1);   // Recently downloaded open: the new one joins the row (1: without the click of OK)
         layoutQueue();
         for (int i = 0; i < qRows.size(); i++) {
             if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
@@ -5406,7 +5440,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             float sw = dName.measureText(row.state);
             row.stateX = Q_IN * k + inner - sw;
             row.title = cut(it.year > 0 ? it.title + " (" + it.year + ")" : it.title, dName, inner - sw - 24 * k);
-            row.chips = cut(it.chips.isEmpty() ? it.release : String.join(" · ", it.chips), dMeta, inner);
+            row.release = cut(it.release, dMeta, inner);
             row.facts = cut(factsText(it), dMeta, inner);
             if (it.speed > 0) speed += it.speed;
             qImporting |= it.state == Downloads.IMPORTING;
@@ -5705,7 +5739,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             dName.setColor(color);
             c.drawText(d.state, cell.left + d.stateX, cell.top + 48 * k, dName);
             dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
-            c.drawText(d.chips, x, cell.top + 84 * k, dMeta);
+            c.drawText(d.release, x, cell.top + 84 * k, dMeta);
             tmp.set(x, cell.top + 104 * k, right, cell.top + 104 * k + bh);
             fill.setColor(blend(0x2EFFFFFF, 0x24000000, t));
             c.drawRoundRect(tmp, bh / 2, bh / 2, fill);
@@ -7035,7 +7069,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tab = index;
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
-        if (t.other && Recs.WATCH.equals(recs.otherWhen())) reloadTab(30_000);   // the watchlist as it is now (not on every pass along the tabs)
+        if (t.other && Recs.ownSide(recs.otherWhen())) reloadTab(30_000);   // the watchlist or downloads as they are now (not on every pass along the tabs)
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();
