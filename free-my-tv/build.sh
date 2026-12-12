@@ -56,6 +56,8 @@ final class Config {
     static final String RADARR_URL = "$(prop radarr_url '')";
     static final String RADARR_KEY = "$(prop radarr_key '')";
     static final String QBITTORRENT_URL = "$(prop qbittorrent_url '')";
+    static final String JELLYFIN_URL = "$(prop jellyfin_url '')";
+    static final String JELLYFIN_KEY = "$(prop jellyfin_key '')";
     static final String TMDB_REGION = "$(prop tmdb_region US)";
     static final String LATITUDE = "$LAT";
     static final String LONGITUDE = "$LON";
@@ -77,10 +79,10 @@ EOF
 
 # --- Build
 "$BT/aapt2" compile --dir app/res -o out/res.zip
-# Radarr and qBittorrent on the home network speak plain http: allowed for their hosts, nothing else (the hosts are
+# Radarr, qBittorrent and Jellyfin on the home network speak plain http: allowed for their hosts, nothing else (the hosts are
 # private, so this file is generated, never committed).
 HTTP_HOSTS=""
-for key in radarr_url qbittorrent_url; do
+for key in radarr_url qbittorrent_url jellyfin_url; do
   host=""
   case "$(prop $key '')" in http://*) host="$(prop $key '' | sed -E 's#^http://##; s#[:/].*$##')" ;; esac
   [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || continue

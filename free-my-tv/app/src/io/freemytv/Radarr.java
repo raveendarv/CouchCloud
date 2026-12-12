@@ -174,6 +174,20 @@ final class Radarr {
         return r;
     }
 
+    /**
+     * The id of the movie in Jellyfin (its /Items, by name and year, matched on the TMDB id), or null: not there, not
+     * reachable, or the key refused. `key` is an API key made in Jellyfin's dashboard.
+     */
+    static String jellyfinItem(String base, String key, int tmdbId, String title, int year) {
+        try {
+            String path = "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=" + java.net.URLEncoder.encode(title, "UTF-8")
+                + (year > 0 ? "&years=" + (year - 1) + "," + year + "," + (year + 1) : "");   // TMDB's year and the file's can differ by one
+            return Releases.jellyfinId(call(trim(base), "MediaBrowser Token=\"" + key.replace("\"", "") + "\"", "GET", path, null, READ, null), tmdbId);
+        } catch (Failure | RuntimeException | java.io.UnsupportedEncodingException e) {
+            return null;
+        }
+    }
+
     static final int STOP = 0, START = 1, FORCE = 2;
 
     /** qBittorrent 5: stop (pause), start (resume) or start now, whatever the queue says. */
@@ -221,7 +235,8 @@ final class Radarr {
             c.setConnectTimeout(5000);
             c.setReadTimeout(readTimeout);
             c.setRequestMethod(method);
-            if (!key.isEmpty()) c.setRequestProperty("X-Api-Key", key);   // qBittorrent has none: the home network is let in
+            if (key.startsWith("MediaBrowser ")) c.setRequestProperty("Authorization", key);   // Jellyfin's way
+            else if (!key.isEmpty()) c.setRequestProperty("X-Api-Key", key);   // qBittorrent has none: the home network is let in
             c.setRequestProperty("Accept", "application/json");
             if (body != null) {
                 c.setDoOutput(true);

@@ -310,6 +310,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring qMenu = new Spring(0.26f, 0.9f, 0), qMenuFocus = new Spring(0.22f, 0.85f, 0);
     private final RectF qPanel = new RectF(), qMenuRect = new RectF();
     private boolean qBusy, qOpen, qOkDown, qMenuOpen, qConfirm, qImporting;
+    private Downloads.Item infoQ;   // the Info page's movie in the queue, or null
+    private long qExpect;           // a release was just sent: the queue is asked often until it shows (or this passes)
     private int qSession, qIndex, qOverall = -1, qFail, qMenuIndex;
     private long qAt;
     private String qSummary = "", qCount = "", qFailMessage = "", qMenuTitle = "", qMenuSub = "";
@@ -1086,6 +1088,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dlPanel.set(240 * k, 130 * k, 1680 * k, 1030 * k);
         qPanel.set(Q_LEFT * k, 0, 2040 * k, 1080 * k);   // past the right edge: only its left corners are round
         for (String symbol : new String[] {"pause", "play", "bolt", "delete", "close", "swap"}) Symbols.warm(getContext(), symbol, 26 * k);
+        for (String symbol : new String[] {"pause", "warning", "download"}) Symbols.warm(getContext(), symbol, 15 * k);
         layoutQueue();
         infoTitle = infoOverview = null;
         if (infoPick != null) layoutInfo();
@@ -3192,7 +3195,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
-    private static final String DOWNLOAD = "download";   // the Info page's Download tile (Radarr), after Stremio's
+    private static final String DOWNLOAD = "download";   // the Info page's Download pill (Radarr), the first of the pills
+    private static final String JELLYFIN = "jellyfin", JELLYFIN_PKG = "org.jellyfin.androidtv";   // the tile for a movie Radarr has on disk
     private static final String STREAM = "stream", STREMIO = "com.stremio.one";   // Stremio (with its Torrentio add-on) finds a stream for any title
     private static final String YOUTUBE_TV = "com.google.android.youtube.tv";
 
@@ -4134,7 +4138,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
             for (String[] alt : p.alts) {
-                if (infoActions.size() >= MENU_MAX - (downloadOn(p) ? 6 : 5)) break;   // room for Stremio, Download, the trailer and three verdicts
+                if (infoActions.size() >= MENU_MAX - (downloadOn(p) ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download, the trailer and three verdicts
                 infoActions.add(alt[0]);
                 infoItems.add(HomeApps.service(getContext(), alt[0], alt[1]));
             }
@@ -4166,6 +4170,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         infoExpanded = infoOnMore = false;
         infoMore.snap(0);
+        infoQ = queueItem(p);
+        if (downloadOn(p)) {
+            checkLibrary(p);
+            if (infoQ != null) pollQueue();   // its progress, fresh
+        }
         loadInfoPhoto(p);
         layoutInfo();
         infoOpen = true;
@@ -4185,7 +4194,80 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty() && p.kind.equals("movie") && p.id > 0;
     }
 
+    /** The movie's download in Radarr's queue, or null. */
+    private Downloads.Item queueItem(Recs.Pick p) {
+        if (p == null || !downloadOn(p)) return null;
+        for (Downloads.Item it : queue) if (it.tmdbId == p.id) return it;
+        return null;
+    }
+
+    /** Radarr has the movie's file and Jellyfin is on the TV: a Jellyfin tile joins "Watch on", after the TV's apps. */
+    private void checkLibrary(final Recs.Pick p) {
+        if (infoActions.contains(JELLYFIN) || HomeApps.launchIntent(activity.getPackageManager(), JELLYFIN_PKG) == null) return;
+        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim();
+        final int id = p.id;
+        DOWNLOADS.execute(() -> {
+            boolean has;
+            try {
+                has = Radarr.library(base, key, id).hasFile;
+            } catch (Throwable t) {
+                has = false;
+            }
+            if (!has) return;
+            handler.post(() -> {
+                if (!infoOpen || infoPick != p || infoActions.contains(JELLYFIN) || infoActions.size() >= MENU_MAX) return;
+                int at = 0;
+                while (at < infoActions.size() && infoItems.get(at) != null) at++;
+                infoActions.add(at, JELLYFIN);
+                infoItems.add(at, HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
+                if (infoIndex >= at) infoIndex++;   // the focus stays on what it was on
+                layoutInfoPills();
+                for (Spring sp : infoFocus) sp.snap(0);
+                aim(infoFocus, infoOnMore ? -1 : infoIndex, true);
+                toastLayer.invalidate();
+                wake();
+            });
+        });
+    }
+
+    /** The movie in Jellyfin's app: on its own page when Jellyfin's address and key are set, else the app. */
+    private void openJellyfin(final Recs.Pick p, RectF from) {
+        final int x = Math.round(from.left), y = Math.round(from.top), fw = Math.round(from.width()), fh = Math.round(from.height());
+        final String base = Config.JELLYFIN_URL.trim(), key = Config.JELLYFIN_KEY.trim(), title = p.title == null ? "" : p.title;
+        final int id = p.id, year = p.year;
+        if (base.isEmpty() || key.isEmpty()) {
+            launchJellyfin(null, x, y, fw, fh);
+            return;
+        }
+        DOWNLOADS.execute(() -> {
+            String item;
+            try {
+                item = Radarr.jellyfinItem(base, key, id, title, year);
+            } catch (Throwable t) {
+                item = null;
+            }
+            final String found = item;
+            handler.post(() -> {
+                if (running && infoOpen && infoPick == p) launchJellyfin(found, x, y, fw, fh);
+            });
+        });
+    }
+
+    private void launchJellyfin(String item, int x, int y, int fw, int fh) {
+        if (item != null) {
+            try {   // Jellyfin's start screen takes the item to open (not documented: any failure opens the app instead)
+                activity.startActivity(new Intent(Intent.ACTION_MAIN).setClassName(JELLYFIN_PKG, JELLYFIN_PKG + ".ui.startup.StartupActivity")
+                        .putExtra("ItemId", item).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                return;
+            } catch (RuntimeException e) {
+                AppLog.w("jellyfin item: " + e.getClass().getSimpleName());
+            }
+        }
+        if (!HomeApps.open(activity, HomeApps.app(JELLYFIN_PKG, "Jellyfin"), this, x, y, fw, fh)) showToast(Ui.trf("Couldn't open {app}.", "app", "Jellyfin"), NOTE_ERROR);
+    }
+
     private void closeInfo() {
+        infoQ = null;
         if (dlOpen) closeDownload(true);
         infoOpen = false;
         info.target = 0;
@@ -4263,9 +4345,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private static final float I_CHIPS_TOP = 690, I_CHIP_H = 54, I_TILE_W = 210, I_TILE_H = 118;
 
-    /** 1: a place to watch it (a service's tile, Stremio); 0: an action pill (trailer, watchlist, watched, not interested). */
+    /** 1: a place to watch it (a service's tile, Jellyfin, Stremio); 0: an action pill (download, trailer, watchlist, watched, not interested). */
     private int infoRow(int i) {
-        return infoItems.get(i) != null || STREAM.equals(infoActions.get(i)) || DOWNLOAD.equals(infoActions.get(i)) ? 1 : 0;
+        return infoItems.get(i) != null || STREAM.equals(infoActions.get(i)) ? 1 : 0;
     }
 
     private int firstOfRow(int row) {
@@ -4399,6 +4481,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String infoLabel(int i) {
         String a = infoActions.get(i);
         if (infoItems.get(i) != null) return Ui.trf("Watch on {service}", "service", infoItems.get(i).label);
+        if (a.equals(DOWNLOAD) && infoQ != null) {   // on its way: how far, and how long still
+            return infoQ.state == Downloads.DOWNLOADING && infoQ.secondsLeft >= 0 ? infoQ.percent() + "% · " + leftText(infoQ.secondsLeft) : stateText(infoQ);
+        }
         boolean up = Feedback.UP.equals(infoPick.verdict);
         int rated = a.equals(Feedback.WATCHED) ? Account.watchedRating(getContext(), Recs.key(infoPick)) : 0;
         switch (a) {
@@ -4487,7 +4572,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (a.equals(STREAM)) {
             openStream(p, r);
         } else if (a.equals(DOWNLOAD)) {
-            openDownload();
+            if (infoQ != null) openQueue(p.id);   // already on its way: the panel, on its row
+            else openDownload();
+        } else if (a.equals(JELLYFIN)) {
+            openJellyfin(p, r);
         } else if (a.equals(Feedback.WATCHED)) {
             openRatingMenu(p, r);
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
@@ -4611,7 +4699,22 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 c.drawRoundRect(rr, rad, rad, fill);
             }
             float icx = rr.left + 22 * k + 14 * k, icy = rr.centerY();
-            if (!drawBrand(c, a, icx, icy, 20 * k)) Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
+            if (a.equals(DOWNLOAD) && infoQ != null) {   // on its way: a ring round a small symbol, in the state's colour
+                int state = infoQ.state, color = blend(Q_COLORS[state], 0xFF000000, 0.36f * f);
+                float ring = 15 * k;
+                rim.setShader(null);
+                rim.setStrokeWidth(3.5f * k);
+                rim.setColor(Ui.alpha(blend(0xFFFFFFFF, 0xFF000000, f), 0.25f));
+                c.drawCircle(icx, icy, ring, rim);
+                rim.setColor(color);
+                tmp.set(icx - ring, icy - ring, icx + ring, icy + ring);
+                c.drawArc(tmp, -90, state == Downloads.IMPORTING ? 360 : 3.6f * infoQ.percent(), false, rim);
+                rim.setStrokeWidth(2.5f * k);
+                Symbols.draw(getContext(), c, state == Downloads.PAUSED ? "pause" : state == Downloads.FAILED || state == Downloads.STALLED ? "warning" : "download",
+                        icx, icy, 15 * k, color);
+            } else if (!drawBrand(c, a, icx, icy, 20 * k)) {
+                Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
+            }
             iChip.setColor(blend(0xFFFFFFFF, L_INK, f));
             c.drawText(infoLabels[i], icx + 14 * k + 10 * k, icy + Ui.halfCap(iChip), iChip);
         }
@@ -4822,6 +4925,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 boolean here = dlOpen && session == dlSession;
                 if (done.state == Radarr.OK) {
                     if (running) showToast(Ui.trf("Sent to download: {name}", "name", row.title), NOTE_DONE);
+                    qExpect = SystemClock.uptimeMillis() + 90_000;   // Radarr lists it a few seconds later
+                    handler.removeCallbacks(qPoll);
+                    handler.postDelayed(qPoll, 2000);
                     if (here) closeDownload(false);
                 } else {
                     if (running) showToast(dlFailText(done.state, done.message), NOTE_ERROR);
@@ -5038,7 +5144,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         List<Downloads.Item> now = new ArrayList<>();
         for (Downloads.Item it : r.items) if (!qRemoved.contains(it.id)) now.add(it);
         queue = now;   // Radarr didn't answer: nothing is known to be downloading
-        for (Downloads.Item it : r.ready) showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
+        for (Downloads.Item it : r.ready) {
+            showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
+            if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
+        }
         layoutQueue();
         for (int i = 0; i < qRows.size(); i++) {
             if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
@@ -5049,6 +5158,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         handler.removeCallbacks(qPoll);
         if (qOpen) handler.postDelayed(qPoll, Q_FAST_MS);
+        else if (infoQ != null || SystemClock.uptimeMillis() < qExpect) handler.postDelayed(qPoll, 5000);   // a progress on the Info page, or a release just sent
     }
 
     private static String leftText(int seconds) {
@@ -5124,6 +5234,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             else qMenuItem = still;
         }
         if (qOpen) {
+            wake();
+            toastLayer.invalidate();
+        }
+        if (infoOpen && infoPick != null && infoActions.contains(DOWNLOAD)) {   // the Download pill follows its download
+            infoQ = queueItem(infoPick);
+            layoutInfoPills();
             wake();
             toastLayer.invalidate();
         }

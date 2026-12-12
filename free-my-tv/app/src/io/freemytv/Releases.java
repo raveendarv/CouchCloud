@@ -264,6 +264,20 @@ final class Releases {
         }
     }
 
+    /** The Id of the item of Jellyfin's {"Items":[…]} whose ProviderIds.Tmdb is `tmdbId`, or null. */
+    static String jellyfinId(String json, int tmdbId) {
+        Object root = read(json);
+        Object items = root instanceof Map ? ((Map<?, ?>) root).get("Items") : null;
+        if (!(items instanceof List)) throw new IllegalArgumentException("no Items");
+        for (Object o : (List<?>) items) {
+            if (!(o instanceof Map)) continue;
+            Object ids = ((Map<?, ?>) o).get("ProviderIds");
+            String id = str(((Map<?, ?>) o).get("Id"));
+            if (id != null && !id.isEmpty() && ids instanceof Map && String.valueOf(tmdbId).equals(str(((Map<?, ?>) ids).get("Tmdb")))) return id;
+        }
+        return null;
+    }
+
     static String addMovieBody(String title, int year, int tmdbId, int qualityProfileId, String rootFolderPath) {
         return "{\"title\":" + quote(title) + ",\"year\":" + year + ",\"tmdbId\":" + tmdbId + ",\"titleSlug\":\"" + tmdbId
             + "\",\"qualityProfileId\":" + qualityProfileId + ",\"rootFolderPath\":" + quote(rootFolderPath)
