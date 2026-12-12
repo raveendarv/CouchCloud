@@ -732,13 +732,29 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.release();
     }
 
-    /** Starting state (Home pressed while the home screen is showing): first app focused, drawer and sheet closed. */
+    /**
+     * Home pressed: an open page (Info, Search, All Apps, a menu) closes; the tab stays, and so does the focus on a
+     * card or a tab (the user's ask). Pressed on the home screen itself (`animated`), the drawer and the Continue
+     * Watching row close too and a focus anywhere else goes to the first app; pressed in another app, the rest is as
+     * you left it.
+     */
     void reset(boolean animated) {
         wake();
         cancelReorder(!animated);
+        boolean page = infoOpen || searchOpen || menuOpen || sheetOpen;
         if (infoOpen) closeInfo();
         if (searchOpen) closeSearch();
         if (menuOpen) closeMenu();
+        if (!animated || page || zone == Z_CARDS || zone == Z_TOP) {
+            if (sheetOpen) closeSheet();
+            if (!animated) {   // coming from an app: the page is simply gone, not seen fading
+                info.snap(0);
+                menu.snap(0);
+            }
+            retarget(!animated);
+            motionDirty = true;
+            return;
+        }
         zone = Z_SHELF;
         shelfIndex = 0;
         sheetOpen = false;
@@ -757,7 +773,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             pickIndex = 0;
             updatePicks();
         }
-        if (tab != 0) selectTab(0);
         retarget(!animated);
         motionDirty = true;
     }
@@ -2541,7 +2556,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         String sym = toastSymbol;
         float padX = 28 * k, padY = 18 * k, icon = 26 * k, iconW = Symbols.width(getContext(), sym, icon);
         float tw = toast.getWidth() + iconW + 16 * k, th = toast.getHeight();
-        float toastTop = (searchOpen ? 16 : 64) * k - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title, and above the Search page's field
+        boolean home = picksOn() && !covered() && !infoOpen && !menuOpen && !lightButtons.isEmpty();   // no room on the clock line: under the top buttons, not over them
+        float toastTop = (home ? topRects[TABS].bottom + 18 * k : (searchOpen ? 16 : 64) * k) - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title, and above the Search page's field
         tmp.set(right - tw - 2 * padX, toastTop, right, toastTop + th + 2 * padY);
         int save = c.saveLayerAlpha(tmp.left - 4, tmp.top - 4, tmp.right + 4, tmp.bottom + 4, Math.round(255 * a));
         scene.glass(c, tmp, Math.min(tmp.height() / 2, 32 * k), SMOKE, 0.55f, 0, 0, 0.02f, 1);
@@ -2565,11 +2581,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         final Context c = getContext().getApplicationContext();
         LOADER.execute(() -> {
             JSONArray list = HomeMode.state(c).optJSONArray("notices");
-            if (list == null) return;
             long seen = ui.getLong("seenNotice", 0), newest = seen;
             long cutoff = System.currentTimeMillis() - 24 * 3600_000L;
             final List<String> fresh = new ArrayList<>();
-            for (int i = list.length() - 1; i >= 0; i--) {   // the list comes newest first
+            for (String title : dueReminders()) fresh.add(Ui.trf("Out now: {title}", "title", title));
+            for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
                 JSONObject o = list.optJSONObject(i);
                 if (o == null) continue;
                 long at = o.optLong("at");
@@ -3264,7 +3280,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // A card's row sits under the card: the focused entry's name, then the row.
         float left = Math.max(MARGIN * k, Math.min(CONTENT_R * k - width, menuCard.centerX() - width / 2));
         float cy = menuCard.bottom + (pills ? 56 : 46) * k;
-        if (menuPills == WATCH_MENU) cy = menuCard.top - 56 * k;   // the card is at the foot of the screen: its pill sits above it
+        if (menuPills == WATCH_MENU || (menuPills == RATINGS && infoOpen)) cy = menuCard.top - 56 * k;   // the card is at the foot of the screen: its pill sits above it; on the Info page the "Watch on" tiles are under the pill
         float x = left;
         for (int i = 0; i < n; i++) {
             float wi = pills ? lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k : w1;
@@ -3469,12 +3485,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (a.equals(given)) {
             if (want) Account.want(getContext(), key, p.title, false);
             else Account.unrate(getContext(), key, p.title);
+            if (want) remind(key, null, 0);
             Feedback.remove(getContext(), key);
             p.verdict = null;
             showToast((want ? Ui.tr("Taken off your watchlist") : Ui.tr("Back in your picks")) + accountNote(), NOTE_INFO);
         } else {
             if (want) Account.want(getContext(), key, p.title, true);
             else Account.rate(getContext(), key, p.title, Outbox.DOWN_RATING);
+            long now = System.currentTimeMillis();
+            if (want && p.upcoming()) remind(key, p.title, p.streamingAt > now ? p.streamingAt : p.inCinemas > now ? p.inCinemas : p.releasedAt);
             Feedback.add(getContext(), recs.item(p), a);
             p.verdict = a;
             showToast((want ? Ui.tr("Added to your watchlist") : Ui.tr("Removed: it won't be picked again")) + accountNote(), want ? NOTE_DONE : NOTE_INFO);
@@ -3483,6 +3502,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         recs.syncSoon();
         heroDirty = searchDirty = true;
         updateCards();   // Remove (and Watched) leave the row, the watchlist comes first, a verdict taken back shows again
+    }
+
+    /**
+     * "Remind me" on a title that isn't out: kept as key, day and name (in home-ui, which the backup copies) until its
+     * day, when a notice says so on the home screen (checkNotices). A null title takes the reminder back.
+     */
+    private void remind(String key, String title, long at) {
+        StringBuilder out = new StringBuilder();
+        for (String line : ui.getString("reminders", "").split("\n")) {
+            if (!line.isEmpty() && !line.startsWith(key + "\t")) out.append(line).append('\n');
+        }
+        if (title != null && at > System.currentTimeMillis()) out.append(key).append('\t').append(at).append('\t').append(title.replace('\n', ' ').replace('\t', ' ')).append('\n');
+        ui.edit().putString("reminders", out.toString()).apply();
+    }
+
+    /** The reminded titles whose day has come: each is told once. */
+    private List<String> dueReminders() {
+        List<String> due = new ArrayList<>();
+        StringBuilder keep = new StringBuilder();
+        for (String line : ui.getString("reminders", "").split("\n")) {
+            String[] part = line.split("\t", 3);
+            if (part.length < 3) continue;
+            long at;
+            try { at = Long.parseLong(part[1]); } catch (NumberFormatException e) { continue; }
+            if (at <= System.currentTimeMillis()) due.add(part[2]);
+            else keep.append(line).append('\n');
+        }
+        if (!due.isEmpty()) ui.edit().putString("reminders", keep.toString()).apply();
+        return due;
     }
 
     /** What the toast adds about TMDB: nothing when the token works, else why it waits. */
@@ -4512,7 +4560,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The recent searches show while the field is empty and nothing is found. */
     private boolean showRecents() {
-        return !recents.isEmpty() && field.getText().toString().trim().isEmpty() && results.isEmpty();
+        return !recents.isEmpty() && field.getText().toString().trim().isEmpty() && (results.isEmpty() || suggesting());
+    }
+
+    /** The grid holds the popular titles (nothing was searched yet), under their own heading. */
+    private boolean suggesting() {
+        return !results.isEmpty() && recs.resultsQuery().isEmpty();
+    }
+
+    /** Where the grid starts: lower under "Popular now", lower still under the recent searches. */
+    private float gridTop() {
+        return S_GRID_TOP + (suggesting() ? showRecents() ? 170 : 44 : 0);
     }
 
     /** Opens the page (over the home screen, like All Apps); `voice` also starts listening at once. */
@@ -4527,6 +4585,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sZone = S_FIELD;
         sIndex = 0;
         sScroll.snap(0);
+        if (field.getText().toString().trim().isEmpty()) recs.search("");   // the popular titles, as the tabs have them now
         updateResults();
         retargetSearch(true);
         retarget(false);
@@ -4569,7 +4628,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         resultsLit.target = sZone == S_RESULTS ? 1 : 0.65f;
         if (snap) resultsLit.snap(resultsLit.target);
         int rows = Math.max(1, (results.size() + S_COLS - 1) / S_COLS);
-        int visible = Math.min(rows, S_ROWS);
+        int visible = Math.min(rows, gridTop() > S_GRID_TOP + 100 ? S_ROWS - 1 : S_ROWS);   // under the recent searches one row fits whole
         int r = sZone == S_RESULTS ? sIndex / S_COLS : 0;
         float target = sScroll.target;
         if (r < target) target = r;
@@ -4595,7 +4654,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             resultMetas = null;   // details came in
         }
         results = list;
-        if (jumpToResults && !results.isEmpty() && searchOpen) {
+        if (jumpToResults && !results.isEmpty() && !suggesting() && searchOpen) {
             jumpToResults = false;
             sZone = S_RESULTS;
             sIndex = 0;
@@ -4608,7 +4667,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private RectF resultRect(int i, RectF out) {
         float gridWidth = S_COLS * S_W + (S_COLS - 1) * S_GAP;
         float x = ((1920 - gridWidth) / 2 + (i % S_COLS) * (S_W + S_GAP)) * k;
-        float y = (S_GRID_TOP + (i / S_COLS - sScroll.target) * S_ROW) * k;
+        float y = (gridTop() + (i / S_COLS - sScroll.target) * S_ROW) * k;
         out.set(x, y, x + S_W * k, y + S_H * k);
         return out;
     }
@@ -4676,6 +4735,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (dx != 0) {
                 int first = r * S_COLS, last = Math.min(n, first + S_COLS) - 1;   // along the row, wrapping at its ends
                 index = first + wrap(sIndex - first, dx, last - first + 1);
+            } else if (dy < 0 && r == 0 && showRecents()) {
+                zone = S_RECENT;
+                index = 0;
             } else if (dy < 0 && r == 0) {
                 zone = col == 0 ? S_KIND : S_LANG;   // the drop-downs sit over the grid's left
             } else {
@@ -4684,16 +4746,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         } else if (sZone == S_KIND || sZone == S_LANG) {   // the drop-downs' row, under the field
             if (dy < 0) zone = S_FIELD;
-            else if (dy > 0 && n > 0) {
-                zone = S_RESULTS;
-                index = sZone == S_KIND ? 0 : Math.min(n - 1, 1);
-            } else if (dy > 0 && showRecents()) {
+            else if (dy > 0 && showRecents()) {
                 zone = S_RECENT;
                 index = 0;
+            } else if (dy > 0 && n > 0) {
+                zone = S_RESULTS;
+                index = sZone == S_KIND ? 0 : Math.min(n - 1, 1);
             } else if (dx != 0) zone = sZone == S_KIND ? S_LANG : S_KIND;
         } else if (sZone == S_RECENT) {   // the recent searches' line
             if (dy < 0) zone = S_KIND;
-            else if (dx != 0) index = Math.max(0, Math.min(recents.size() - 1, sIndex + dx));
+            else if (dy > 0 && n > 0) {
+                zone = S_RESULTS;
+                index = 0;
+            } else if (dx != 0) index = Math.max(0, Math.min(recents.size() - 1, sIndex + dx));
         } else if (dy > 0) {
             zone = S_KIND;
         } else if (dx != 0) {   // the field, the mic, then Clear while there is something to clear: a row that wraps
@@ -4735,7 +4800,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Something to clear: words in the field or results under it. */
     private boolean canClear() {
-        return field.getText().length() > 0 || !results.isEmpty();
+        return field.getText().length() > 0 || (!results.isEmpty() && !suggesting());
     }
 
     /** Clear: the words and the results go (no deleting letter by letter), the focus lands on the field; the mic listens again on OK. */
@@ -5173,12 +5238,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (recs.searching()) status = Ui.tr("Searching…");
         else if (!recs.searchError().isEmpty()) status = Ui.trf("Couldn't search now: {error}", "error", recs.searchError());
         else if (results.isEmpty() && !recs.searchQuery().isEmpty() && recs.searchQuery().equals(query.trim())) status = Ui.trf("Nothing found for “{query}”", "query", query.trim());
-        else if (results.isEmpty() && query.trim().isEmpty()) status = Ui.tr("Type the name, or press the mic and say it.");
-        if (status == null && !results.isEmpty()) status = Ui.plural("plural|one:{n} result|other:{n} results", results.size());
+        else if (query.trim().isEmpty()) status = Ui.tr("Type the name, or press the mic and say it.");
+        if (status == null && !results.isEmpty() && !suggesting()) status = Ui.plural("plural|one:{n} result|other:{n} results", results.size());
         if (status != null) {   // over the grid's left edge, under the drop-downs
             fitPaint.set(gridLabel);
             fitPaint.setTextAlign(Paint.Align.LEFT);
             c.drawText(status, (1920 - (S_COLS * S_W + (S_COLS - 1) * S_GAP)) / 2 * k, (S_GRID_TOP - 34) * k, fitPaint);
+        }
+        if (suggesting()) {
+            fitPaint.set(gridLabel);
+            fitPaint.setTextAlign(Paint.Align.LEFT);
+            c.drawText(Ui.tr("Popular now"), fieldRect.left, (gridTop() - 34) * k, fitPaint);
         }
         if (showRecents()) {   // the recent searches, under their heading
             fitPaint.set(gridLabel);
@@ -5191,13 +5261,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (resultLabels == null || resultLabels.length != n) resultLabels = new String[n];
         if (resultMetas == null || resultMetas.length != n) resultMetas = new String[n];
         // The grid in full once the focus is down among the results; dimmer while it is on the field or the mic.
-        int gridLayer = c.saveLayerAlpha(0, (S_GRID_TOP - 40) * k, w, h, Math.round(255 * Ui.clamp(resultsLit.value)));
+        int gridLayer = c.saveLayerAlpha(0, (gridTop() - 40) * k, w, h, Math.round(255 * Ui.clamp(resultsLit.value)));
         float gridWidth = S_COLS * S_W + (S_COLS - 1) * S_GAP, left = (1920 - gridWidth) / 2 * k, r0 = S_RADIUS * k;
         for (int i = 0; i < n; i++) {
             Recs.Pick p = results.get(i);
             int row = i / S_COLS, col = i % S_COLS;
             float x = left + col * (S_W + S_GAP) * k;
-            float y = S_GRID_TOP * k + row * S_ROW * k - shift;
+            float y = gridTop() * k + row * S_ROW * k - shift;
             if (y > h || y + S_ROW * k < 0) continue;
             gridCell.set(x, y, x + S_W * k, y + S_H * k);
             float rf = i < resultFocus.length ? Ui.clamp(resultFocus[i].value) : 0, rs = 1 + 0.07f * rf;

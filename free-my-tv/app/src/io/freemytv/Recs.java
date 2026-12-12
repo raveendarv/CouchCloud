@@ -74,6 +74,7 @@ final class Recs {
         double popularity;
         long releasedAt;
         double rank;   // a search result's place (Titles.searchRank); not saved
+        boolean named;   // its name (or its person's) fits the words searched
         /** TMDB's user score (vote_average, 0 to 10; 0 = none yet) and its text for the card ("★ 7.8", made once). */
         double score;
         String scoreText = "";
@@ -2203,7 +2204,7 @@ final class Recs {
     private final Set<String> thumbPending = new HashSet<>();   // guarded by thumbs
     private volatile int searchSeq;
     private volatile boolean searching;
-    private volatile String searchQuery = "", searchError = "";
+    private volatile String searchQuery = "", searchError = "", resultsQuery = "";
     /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
     volatile String searchKind = "", searchLang = "";
 
@@ -2218,8 +2219,13 @@ final class Recs {
         final int seq = ++searchSeq;
         searchQuery = q;
         searchError = "";
-        if (q.isEmpty()) {
-            synchronized (results) { results.clear(); }
+        if (q.isEmpty()) {   // nothing typed: what is popular among the tabs' titles, for the filters chosen
+            List<Pick> popular = popular();
+            synchronized (results) {
+                results.clear();
+                results.addAll(popular);
+                resultsQuery = "";
+            }
             searching = false;
             notifyListeners();
             return;
@@ -2229,63 +2235,57 @@ final class Recs {
             try {
                 if (seq != searchSeq) return;   // more letters came while it waited
                 final String onlyKind = searchKind, onlyLang = searchLang;
-                List<Pick> found = new ArrayList<>();
                 // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
                 // every unknown "Aya"), so 8 pages of each kind are read at once and ranked here.
                 String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
-                List<Future<JSONObject>> pages = new ArrayList<>();
-                for (String kind : kinds) {
-                    for (int page = 1; page <= SEARCH_PAGES; page++) {
-                        final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
-                        pages.add(searchPages.submit(() -> get(path)));
-                    }
-                }
+                List<Future<JSONObject>> pages = askPages(q, kinds, SEARCH_PAGES);
+                Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
                 Set<String> yours = new HashSet<>();   // the tabs' languages: what this home watches
                 for (Tabs.Tab t : Tabs.enabled()) yours.addAll(Arrays.asList(t.languages));
+                Map<String, Pick> found = new LinkedHashMap<>();
                 Exception failed = null;
                 int answered = 0;
-                for (int n = 0; n < pages.size(); n++) {
-                    JSONArray a;
-                    try {
-                        a = pages.get(n).get().getJSONArray("results");
-                        answered++;
-                    } catch (Exception e) {   // a page lost: the others still count
-                        failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
-                        continue;
+                // The first page of each kind shows at once; the rest (two round trips later) puts the list in its final order.
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int n = 0; n < pages.size(); n++) {
+                        if ((n % SEARCH_PAGES == 0) != (pass == 0)) continue;
+                        try {
+                            take(pages.get(n).get().getJSONArray("results"), kinds[n / SEARCH_PAGES], q, null, onlyKind, onlyLang, yours, found);
+                            answered++;
+                        } catch (Exception e) {   // a page lost: the others still count
+                            failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+                        }
                     }
-                    String kind = kinds[n / SEARCH_PAGES];
-                    for (int i = 0; i < a.length(); i++) {
-                        JSONObject o = a.getJSONObject(i);
-                        if (!onlyLang.isEmpty() && !onlyLang.equals(o.optString("original_language"))) continue;
-                        if (Config.HIDE_ANIMATION && animated(o)) continue;
-                        Pick p = new Pick();
-                        p.id = o.optInt("id");
-                        p.kind = kind;
-                        p.title = o.optString(kind.equals("movie") ? "title" : "name");
-                        String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
-                        p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : chosen(kind, p.id, backdrop);
-                        p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
-                        p.lang = o.optString("original_language", "");
-                        p.popularity = o.optDouble("popularity", 0);
-                        p.setScore(o.optDouble("vote_average", 0));
-                        p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
-                        String original = o.optString(kind.equals("movie") ? "original_title" : "original_name");
-                        p.rank = Titles.searchRank(q, p.title, original, o.optInt("vote_count"), p.popularity, p.releasedAt, System.currentTimeMillis())
-                                + (yours.contains(p.lang) ? 1.5 : 0);
-                        found.add(p);
-                    }
+                    if (seq != searchSeq) return;
+                    if (pass == 0 && !found.isEmpty()) publish(best(found), q);
                 }
                 if (answered == 0 && failed != null) throw failed;
-                found.sort((x, y) -> Double.compare(y.rank, x.rank));   // stable: TMDB's order among equals
-                if (found.size() > SEARCH_MAX) found.subList(SEARCH_MAX, found.size()).clear();
-                if (seq != searchSeq) return;
-                synchronized (results) {
-                    results.clear();
-                    results.addAll(found);
+                if (person != null) {   // an actor's or a director's name: their best known titles
+                    try {
+                        JSONObject who = person.get();
+                        if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, yours, found);
+                    } catch (Exception e) {
+                        AppLog.w("search by person “" + q + "”: " + e.getMessage());
+                    }
                 }
-                notifyListeners();
+                String looser = Titles.looser(q);
+                boolean fits = false;
+                for (Pick p : found.values()) fits |= p.named;
+                if (!fits && !looser.equals(q.toLowerCase(Locale.ROOT))) {   // nothing is named so: the plainer spelling (Ayyan → Ayan)
+                    List<Future<JSONObject>> again = askPages(looser, kinds, 2);
+                    for (int n = 0; n < again.size(); n++) {
+                        try {
+                            take(again.get(n).get().getJSONArray("results"), kinds[n / 2], looser, null, onlyKind, onlyLang, yours, found);
+                        } catch (Exception e) {
+                            AppLog.w("search “" + looser + "”: " + e.getMessage());
+                        }
+                    }
+                }
+                if (seq != searchSeq) return;
+                List<Pick> list = best(found);
+                publish(list, q);
                 int asked = 0;
-                for (Pick p : found) {
+                for (Pick p : list) {
                     if (seq != searchSeq) return;
                     try {
                         fetchDetails(p);
@@ -2298,7 +2298,7 @@ final class Recs {
                     if (seq != searchSeq) return;
                     notifyListeners();   // its details are in; the order stays (Stremio plays what no app has)
                 }
-                AppLog.w("search “" + q + "”: " + found.size() + " found");
+                AppLog.w("search “" + q + "”: " + list.size() + " of " + found.size() + " shown");
             } catch (Exception e) {
                 if (seq == searchSeq) searchError = e.getMessage() == null ? e.toString() : e.getMessage();
                 AppLog.w("search: " + e.getMessage());
@@ -2310,6 +2310,126 @@ final class Recs {
             }
         });
     }
+
+    private List<Future<JSONObject>> askPages(String q, String[] kinds, int count) throws IOException {
+        List<Future<JSONObject>> out = new ArrayList<>();
+        for (String kind : kinds) {
+            for (int page = 1; page <= count; page++) {
+                final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
+                out.add(searchPages.submit(() -> get(path)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * TMDB's titles into `found`, ranked: by their own name, or by `person`'s (their credits; each says its kind).
+     * A title found both ways keeps its better place.
+     */
+    private void take(JSONArray a, String pageKind, String q, String person, String onlyKind, String onlyLang, Set<String> yours, Map<String, Pick> found) throws org.json.JSONException {
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.getJSONObject(i);
+            String kind = pageKind != null ? pageKind : o.optString("media_type");
+            if (!kind.equals("movie") && !kind.equals("tv")) continue;
+            if (!onlyKind.isEmpty() && !onlyKind.equals(kind)) continue;
+            if (!onlyLang.isEmpty() && !onlyLang.equals(o.optString("original_language"))) continue;
+            if (Config.HIDE_ANIMATION && animated(o)) continue;
+            Pick p = new Pick();
+            p.id = o.optInt("id");
+            p.kind = kind;
+            p.title = o.optString(kind.equals("movie") ? "title" : "name");
+            String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
+            p.backdrop = backdrop.isEmpty() || "null".equals(backdrop) ? null : chosen(kind, p.id, backdrop);
+            p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
+            p.lang = o.optString("original_language", "");
+            p.popularity = o.optDouble("popularity", 0);
+            p.setScore(o.optDouble("vote_average", 0));
+            p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
+            String original = o.optString(kind.equals("movie") ? "original_title" : "original_name");
+            p.rank = Titles.searchRank(q, person != null ? person : p.title, person != null ? "" : original, o.optInt("vote_count"), p.popularity, p.releasedAt, System.currentTimeMillis())
+                    + (yours.contains(p.lang) ? 1.5 : 0);
+            p.named = Titles.fit(q, person != null ? person : p.title) >= 1 || (person == null && Titles.fit(q, original) >= 1);
+            Pick had = found.get(key(p));
+            if (had == null || had.rank < p.rank) found.put(key(p), p);
+        }
+    }
+
+    private static final int PERSON_TITLES = 6;
+
+    /**
+     * The best known person TMDB finds whose name fits the words, as {name, results: their 6 most voted titles}
+     * (a director's films, an actor's leading roles), or null. From 4 letters on: "vik" is somebody's whole first name.
+     */
+    private JSONObject byPerson(String q) throws IOException, org.json.JSONException {
+        JSONArray people = get("/search/person?query=" + URLEncoder.encode(q, "UTF-8") + "&include_adult=false&page=1").getJSONArray("results");
+        JSONObject who = null;
+        for (int i = 0; i < people.length(); i++) {
+            JSONObject o = people.getJSONObject(i);
+            if (Titles.fit(q, o.optString("name")) < 1 && Titles.fit(q, o.optString("original_name")) < 1) continue;
+            if (who == null || o.optDouble("popularity", 0) > who.optDouble("popularity", 0)) who = o;
+        }
+        if (who == null) return null;
+        boolean directs = !"Acting".equals(who.optString("known_for_department"));   // a writer-director too
+        JSONObject credits = get("/person/" + who.optInt("id") + "/combined_credits?language=" + lang());
+        JSONArray all = credits.optJSONArray(directs ? "crew" : "cast");
+        List<JSONObject> list = new ArrayList<>();
+        for (int i = 0; all != null && i < all.length(); i++) {
+            JSONObject o = all.getJSONObject(i);
+            if (directs && !"Director".equals(o.optString("job"))) continue;
+            if (talk(o) || (!directs && o.optInt("order", 99) > 4)) continue;   // a guest on a talk show, or a small part in a famous film, isn't theirs
+            list.add(o);
+        }
+        list.sort((x, y) -> Integer.compare(y.optInt("vote_count"), x.optInt("vote_count")));
+        JSONArray top = new JSONArray();
+        for (int i = 0; i < list.size() && i < PERSON_TITLES; i++) top.put(list.get(i));
+        return new JSONObject().put("name", who.optString("name")).put("results", top);
+    }
+
+    /** TMDB's Talk (10767), News (10763) and Reality (10764) genres. */
+    private static boolean talk(JSONObject o) {
+        JSONArray genres = o.optJSONArray("genre_ids");
+        for (int i = 0; genres != null && i < genres.length(); i++) {
+            int g = genres.optInt(i);
+            if (g == 10767 || g == 10763 || g == 10764) return true;
+        }
+        return false;
+    }
+
+    /** The best SEARCH_MAX of what was found, the best first (stable: TMDB's order among equals). */
+    private static List<Pick> best(Map<String, Pick> found) {
+        List<Pick> list = new ArrayList<>(found.values());
+        list.sort((x, y) -> Double.compare(y.rank, x.rank));
+        return list.size() > SEARCH_MAX ? new ArrayList<>(list.subList(0, SEARCH_MAX)) : list;
+    }
+
+    private void publish(List<Pick> list, String q) {
+        synchronized (results) {
+            results.clear();
+            results.addAll(list);
+            resultsQuery = q;
+        }
+        notifyListeners();
+    }
+
+    /** The Search page before you type: the tabs' titles (known in full already) that pass its filters, the best known and newest first. */
+    private List<Pick> popular() {
+        Map<String, Pick> found = new LinkedHashMap<>();
+        Set<String> seen = Account.seen(context);
+        long now = System.currentTimeMillis();
+        for (List<Pick> list : lists.values()) {
+            for (Pick p : new ArrayList<>(list)) {
+                if (!p.detailed || p.upcoming() || seen.contains(key(p)) || found.containsKey(key(p))) continue;
+                if (!searchKind.isEmpty() && !searchKind.equals(p.kind)) continue;
+                if (!searchLang.isEmpty() && !searchLang.equals(p.lang)) continue;
+                p.rank = Titles.searchRank("", p.title, "", p.imdbVotes, p.popularity, p.releasedAt, now);
+                found.put(key(p), p);
+            }
+        }
+        return best(found);
+    }
+
+    /** The words the results on the page answer; "" while they are the popular titles. */
+    String resultsQuery() { return resultsQuery; }
 
     private static final int RECENT_SEARCHES = 6;
 

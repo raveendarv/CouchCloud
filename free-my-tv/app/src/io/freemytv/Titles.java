@@ -100,14 +100,20 @@ final class Titles {
         return 3 * fit + fame + fresh;
     }
 
+    /** A plainer spelling of the words, for when nothing is named as typed: no doubled letters, ck as k, ee as i, oo as u. */
+    static String looser(String query) {
+        return query.trim().toLowerCase(java.util.Locale.ROOT).replace("ck", "k").replace("ee", "i").replace("oo", "u").replaceAll("(.)\\1+", "$1");
+    }
+
     /** Lower case, anything but letters and digits a space ("Spider-Man" has a word "man"). */
     private static String plain(String s) {
         return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
     }
 
     /** 2.5: the name is the query; 2: it starts with it; 1: one of its words does; 0: TMDB matched something else. */
-    private static double fit(String q, String name) {
+    static double fit(String q, String name) {
         String n = plain(name);
+        q = plain(q);
         if (q.isEmpty() || n.isEmpty()) return 0;
         if (n.equals(q)) return 2.5;   // just above a start: a row of unknown films named exactly so mustn't bury the known one
         if (n.startsWith(q)) return 2;

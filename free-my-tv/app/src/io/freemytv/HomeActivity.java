@@ -64,14 +64,14 @@ public class HomeActivity extends Activity {
     }
 
     /**
-     * Home button pressed on the home screen itself: back to the entry state (focus on the first app, sheet closed).
-     * Pressed in another app, it brings the home screen back as you left it (the tab and the card you came from).
+     * Home button pressed: an open page (the Info page a title was played from, Search, All Apps) closes; the tab and
+     * the focused card stay as they are. Back from an app, instead, returns to the page it was opened from.
      */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // On the home screen itself: Android pauses it just before (running is already false), but the window keeps
         // the focus; coming from another app, it doesn't have it yet.
-        if (home != null && (home.isRunning() || home.hasWindowFocus())) home.reset(true);
+        if (home != null) home.reset(home.isRunning() || home.hasWindowFocus());
     }
 
     @Override protected void onDestroy() {

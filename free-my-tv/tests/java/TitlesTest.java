@@ -53,6 +53,10 @@ public class TitlesTest {
         eq(true, Titles.searchRank("man", "Spider-Man", "", 100, 5, 0, now) > Titles.searchRank("man", "Human", "", 100, 5, 0, now), "a word after a hyphen counts");
         eq(true, Titles.searchRank("jailer", "Jailer", "ஜெயிலர்", 500, 5, 0, now) == Titles.searchRank("jailer", "ஜெயிலர்", "Jailer", 500, 5, 0, now), "either name fits");
         eq(true, Titles.searchRank("aya", "Ayan", "அயன்", 84, 1.5, now - 17 * year, now) > Titles.searchRank("aya", "Aya", "Aya", 0, 0.3, now - 5 * year, now), "a known film that starts so passes an unknown one named so");
+        eq("ayan", Titles.looser("Ayyan"), "a doubled letter");
+        eq("vikram", Titles.looser("vickram"), "ck");
+        eq("jailer", Titles.looser("jailer"), "nothing to change");
+        eq(true, Titles.fit("lokesh", "Lokesh Kanagaraj") >= 1 && Titles.fit("kanagaraj", "Lokesh Kanagaraj") >= 1 && Titles.fit("kesh", "Lokesh Kanagaraj") < 1, "a person's first or last name");
         if (failures > 0) {
             System.out.println(failures + " failed");
             System.exit(1);
