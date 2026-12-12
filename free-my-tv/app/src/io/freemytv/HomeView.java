@@ -4643,6 +4643,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void dlArrived(Radarr.Result r) {
+        dlOkDown = false;
         if (r.state == Radarr.OK) {
             dlRows = r.rows;
             dlHasFile = r.hasFile;
@@ -4754,6 +4755,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (running) showToast(dlFailText(done.state, done.message), NOTE_ERROR);
                     if (here) {
                         dlSending = false;
+                        dlOkDown = false;
                         toastLayer.invalidate();
                     }
                 }
