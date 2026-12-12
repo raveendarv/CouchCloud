@@ -1,0 +1,181 @@
+package io.freemytv;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Run by tools/test.sh. */
+public class ReleasesTest {
+    private static int failures;
+
+    private static void eq(Object want, Object got, String what) {
+        if (want == null ? got != null : !want.equals(got)) {
+            failures++;
+            System.out.println("FAIL " + what + ": wanted " + want + ", got " + got);
+        }
+    }
+
+    private static void throwsIae(String json, String what) {
+        try {
+            Releases.parse(json, 60);
+            failures++;
+            System.out.println("FAIL " + what + ": wanted IllegalArgumentException, got none");
+        } catch (IllegalArgumentException expected) {
+            // ok
+        }
+    }
+
+    static final String SAMPLE = "[\n"
+        + " {\"guid\":\"g-A\",\"indexerId\":3,\"title\":\"The.Matrix.1999.1080p.WEB-DL.DDP5.1.H.264-GRP\",\"size\":4509715660,\"seeders\":12,\"leechers\":3,\"protocol\":\"torrent\",\"indexer\":\"1337x\",\"ageHours\":80.5,\"quality\":{\"quality\":{\"id\":3,\"name\":\"WEBDL-1080p\"}},\"rejected\":false,\"rejections\":[],\"downloadAllowed\":true},\n"
+        + " {\"guid\":\"magnet:?xt=urn:btih:ABC&dn=a\\\"b\",\"indexerId\":7,\"title\":\"The Matrix 1999 1080p BluRay x264\",\"size\":2254857830,\"seeders\":152,\"leechers\":20,\"protocol\":\"torrent\",\"indexer\":\"YTS\",\"ageHours\":30.2,\"quality\":{\"quality\":{\"name\":\"Bluray-1080p\"}},\"rejected\":true,\"rejections\":[\"Custom Formats score of 0 is below minimum\",\"Other\"],\"downloadAllowed\":true},\n"
+        + " {\"guid\":\"g-C\",\"indexerId\":9,\"title\":\"The.Matrix.1999.720p.HDTV\",\"size\":770703360,\"protocol\":\"usenet\",\"indexer\":\"NZBgeek\",\"age\":400,\"quality\":{\"quality\":{\"name\":\"HDTV-720p\"}},\"rejected\":true,\"rejections\":[{\"reason\":\"Not an upgrade\",\"type\":\"permanent\"}]},\n"
+        + " {\"guid\":\"g-D\",\"indexerId\":3,\"title\":\"Matrix\",\"size\":0,\"protocol\":\"torrent\",\"indexer\":\"1337x\",\"ageHours\":0.4,\"rejected\":false},\n"
+        + " {\"guid\":\"g-E\",\"indexerId\":3,\"title\":\"Wrong movie\",\"size\":1,\"seeders\":999,\"protocol\":\"torrent\",\"downloadAllowed\":false},\n"
+        + " {\"guid\":\"g-F\",\"indexerId\":3,\"title\":\"The Matrix 1999 2160p\",\"size\":1073741824,\"seeders\":12,\"leechers\":0,\"protocol\":\"torrent\",\"indexer\":\"1337x\",\"ageHours\":8760,\"quality\":{\"quality\":{\"name\":\"Bluray-2160p\"}},\"rejected\":false},\n"
+        + " \"junk\",\n"
+        + " {\"title\":\"no guid\"}\n"
+        + "]";
+
+    private static List<String> guids(List<Releases.Row> rows) {
+        List<String> g = new ArrayList<>();
+        for (Releases.Row r : rows) g.add(r.guid);
+        return g;
+    }
+
+    private static Releases.Row row(List<Releases.Row> rows, String guid) {
+        for (Releases.Row r : rows) if (r.guid.equals(guid)) return r;
+        failures++;
+        System.out.println("FAIL no row " + guid);
+        return new Releases.Row();
+    }
+
+    private static Releases.Row oneAge(String hoursField) {
+        return Releases.parse("[{\"guid\":\"x\"," + hoursField + "}]", 60).get(0);
+    }
+
+    private static void age(String hoursField, int n, char unit) {
+        Releases.Row r = oneAge(hoursField);
+        eq(n, r.ageN, "ageN of " + hoursField);
+        eq(unit, r.ageUnit, "ageUnit of " + hoursField);
+    }
+
+    public static void main(String[] args) {
+        List<Releases.Row> rows = Releases.parse(SAMPLE, 60);
+        List<String> want = new ArrayList<>();
+        want.add("magnet:?xt=urn:btih:ABC&dn=a\"b");
+        want.add("g-A");
+        want.add("g-F");
+        want.add("g-D");
+        want.add("g-C");
+        eq(want, guids(rows), "order: seeders desc (stable), unknown seeders, then usenet; no g-E, junk, guid-less");
+        eq(want.subList(0, 2), guids(Releases.parse(SAMPLE, 2)), "cut to max");
+
+        String ties = "[{\"guid\":\"z-usenet\",\"protocol\":\"usenet\"},"
+            + "{\"guid\":\"z-torrent\",\"protocol\":\"torrent\"},"
+            + "{\"guid\":\"a-usenet\",\"protocol\":\"usenet\"},"
+            + "{\"guid\":\"a-torrent\",\"protocol\":\"torrent\",\"seeders\":null}]";
+        eq("[z-torrent, a-torrent, z-usenet, a-usenet]", guids(Releases.parse(ties, 60)).toString(),
+            "unknown-seeder torrents and usenet ties keep Radarr's order");
+
+        List<Releases.Row> indexers = Releases.parse("[{\"guid\":\"suffix\",\"size\":1932735283,"
+            + "\"quality\":{\"quality\":{\"name\":\"WEBRip-1080p\"}},\"indexer\":\"The Pirate Bay (Prowlarr)\"},"
+            + "{\"guid\":\"name\",\"indexer\":\"Prowlarr\"},"
+            + "{\"guid\":\"middle\",\"indexer\":\"X (Prowlarr) Y\"}]", 60);
+        eq("1.8 GB · WEBRip-1080p · The Pirate Bay", row(indexers, "suffix").facts(), "strip Prowlarr suffix from facts");
+        eq("Prowlarr", row(indexers, "name").facts(), "Prowlarr is a standalone name");
+        eq("X (Prowlarr) Y", row(indexers, "middle").facts(), "keep Prowlarr in the middle of an indexer name");
+
+        Releases.Row a = row(rows, "g-A");
+        eq(12, a.seeders, "g-A seeders");
+        eq(3, a.leechers, "g-A leechers");
+        eq(3, a.indexerId, "g-A indexerId");
+        eq(false, a.rejected, "g-A rejected");
+        eq("", a.reason, "g-A reason");
+        eq("4.2 GB · WEBDL-1080p · 1337x", a.facts(), "g-A facts");
+        eq(3, a.ageN, "g-A ageN");
+        eq('d', a.ageUnit, "g-A ageUnit");
+
+        Releases.Row m = row(rows, "magnet:?xt=urn:btih:ABC&dn=a\"b");
+        eq(true, m.rejected, "magnet rejected");
+        eq("Custom Formats score of 0 is below minimum", m.reason, "magnet reason");
+        eq("2.1 GB · Bluray-1080p · YTS", m.facts(), "magnet facts");
+        eq(30, m.ageN, "magnet ageN");
+        eq('h', m.ageUnit, "magnet ageUnit");
+
+        Releases.Row c = row(rows, "g-C");
+        eq(-1, c.seeders, "g-C seeders");
+        eq(-1, c.leechers, "g-C leechers");
+        eq("Not an upgrade", c.reason, "g-C reason (object with reason)");
+        eq("735 MB · HDTV-720p · NZBgeek", c.facts(), "g-C facts");
+        eq(1, c.ageN, "g-C ageN");
+        eq('y', c.ageUnit, "g-C ageUnit (age in days)");
+        eq("usenet", c.protocol, "g-C protocol");
+
+        Releases.Row d = row(rows, "g-D");
+        eq(-1, d.seeders, "g-D seeders");
+        eq("1337x", d.facts(), "g-D facts");
+        eq(1, d.ageN, "g-D ageN");
+        eq('h', d.ageUnit, "g-D ageUnit");
+        Releases.Row f = row(rows, "g-F");
+        eq("1.0 GB · Bluray-2160p · 1337x", f.facts(), "g-F facts");
+        eq(1, f.ageN, "g-F ageN");
+        eq('y', f.ageUnit, "g-F ageUnit");
+
+        age("\"ageHours\":47.9", 47, 'h');
+        age("\"ageHours\":48", 2, 'd');
+        age("\"ageHours\":8759", 364, 'd');
+        age("\"ageHours\":8760", 1, 'y');
+        age("\"age\":2", 2, 'd');
+        age("\"ageHours\":1,\"age\":99", 1, 'h');
+        eq(0, (int) oneAge("\"title\":\"t\"").ageUnit, "no age: unknown");
+        eq(0, (int) Releases.parse("[{\"guid\":\"x\",\"ageHours\":null}]", 60).get(0).ageUnit, "null age: unknown");
+        eq("message", Releases.parse("[{\"guid\":\"x\",\"rejected\":true,\"rejections\":[{\"message\":\"message\"}]}]", 60).get(0).reason, "rejection object with message");
+
+        eq("4.2 GB", Releases.size(4509715660L), "size 4.2 GB");
+        eq("1.0 GB", Releases.size(1073741824L), "size 1.0 GB");
+        eq("1024 MB", Releases.size(1073741823L), "size just under 1 GB");
+        eq("735 MB", Releases.size(770703360L), "size 735 MB");
+        eq("", Releases.size(0), "size 0");
+
+        eq(0, Releases.parse("[]", 60).size(), "empty array");
+        throwsIae("{\"message\":\"x\"}", "an object is no release list");
+        throwsIae("<html>", "html");
+        throwsIae("", "empty text");
+        throwsIae("[1,", "cut off");
+        throwsIae("[] x", "trailing text");
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 100000; i++) deep.append('[');
+        throwsIae(deep.toString(), "nesting too deep must not overflow the stack");
+
+        eq(null, Releases.movie("[]"), "movie: none");
+        eq("[42, 1]", java.util.Arrays.toString(Releases.movie("[{\"id\":42,\"hasFile\":true,\"title\":\"x\"}]")), "movie with file");
+        eq("[42, 0]", java.util.Arrays.toString(Releases.movie("[{\"id\":42}]")), "movie without file");
+        eq(43, Releases.addedId("{\"id\":43,\"title\":\"x\"}"), "addedId");
+
+        eq("D:\\Movies", Releases.firstPath("[{\"id\":1,\"path\":\"D:\\\\Movies\"},{\"path\":\"E:\\\\\"}]"), "firstPath");
+        eq(null, Releases.firstPath("[]"), "firstPath none");
+        eq(4, Releases.firstId("[{\"id\":4,\"name\":\"Any\"},{\"id\":6}]"), "firstId");
+        eq(-1, Releases.firstId("[]"), "firstId none");
+
+        eq("Couldn't find requested release in cache, try searching again",
+            Releases.error("{\"message\":\"Couldn't find requested release in cache, try searching again\",\"description\":\"d\"}"), "error object");
+        eq("This movie has already been added",
+            Releases.error("[{\"propertyName\":\"TmdbId\",\"errorMessage\":\"This movie has already been added\"}]"), "error array");
+        eq(null, Releases.error(""), "error empty");
+        eq(null, Releases.error("<html>"), "error html");
+        eq(null, Releases.error("{}"), "error {}");
+        eq(null, Releases.error(null), "error null");
+
+        eq("{\"title\":\"The \\\"Matrix\\\"\",\"year\":1999,\"tmdbId\":603,\"titleSlug\":\"603\",\"qualityProfileId\":4,\"rootFolderPath\":\"D:\\\\Movies\",\"monitored\":false,\"minimumAvailability\":\"released\",\"addOptions\":{\"searchForMovie\":false}}",
+            Releases.addMovieBody("The \"Matrix\"", 1999, 603, 4, "D:\\Movies"), "addMovieBody");
+        eq("{\"guid\":\"magnet:?xt=urn:btih:ABC&dn=a\\\"b\",\"indexerId\":7}", Releases.grabBody("magnet:?xt=urn:btih:ABC&dn=a\"b", 7), "grabBody");
+        eq("{\"guid\":\"a\\u0001\\u001fb\",\"indexerId\":1}", Releases.grabBody("a\u0001\u001fb", 1), "control characters are escaped");
+        eq("é", Releases.parse("[{\"guid\":\"\\u00e9\"}]", 60).get(0).guid, "\\u00e9 reads as é");
+        eq("a\"b\\c/d\b\f\n\r\te", Releases.parse("[{\"guid\":\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\te\"}]", 60).get(0).guid, "every escape");
+
+        if (failures > 0) {
+            System.out.println(failures + " failed");
+            System.exit(1);
+        }
+        System.out.println("ReleasesTest: ok");
+    }
+}
