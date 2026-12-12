@@ -2883,7 +2883,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 return;
             }
             if (topIndex < TABS) {
-                if (topIndex == tab) otherPicks(); else selectTab(topIndex);   // OK on the open tab: its next set
+                if (topIndex == tab) reloadTab(0); else selectTab(topIndex);   // OK on the open tab: its cards fetched again
                 return;
             }
             it = lightButtons.get(topIndex - TABS);
@@ -4026,6 +4026,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (p.elsewhere != null) parts.add(Ui.trf("On {service}", "service", p.elsewhere));
             else if (p.rentOn != null) parts.add(Ui.trf("Rent on {service}", "service", p.rentOn));
         }
+        if (p.reason != null && !p.reason.isEmpty()) parts.add(p.reason);   // why this pick ("New this month"), last: dropped first when the line is full
         float metaW = width - (p.certification.isEmpty() ? 0 : iMeta.measureText(p.certification) + 50 * k);
         infoMeta = fitParts(parts, " · ", iMeta, metaW);   // whole parts: a genre is never cut
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
@@ -5677,13 +5678,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void selectTab(int index) {
         if (index == tab || index >= nTabs()) return;
         tab = index;
+        reloadingTab = null;
+        Tabs.Tab t = tabList.get(index);
+        if (t.other && Recs.WATCH.equals(recs.otherWhen())) reloadTab(30_000);   // the watchlist as it is now (not on every pass along the tabs)
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();
         heroDirty = true;
     }
 
-    /** "Other picks": the open tab's next set of cards, now (OK on the tab's name, or in a card's menu). */
+    /** The open tab's cards fetched again (unless fetched less than `olderThan` ms ago); they shimmer until they come. */
+    private void reloadTab(long olderThan) {
+        if (!picksOn() || nTabs() == 0) return;
+        Tabs.Tab t = tabList.get(Math.min(tab, nTabs() - 1));
+        if (!recs.reload(t, olderThan)) return;
+        reloadingTab = t;
+        reloadAt = SystemClock.uptimeMillis();
+        if (olderThan == 0) click.move();
+        heroDirty = true;
+        wake();
+    }
+
+    private Tabs.Tab reloadingTab;   // OK on the tab: its list is being fetched again
+    private long reloadAt;
+
+    private boolean reloadingCards() {
+        return reloadingTab != null && SystemClock.uptimeMillis() - reloadAt < 20_000 && recs.reloading(reloadingTab);
+    }
+
+    /** "Other picks": the open tab's next set of cards, now (in a card's menu). */
     private void otherPicks() {
         if (!picksOn() || nTabs() == 0) return;
         recs.turn(tabList.get(Math.min(tab, nTabs() - 1)));
@@ -6085,6 +6108,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             drawSkeleton(c, cell, r);
         }
+        if (img != null && reloadingCards()) {   // the tab's list is being fetched again: the loading light over the old cards
+            sweep(c, cell, r, tone(0.3f, 0.12f));
+            cardsLoading = true;
+        }
         if (p == null) {   // no picks yet: the title's place, as bars
             fill.setShader(null);
             fill.setColor(tone(0xFFDADADF, 0xFF2C2C2E));
@@ -6135,13 +6162,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 lCardMeta.setAlpha(Math.round(metaA * textA * (isWide ? 1 : f)));
                 c.drawText(TextUtils.ellipsize(p.meta, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 80 * k, lCardMeta);
             }
-            // Why this pick (the recommendation profile's reason), under the wide card only.
-            if (isWide && p.reason != null && !p.reason.isEmpty()) {
-                fitPaint.set(lCardMeta);
-                lCardMeta.setAlpha(Math.round(metaA * textA));
-                c.drawText(TextUtils.ellipsize(p.reason, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 112 * k, lCardMeta);
-            }
-            lCardMeta.setAlpha(metaA);
+            lCardMeta.setAlpha(metaA);   // why this pick (p.reason) is on the Info page: three lines under a card was too much
         }
         if (layer >= 0) c.restoreToCount(layer);
     }

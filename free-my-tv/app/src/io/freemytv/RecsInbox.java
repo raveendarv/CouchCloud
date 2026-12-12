@@ -54,6 +54,7 @@ public class RecsInbox extends ContentProvider {
                                 part.delete();
                             } else {
                                 AppLog.w(name + ": received " + done.length() + " bytes");
+                                Backup.changed(getContext());
                             }
                         });
             } catch (IOException e) {

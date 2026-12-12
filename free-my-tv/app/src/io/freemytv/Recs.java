@@ -412,7 +412,7 @@ final class Recs {
             langs.add(p.lang);
         }
         if (list.isEmpty()) return list;
-        if (WATCH.equals(when)) {   // your watchlist as it is, newest first, CARDS at a time (OK on the tab: the next ones); no ranking, no hour
+        if (WATCH.equals(when)) {   // your watchlist as it is, newest first, CARDS at a time (Other picks: the next ones); no ranking, no hour
             List<Pick> out = new ArrayList<>();
             int start = (turnOf(tab) * CARDS) % list.size();
             for (int i = 0; i < Math.min(CARDS, list.size()); i++) out.add(list.get((start + i) % list.size()));
@@ -549,11 +549,30 @@ final class Recs {
      */
     void turn(Tabs.Tab tab) {
         if (tab == null) return;
-        if (tab.other && WATCH.equals(otherWhen())) listAts.remove(tab.id);   // OK on the Watchlist tab: fetched again, now
+        if (tab.other && WATCH.equals(otherWhen())) listAts.remove(tab.id);   // Other picks on the watchlist: fetched again, now
         int n = turnOf(tab) + 1;
         turns.put(tab.id, n);
         cache.edit().putInt("turn:" + tab.id, n).apply();
         refreshIfStale();
+    }
+
+    /**
+     * The tab's list fetched again now (OK on the open tab; the watchlist when its tab opens), unless it was fetched
+     * less than `olderThan` ago. False: nothing asked.
+     */
+    boolean reload(Tabs.Tab tab, long olderThan) {
+        if (tab == null) return false;
+        Long at = fetchedAt.get(tab.id);
+        long now = System.currentTimeMillis();
+        if (at != null && now - at < olderThan && now >= at) return false;
+        listAts.remove(tab.id);
+        refreshIfStale();
+        return true;
+    }
+
+    /** reload()'s list hasn't come yet. */
+    boolean reloading(Tabs.Tab tab) {
+        return tab != null && !listAts.containsKey(tab.id);
     }
 
     /** HomeView: the tab on screen, whose cards trim() keeps. */

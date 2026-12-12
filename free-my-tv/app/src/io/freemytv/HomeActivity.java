@@ -55,6 +55,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (home != null) home.resume();
+        Backup.soon(this);   // TCL's TV Manager can clear our data: keep a copy, or bring it back
     }
 
     @Override protected void onPause() {

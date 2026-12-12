@@ -205,7 +205,7 @@ final class HomeMode {
     }
 
     /** One switch at a time (jobs can overlap: a boot check and a button press). */
-    private static final Object RUN = new Object();
+    static final Object RUN = new Object();   // Backup takes it too
     private static final Object FILE_LOCK = new Object();
 
     // MARK: - Requests (from any process)
@@ -991,6 +991,7 @@ final class HomeMode {
         s.remove("busy");
         try { s.put("error", error == null ? "" : error); } catch (JSONException ignored) {}
         save(c, s);
+        Backup.changed(c);   // the mode, and what was turned off for it
         if (error != null) {
             AppLog.w(error);
             notice(c, error);

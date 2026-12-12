@@ -76,7 +76,12 @@
         android:icon="@drawable/icon"
         android:banner="@drawable/banner"
         android:allowBackup="false"
+        android:manageSpaceActivity=".SettingsActivity"
         android:usesCleartextTraffic="false">
+        <!-- manageSpaceActivity: the TV Settings' "Clear storage" opens our settings instead of wiping the app order,
+             tabs and TMDB token. "Clear cache" still works: only logos and pictures. TCL's TV Manager clears data
+             without asking this (Deep Cleanup > App data > Clean all): Backup restores what it takes. -->
+
 
         <!-- The app's icon opens the settings (switch between Free My TV and the original home screen). -->
         <activity

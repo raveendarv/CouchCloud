@@ -85,11 +85,13 @@ final class Prefs {
     private static void put(String key, String value) {
         sp().edit().putString(key, value).apply();
         version++;
+        Backup.changed(app);
     }
 
     private static void put(String key, boolean value) {
         sp().edit().putBoolean(key, value).apply();
         version++;
+        Backup.changed(app);
     }
 
     // MARK: - Language and units
@@ -136,6 +138,7 @@ final class Prefs {
 
     static void setCity(String name, String latitude, String longitude) {
         sp().edit().putString("city", name).putString("latitude", latitude).putString("longitude", longitude).apply();
+        Backup.changed(app);
         version++;
     }
 
@@ -284,6 +287,9 @@ final class Prefs {
     static void setKeyApp(int keyCode, String pkg) {
         StringBuilder sb = new StringBuilder();
         for (int key : KEYS) sb.append(key).append('=').append(key == keyCode ? pkg : keyApp(key)).append('\n');
-        if (writeKeys(sb.toString())) version++;
+        if (writeKeys(sb.toString())) {
+            version++;
+            Backup.changed(app);
+        }
     }
 }
