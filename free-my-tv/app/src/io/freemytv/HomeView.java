@@ -267,7 +267,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final String[] infoPills = new String[4], infoLabels = new String[MENU_MAX];
     private TextPaint iTitle, iBody;
     private Paint iMeta, iLabel, iPill, iChip, iTile;
-    // Download picker (the Download tile on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
+    // Download picker (the Download pill on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
     private static final ExecutorService DOWNLOADS = Ui.background(3);
     private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
     private static final float D_TOP = 280, D_STEP = 140, D_ROW_H = 128, D_LEFT = 250, D_W = 1420, D_PAD = 28, D_TEXT_W = 1090;
@@ -287,7 +287,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring dlScroll = new Spring(0.34f, 1f, 0);      // the first row shown
     private final RectF dlPanel = new RectF();
     private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
-    private int dlSession, dlState, dlIndex, dlSendIndex, dlFailState;
+    private int dlSession, dlState, dlIndex, dlFailState;
     private int dlMovie, dlYear, dlSort, dlFilterIndex;   // the movie's TMDB id and year; the order; the focused filter chip
     private String dlTitle, dlRes = "", dlBestText = "", dlButton = "";
     private boolean dlOnFilter;
@@ -3213,7 +3213,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
-    private static final String DOWNLOAD = "download";   // the Info page's Download pill (Radarr), the first of the pills
+    private static final String DOWNLOAD = "download";   // the Info page's Download pill (Radarr), the last of the pills
     private static final String JELLYFIN = "jellyfin", JELLYFIN_PKG = "org.jellyfin.androidtv";   // the tile for a movie Radarr has on disk
     private static final String STREAM = "stream", STREMIO = "com.stremio.one";   // Stremio (with its Torrentio add-on) finds a stream for any title
     private static final String YOUTUBE_TV = "com.google.android.youtube.tv";
@@ -3674,6 +3674,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case Feedback.DOWN: return "hide";
             case Feedback.HIDE: return "hide";
             case REMIND: return "bell";
+            case DOWNLOAD: return "download";
             case TvCare.SLEEP: return "bedtime";
             case TvCare.RESTART: return "sync";
             case TvCare.SHUT_DOWN: return "power";
@@ -3843,23 +3844,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
      */
     private boolean drawBrand(Canvas c, String action, float cx, float cy, float pt) {
         boolean yt = TRAILER.equals(action);
-        boolean down = DOWNLOAD.equals(action);
-        if (!yt && !down && !STREAM.equals(action)) return false;
+        if (!yt && !STREAM.equals(action)) return false;
         float e = pt * 1.05f;   // about the symbols' ink
         fill.setShader(null);
         brandPath.rewind();
-        if (down) {   // a down arrow over a short tray line, in Apple's green
-            float d = e * 0.66f;
-            brandPath.addRect(cx - d * 0.16f, cy - d, cx + d * 0.16f, cy, Path.Direction.CW);
-            brandPath.moveTo(cx - d * 0.62f, cy - d * 0.08f);
-            brandPath.lineTo(cx + d * 0.62f, cy - d * 0.08f);
-            brandPath.lineTo(cx, cy + d * 0.52f);
-            brandPath.close();
-            brandPath.addRoundRect(cx - d * 0.78f, cy + d * 0.76f, cx + d * 0.78f, cy + d, d * 0.1f, d * 0.1f, Path.Direction.CW);
-            fill.setColor(GIVEN);
-            c.drawPath(brandPath, fill);
-            return true;
-        }
         if (yt) {
             float hw = e * 0.72f, hh = e * 0.5f;
             tmp.set(cx - hw, cy - hh, cx + hw, cy + hh);
@@ -4165,10 +4153,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(STREAM);
             infoItems.add(null);
         }
-        if (downloadOn(p)) {
-            infoActions.add(DOWNLOAD);
-            infoItems.add(null);
-        }
         if (p.trailer != null) {
             infoActions.add(TRAILER);
             infoItems.add(null);
@@ -4185,6 +4169,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 infoActions.add(Feedback.DOWN);
                 infoItems.add(null);
             }
+        }
+        if (downloadOn(p)) {   // last of the pills
+            infoActions.add(DOWNLOAD);
+            infoItems.add(null);
         }
         infoExpanded = infoOnMore = false;
         infoMore.snap(0);
@@ -4209,7 +4197,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Radarr is set up (address and key in config.properties) and the title is a movie TMDB knows. */
     private static boolean downloadOn(Recs.Pick p) {
-        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty() && p.kind.equals("movie") && p.id > 0;
+        return radarrOn() && p.kind.equals("movie") && p.id > 0;
     }
 
     /** The movie's download in Radarr's queue, or null. */
@@ -4747,9 +4735,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 HomeApps.Item it = infoItems.get(i);
                 if (it != null) {
                     drawCard(c, it, rr, 16 * k, f, 0.1f);
-                } else {   // Stremio (its purple, its diamond and its name) or Download (dark green, an arrow)
-                    String act = infoActions.get(i);
-                    boolean stream = STREAM.equals(act);
+                } else {   // Stremio: its purple, its diamond and its name
                     float s = 1 + 0.1f * f, cx = rr.centerX(), cy = rr.centerY(), rad = 16 * k * s;
                     cell.set(cx - rr.width() * s / 2, cy - rr.height() * s / 2, cx + rr.width() * s / 2, cy + rr.height() * s / 2);
                     tmp.set(cell);
@@ -4757,20 +4743,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.3f * f));
                     shadows.draw(c, tmp, rad, SHADOW_BLUR * k, shadow);
                     fill.setShader(null);
-                    fill.setColor(stream ? 0xFF241A52 : 0xFF0F2E1D);
+                    fill.setColor(0xFF241A52);
                     c.drawRoundRect(cell, rad, rad, fill);
                     if (f > 0.01f) {
                         rim.setShader(null);
                         rim.setColor(Ui.alpha(0xFFFFFFFF, f));
                         c.drawRoundRect(cell, rad, rad, rim);
                     }
-                    String name = stream ? "Stremio" : infoLabels[i];   // Stremio is a name; Download is translated in infoLabels
+                    String name = "Stremio";   // a name, not translated
                     float tw = iTile.measureText(name), mark = 30 * k * s, total = mark + 12 * k + tw;
-                    drawBrand(c, act, cx - total / 2 + mark / 2, cy, mark);
+                    drawBrand(c, STREAM, cx - total / 2 + mark / 2, cy, mark);
                     iTile.setTextSize(30 * k * s);
                     c.drawText(name, cx - total / 2 + mark + 12 * k * s, cy + Ui.halfCap(iTile), iTile);
                     iTile.setTextSize(30 * k);
-                    if (stream && infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
+                    if (infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
                         fill.setColor(0x8C000000);
                         c.drawRoundRect(cell, rad, rad, fill);
                         sweep(c, cell, rad, 0.09f);
@@ -5006,7 +4992,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!row.size.isEmpty()) what.append(" · ").append(row.size);
         final String sent = Ui.trf("Sent to download: {name}", "name", what.toString());
         dlSending = true;
-        dlSendIndex = dlIndex;
         click.open();
         announceForAccessibility(dlSendText);
         wake();
@@ -5194,7 +5179,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void drawDownload(Canvas c) {
         float m = Ui.clamp(dl.value);
-        if (m <= 0.001f || dlTitle == null || dlHeader == null) return;
+        if (m <= 0.001f || dlTitle == null) return;
         fill.setShader(null);
         fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
         c.drawRect(screen, fill);
@@ -5276,7 +5261,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
                 c.drawText(d.line, x + d.warnW, base, dMeta);
-                if (dlSending && i == dlSendIndex) {   // the row being sent: only "Sending…", the light over it
+                if (dlSending && i == dlIndex) {   // the row being sent: only "Sending…", the light over it
                     dName.setColor(ink);
                     c.drawText(dlSendText, left + dlSendX, top + 54 * k, dName);
                     sweep(c, cell, rad, 0.09f);
@@ -5770,7 +5755,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         iChip.setColor(0xFFFFFFFF);
         c.restoreToCount(save);
     }
-
 
     // MARK: - Search page: the remote's Assistant button (or the magnifier left of the tabs) opens it, by voice or
     // with the TV's keyboard; the results open the title in its app, like the cards

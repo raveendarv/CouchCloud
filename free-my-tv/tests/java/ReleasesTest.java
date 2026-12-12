@@ -80,43 +80,47 @@ public class ReleasesTest {
             + "\"quality\":{\"quality\":{\"name\":\"WEBRip-1080p\"}},\"indexer\":\"The Pirate Bay (Prowlarr)\"},"
             + "{\"guid\":\"name\",\"indexer\":\"Prowlarr\"},"
             + "{\"guid\":\"middle\",\"indexer\":\"X (Prowlarr) Y\"}]", 60);
-        eq("1.8 GB · WEBRip-1080p · The Pirate Bay", row(indexers, "suffix").facts(), "strip Prowlarr suffix from facts");
-        eq("Prowlarr", row(indexers, "name").facts(), "Prowlarr is a standalone name");
-        eq("X (Prowlarr) Y", row(indexers, "middle").facts(), "keep Prowlarr in the middle of an indexer name");
+        eq("The Pirate Bay", row(indexers, "suffix").indexer, "strip Prowlarr suffix from the indexer");
+        eq("1.8 GB", row(indexers, "suffix").size, "suffix size");
+        eq("Prowlarr", row(indexers, "name").indexer, "Prowlarr is a standalone name");
+        eq("X (Prowlarr) Y", row(indexers, "middle").indexer, "keep Prowlarr in the middle of an indexer name");
 
         Releases.Row a = row(rows, "g-A");
         eq(12, a.seeders, "g-A seeders");
-        eq(3, a.leechers, "g-A leechers");
         eq(3, a.indexerId, "g-A indexerId");
         eq(false, a.rejected, "g-A rejected");
         eq("", a.reason, "g-A reason");
-        eq("4.2 GB · WEBDL-1080p · 1337x", a.facts(), "g-A facts");
+        eq("4.2 GB", a.size, "g-A size");
+        eq("1337x", a.indexer, "g-A indexer");
         eq(3, a.ageN, "g-A ageN");
         eq('d', a.ageUnit, "g-A ageUnit");
 
         Releases.Row m = row(rows, "magnet:?xt=urn:btih:ABC&dn=a\"b");
         eq(true, m.rejected, "magnet rejected");
         eq("Custom Formats score of 0 is below minimum", m.reason, "magnet reason");
-        eq("2.1 GB · Bluray-1080p · YTS", m.facts(), "magnet facts");
+        eq("2.1 GB", m.size, "magnet size");
+        eq("YTS", m.indexer, "magnet indexer");
         eq(30, m.ageN, "magnet ageN");
         eq('h', m.ageUnit, "magnet ageUnit");
 
         Releases.Row c = row(rows, "g-C");
         eq(-1, c.seeders, "g-C seeders");
-        eq(-1, c.leechers, "g-C leechers");
         eq("Not an upgrade", c.reason, "g-C reason (object with reason)");
-        eq("735 MB · HDTV-720p · NZBgeek", c.facts(), "g-C facts");
+        eq("735 MB", c.size, "g-C size");
+        eq("NZBgeek", c.indexer, "g-C indexer");
         eq(1, c.ageN, "g-C ageN");
         eq('y', c.ageUnit, "g-C ageUnit (age in days)");
         eq("usenet", c.protocol, "g-C protocol");
 
         Releases.Row d = row(rows, "g-D");
         eq(-1, d.seeders, "g-D seeders");
-        eq("1337x", d.facts(), "g-D facts");
+        eq("", d.size, "g-D size");
+        eq("1337x", d.indexer, "g-D indexer");
         eq(1, d.ageN, "g-D ageN");
         eq('h', d.ageUnit, "g-D ageUnit");
         Releases.Row f = row(rows, "g-F");
-        eq("1.0 GB · Bluray-2160p · 1337x", f.facts(), "g-F facts");
+        eq("1.0 GB", f.size, "g-F size");
+        eq("1337x", f.indexer, "g-F indexer");
         eq(1, f.ageN, "g-F ageN");
         eq('y', f.ageUnit, "g-F ageUnit");
 

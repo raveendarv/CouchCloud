@@ -16,7 +16,7 @@ final class Downloads {
 
     /** One movie on its way. Unknown numbers are -1. */
     static final class Item {
-        int id, movieId, tmdbId, year, state, secondsLeft = -1;
+        int id, tmdbId, year, state, secondsLeft = -1;
         long size, left, speed = -1;   // bytes, bytes, bytes a second
         String title = "", release = "", hash = "", message = "";   // message: Radarr's own words when it failed or stalled
         List<String> chips = new ArrayList<>();
@@ -48,7 +48,6 @@ final class Downloads {
             Item it = new Item();
             it.id = (int) num(m.get("id"), -1);
             if (it.id < 0) continue;
-            it.movieId = (int) num(m.get("movieId"), -1);
             it.release = str(m.get("title"));
             it.chips = Releases.chips(it.release);
             it.title = it.release;

@@ -119,7 +119,7 @@ final class Radarr {
             r.items = Downloads.parse(call(b, key, "GET", "/api/v3/queue?includeMovie=true&pageSize=50", null, READ, null));
             StringBuilder hashes = new StringBuilder();
             for (Downloads.Item it : r.items) {
-                if (it.hash.matches("[0-9a-f]{40}|[0-9a-f]{64}")) hashes.append(hashes.length() > 0 ? "%7C" : "").append(it.hash);
+                if (isHash(it.hash)) hashes.append(hashes.length() > 0 ? "%7C" : "").append(it.hash);
             }
             if (!trim(qbit).isEmpty() && hashes.length() > 0) {
                 try {
@@ -206,8 +206,13 @@ final class Radarr {
 
     // No Referer or Origin is sent: qBittorrent's CSRF check lets such a request through, and refuses a wrong one.
     private static void torrents(String qbit, String action, String hash, String more) throws Failure {
-        if (!hash.matches("[0-9a-f]{40}|[0-9a-f]{64}")) throw new Failure(ERROR, "");
+        if (!isHash(hash)) throw new Failure(ERROR, "");
         call(trim(qbit), "", "POST", "/api/v2/torrents/" + action, "hashes=" + hash + more, READ, null);
+    }
+
+    /** A torrent's info hash, v1 or v2, as Downloads keeps it (lower case). */
+    private static boolean isHash(String hash) {
+        return hash.matches("[0-9a-f]{40}|[0-9a-f]{64}");
     }
 
     private static void fail(Result r, Failure f) {

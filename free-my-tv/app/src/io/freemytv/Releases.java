@@ -19,8 +19,8 @@ final class Releases {
 
     /** One release the indexers offered. Unknown numbers are -1. */
     static final class Row {
-        String guid = "", title = "", size = "", quality = "", indexer = "", protocol = "unknown", reason = "";
-        int indexerId, seeders = -1, leechers = -1, ageN;
+        String guid = "", title = "", size = "", indexer = "", protocol = "unknown", reason = "";
+        int indexerId, seeders = -1, ageN;
         int order;   // its place in Radarr's own answer: Radarr lists what it would pick first
         long bytes;
         List<String> chips = new ArrayList<>();   // "1080p", "WEB-DL", "HEVC"…: what the name says, readable
@@ -35,17 +35,6 @@ final class Releases {
         /** Radarr would take it, and a torrent has more than a handful of seeders. */
         boolean healthy() {
             return !rejected && (!protocol.equals("torrent") || seeders > 10);
-        }
-
-        /** "4.2 GB · WEBDL-1080p · 1337x": the parts that are known. */
-        String facts() {
-            StringBuilder s = new StringBuilder();
-            for (String part : new String[] {size, quality, indexer}) {
-                if (part.isEmpty()) continue;
-                if (s.length() > 0) s.append(" · ");
-                s.append(part);
-            }
-            return s.toString();
         }
     }
 
@@ -83,12 +72,6 @@ final class Releases {
             String protocol = str(m.get("protocol"));
             if (protocol != null) r.protocol = protocol;
             r.seeders = (int) num(m.get("seeders"), -1);
-            r.leechers = (int) num(m.get("leechers"), -1);
-            Object quality = m.get("quality");
-            if (quality instanceof Map) {
-                Object inner = ((Map<?, ?>) quality).get("quality");
-                if (inner instanceof Map) r.quality = orEmpty(str(((Map<?, ?>) inner).get("name")));
-            }
             r.rejected = Boolean.TRUE.equals(m.get("rejected"));
             Object why = m.get("rejections");
             if (why instanceof List) {
@@ -342,7 +325,7 @@ final class Releases {
 
     // Keep only the fields the release row needs; other endpoint parsers still use ALL.
     private enum Fields {
-        ALL, SKIP, SCALAR, ROW, QUALITY, QUALITY_NAME, REJECTIONS, REASON;
+        ALL, SKIP, SCALAR, ROW, REJECTIONS, REASON;
 
         Fields field(String name) {
             switch (this) {
@@ -350,14 +333,11 @@ final class Releases {
                 case ROW:
                     switch (name) {
                         case "guid": case "indexerId": case "title": case "size": case "indexer":
-                        case "protocol": case "seeders": case "leechers": case "rejected":
+                        case "protocol": case "seeders": case "rejected":
                         case "downloadAllowed": case "ageHours": case "age": return SCALAR;
-                        case "quality": return QUALITY;
                         case "rejections": return REJECTIONS;
                         default: return SKIP;
                     }
-                case QUALITY: return name.equals("quality") ? QUALITY_NAME : SKIP;
-                case QUALITY_NAME: return name.equals("name") ? SCALAR : SKIP;
                 case REASON: return name.equals("reason") || name.equals("message") ? SCALAR : SKIP;
                 default: return SKIP;
             }

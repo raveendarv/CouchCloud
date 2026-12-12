@@ -2220,14 +2220,8 @@ final class Recs {
         searchQuery = q;
         searchError = "";
         if (q.isEmpty()) {   // nothing typed: what is popular among the tabs' titles, for the filters chosen
-            List<Pick> popular = popular();
-            synchronized (results) {
-                results.clear();
-                results.addAll(popular);
-                resultsQuery = "";
-            }
             searching = false;
-            notifyListeners();
+            publish(popular(), "");
             return;
         }
         searching = true;
