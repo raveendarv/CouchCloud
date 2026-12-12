@@ -69,6 +69,13 @@ public class ReleasesTest {
         eq(want, guids(rows), "order: seeders desc (stable), unknown seeders, then usenet; no g-E, junk, guid-less");
         eq(want.subList(0, 2), guids(Releases.parse(SAMPLE, 2)), "cut to max");
 
+        String ties = "[{\"guid\":\"z-usenet\",\"protocol\":\"usenet\"},"
+            + "{\"guid\":\"z-torrent\",\"protocol\":\"torrent\"},"
+            + "{\"guid\":\"a-usenet\",\"protocol\":\"usenet\"},"
+            + "{\"guid\":\"a-torrent\",\"protocol\":\"torrent\",\"seeders\":null}]";
+        eq("[z-torrent, a-torrent, z-usenet, a-usenet]", guids(Releases.parse(ties, 60)).toString(),
+            "unknown-seeder torrents and usenet ties keep Radarr's order");
+
         Releases.Row a = row(rows, "g-A");
         eq(12, a.seeders, "g-A seeders");
         eq(3, a.leechers, "g-A leechers");
