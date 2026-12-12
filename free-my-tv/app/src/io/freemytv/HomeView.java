@@ -4870,6 +4870,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.translate(0, (1 - m) * 24 * k);
         scene.glass(c, dlPanel, 40 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
         c.drawText(dlHeader, 296 * k, 196 * k, dTitle);
+        dMeta.setColor(0xB3FFFFFF);
         c.drawText(dlStatus, 296 * k, 240 * k, dMeta);
         float left = D_LEFT * k, scrolled = dlScroll.value, pos = dlFocus.value, rad = 22 * k;
         c.save();
