@@ -43,6 +43,16 @@ public class TitlesTest {
         eq(Arrays.asList("Episode 5"), Titles.queries(null, "Episode 5"), "only a mark: the title as it is, nothing empty");
         eq(Titles.signature("X", "Y"), Titles.signature("x", "y"), "signature ignores case");
 
+        long now = 1_800_000_000_000L, year = 31_557_600_000L;
+        double knight = Titles.searchRank("dark", "The Dark Knight", "The Dark Knight", 34000, 30, now - 18 * year, now);
+        double unknown = Titles.searchRank("dark", "Darkling", "Darkling", 0, 0.5, now - 18 * year, now);
+        double exact = Titles.searchRank("dark", "Dark", "Dark", 7000, 12, now - 9 * year, now);
+        eq(true, knight > unknown, "a famous film passes an unknown one that fits a step better");
+        eq(true, exact > knight, "the very name first");
+        eq(true, Titles.searchRank("lok", "Lokah", "", 300, 8, now - year / 2, now) > Titles.searchRank("lok", "Lokam", "", 300, 8, now - 10 * year, now), "the new one first among equals");
+        eq(true, Titles.searchRank("man", "Spider-Man", "", 100, 5, 0, now) > Titles.searchRank("man", "Human", "", 100, 5, 0, now), "a word after a hyphen counts");
+        eq(true, Titles.searchRank("jailer", "Jailer", "ஜெயிலர்", 500, 5, 0, now) == Titles.searchRank("jailer", "ஜெயிலர்", "Jailer", 500, 5, 0, now), "either name fits");
+        eq(true, Titles.searchRank("aya", "Ayan", "அயன்", 84, 1.5, now - 17 * year, now) > Titles.searchRank("aya", "Aya", "Aya", 0, 0.3, now - 5 * year, now), "a known film that starts so passes an unknown one named so");
         if (failures > 0) {
             System.out.println(failures + " failed");
             System.exit(1);

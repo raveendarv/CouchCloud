@@ -85,4 +85,32 @@ final class Titles {
     static String signature(String show, String title) {
         return String.join("\n", queries(show, title)).toLowerCase(Locale.ROOT);
     }
+
+    /**
+     * A search result's place while you type: how well its name (or its original one) fits the words so far, then how
+     * well known it is (TMDB's votes, and its popularity now) and how new (a title of the last 3 years, or one coming).
+     * A better fit is worth 3; fame runs from 0 to ~6, so a film everyone knows passes an unknown one that fits a step better.
+     */
+    static double searchRank(String query, String title, String original, int votes, double popularity, long releasedAt, long now) {
+        String q = plain(query);
+        double fit = Math.max(fit(q, title), fit(q, original));
+        double fame = Math.log10(1 + Math.max(0, votes)) + 0.5 * Math.log10(1 + Math.max(0, popularity));   // 0 to ~6
+        double years = releasedAt <= 0 ? 99 : (now - releasedAt) / (365.25 * 86400_000d);
+        double fresh = years < 0 ? 1 : Math.max(0, 1.5 * (1 - years / 3));
+        return 3 * fit + fame + fresh;
+    }
+
+    /** Lower case, anything but letters and digits a space ("Spider-Man" has a word "man"). */
+    private static String plain(String s) {
+        return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    /** 2.5: the name is the query; 2: it starts with it; 1: one of its words does; 0: TMDB matched something else. */
+    private static double fit(String q, String name) {
+        String n = plain(name);
+        if (q.isEmpty() || n.isEmpty()) return 0;
+        if (n.equals(q)) return 2.5;   // just above a start: a row of unknown films named exactly so mustn't bury the known one
+        if (n.startsWith(q)) return 2;
+        return (" " + n).contains(" " + q) ? 1 : 0;
+    }
 }

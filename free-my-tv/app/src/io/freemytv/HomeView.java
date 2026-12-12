@@ -378,6 +378,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final ArrayDeque<Object[]> toasts = new ArrayDeque<>();   // {text, kind}
     private StaticLayout toast, toastLine;   // the pill's text; the clock line's (it takes the line's place)
     private int toastKind;
+    private String toastText;
+    private boolean toastOnLine;   // where the notice on screen was last drawn: the clock line, or the pill
     private String toastSymbol;   // the notice's own icon (the broom for Free up memory), else its kind's
     private TextPaint noteLine;
     private long toastAt;
@@ -2444,6 +2446,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     void showToast(String text, int kind, String symbol) {
+        long up = SystemClock.uptimeMillis();
+        Object[] last = toasts.peekLast();
+        if (last != null ? text.equals(last[0]) : toast != null && text.equals(toastText)) {   // said again: once, for its full time
+            if (last == null && up - toastAt > 350) toastAt = up - 350;
+            wake();
+            return;
+        }
+        if (toast != null) toastAt = Math.min(toastAt, up - TOAST_MS + 1500);   // the one on screen makes way: a row of notices doesn't take 6 s each
         toasts.add(new Object[] {text, kind, symbol});
         announceForAccessibility(text);
         wake();
@@ -2459,8 +2469,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (toast == null && toastPaint != null) {
             Object[] next = toasts.poll();
             if (next != null) {
-                toast = layout((String) next[0]);
-                toastLine = lineLayout((String) next[0]);
+                toastText = (String) next[0];
+                toast = layout(toastText);
+                toastLine = lineLayout(toastText);
                 toastKind = (Integer) next[1];
                 toastSymbol = next[2] != null ? (String) next[2] : NOTE_SYMBOL[toastKind];
                 toastAt = up;
@@ -2468,6 +2479,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         }
         if (toast == null) return false;
+        if (toastOnLine != noticeOnLine()) {   // a page opened or closed under it: it moves, and leaves no copy where it was
+            toastOnLine = !toastOnLine;
+            toastLayer.invalidate();
+            heroLayer.invalidate();
+        }
         long age = up - toastAt;
         boolean fading = age < 350 || age > TOAST_MS - 450;
         if (fading) {
@@ -2479,7 +2495,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The notice takes the clock line's place on the home screen; over a page that hides the line, a pill top right. */
     private boolean noticeOnLine() {
-        return picksOn() && !covered() && !infoOpen && toastLine != null;
+        return picksOn() && !covered() && !infoOpen && !menuOpen && toastLine != null;   // a menu dims the line (Turn off's covers it)
     }
 
     private float toastAlpha() {
@@ -2489,7 +2505,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The notice on the clock line: as wide as the room between the title and the buttons, in two smaller lines if it's long. */
     private StaticLayout lineLayout(String text) {
-        if (noteLine == null || lLine == null) return null;
+        linePaints();
         float room = lineLimit() - lineLeft() - 50 * k;
         if (room < 200 * k) return null;
         noteLine.setTextSize(32 * k);
@@ -2525,7 +2541,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         String sym = toastSymbol;
         float padX = 28 * k, padY = 18 * k, icon = 26 * k, iconW = Symbols.width(getContext(), sym, icon);
         float tw = toast.getWidth() + iconW + 16 * k, th = toast.getHeight();
-        float toastTop = 64 * k - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title
+        float toastTop = (searchOpen ? 16 : 64) * k - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title, and above the Search page's field
         tmp.set(right - tw - 2 * padX, toastTop, right, toastTop + th + 2 * padY);
         int save = c.saveLayerAlpha(tmp.left - 4, tmp.top - 4, tmp.right + 4, tmp.bottom + 4, Math.round(255 * a));
         scene.glass(c, tmp, Math.min(tmp.height() / 2, 32 * k), SMOKE, 0.55f, 0, 0, 0.02f, 1);
@@ -2536,7 +2552,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private StaticLayout layout(String text) {
-        int max = Math.round(720 * k);
+        int max = Math.round(960 * k);   // on one line whenever it can: a second one would reach the Search page's field
         int width = (int) Math.min(max, Math.ceil(Layout.getDesiredWidth(text, toastPaint)));
         return StaticLayout.Builder.obtain(dimDetail(text), 0, text.length(), toastPaint, Math.max(1, width))
                 .setMaxLines(2)
@@ -5114,9 +5130,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.drawColor(0xA8000000);
         float shift = sScroll.value * S_ROW * k;
         // The field: a smoked glass capsule, white while focused (the tvOS focus), the magnifier at its left end.
-        float f = Ui.clamp(fieldFocus.value), s = 1 + 0.02f * f, r = fieldRect.height() / 2 * s;
-        cell.set(fieldRect.centerX() - fieldRect.width() * s / 2, fieldRect.centerY() - fieldRect.height() * s / 2,
-                fieldRect.centerX() + fieldRect.width() * s / 2, fieldRect.centerY() + fieldRect.height() * s / 2);
+        float f = Ui.clamp(fieldFocus.value), r = fieldRect.height() / 2 + 3 * k * f;
+        cell.set(fieldRect);
+        cell.inset(-3 * k * f, -3 * k * f);   // a few px all around: 2 % of its width was 16 px a side, up to the mic
         tmp.set(cell);
         tmp.offset(0, (6 + 8 * f) * k);
         shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.2f * f));
@@ -5895,12 +5911,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     /** After the title: the time · the date · the weather now, on the title's middle; left out where it would reach the buttons. */
+    private void linePaints() {
+        if (lLine != null) return;
+        lLine = Ui.text(Ui.medium, 32 * k, 0xFFFFFFFF);
+        lLine.setFontFeatureSettings("tnum");   // every digit as wide as the others
+        noteLine = new TextPaint(Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF));
+    }
+
     private void drawClockLine(Canvas c, float x) {
-        if (lLine == null) {
-            lLine = Ui.text(Ui.medium, 32 * k, 0xFFFFFFFF);
-            lLine.setFontFeatureSettings("tnum");   // every digit as wide as the others
-            noteLine = new TextPaint(Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF));
-        }
+        linePaints();   // a notice that comes before the first frame is laid out for the line too (it showed as a pill over the buttons)
         float note = toastLine != null && noticeOnLine() ? toastAlpha() : 0, keep = 1 - note;
         String step = note > 0.001f ? null : startupStep();
         if (step != null) {   // the TV is starting: a spinner, "Getting your TV ready" and what it waits for, in the time's place

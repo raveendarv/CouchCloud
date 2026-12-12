@@ -73,6 +73,7 @@ final class Recs {
         String firstGenre = "", leadActor = "", reason = "";
         double popularity;
         long releasedAt;
+        double rank;   // a search result's place (Titles.searchRank); not saved
         /** TMDB's user score (vote_average, 0 to 10; 0 = none yet) and its text for the card ("★ 7.8", made once). */
         double score;
         String scoreText = "";
@@ -2192,9 +2193,9 @@ final class Recs {
         }
     }
 
-    private static final int SEARCH_MAX = 15, THUMBS = 24;
+    private static final int SEARCH_MAX = 15, SEARCH_PAGES = 8, THUMBS = 24;
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
-    private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1);
+    private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
     private final List<Pick> results = new ArrayList<>();   // guarded by itself
     private final Map<String, Thumb> thumbs = new LinkedHashMap<String, Thumb>(32, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Thumb> eldest) { return size() > THUMBS; }
@@ -2208,8 +2209,9 @@ final class Recs {
 
     /**
      * Looks the name up (movies and series, in the TV's language), shows what TMDB found at once, then fills in each
-     * result's details (the app it is on, genre, runtime, score, trailer) and link; the ones on the TV's apps end up
-     * first. Listeners hear about each step. A new search cancels the previous one's remaining steps.
+     * result's details (the app it is on, genre, runtime, score, trailer) and link. The order is Titles.searchRank's:
+     * the name you are typing, then the well known and the new. Listeners hear about each step. A new search cancels
+     * the previous one's remaining steps.
      */
     void search(String query) {
         final String q = query.trim();
@@ -2225,18 +2227,35 @@ final class Recs {
         searching = true;
         searchIo.execute(() -> {
             try {
+                if (seq != searchSeq) return;   // more letters came while it waited
                 final String onlyKind = searchKind, onlyLang = searchLang;
                 List<Pick> found = new ArrayList<>();
-                // TMDB's search can't filter by language: with one chosen, up to 3 pages are read to find enough.
-                for (int page = 1, pages = 1; page <= pages && page <= (onlyLang.isEmpty() ? 1 : 3) && found.size() < SEARCH_MAX; page++) {
-                    JSONObject res = get("/search/" + (onlyKind.isEmpty() ? "multi" : onlyKind) + "?query=" + URLEncoder.encode(q, "UTF-8")
-                            + "&language=" + lang() + "&include_adult=false&page=" + page);
-                    pages = res.optInt("total_pages", 1);
-                    JSONArray a = res.getJSONArray("results");
-                    for (int i = 0; i < a.length() && found.size() < SEARCH_MAX; i++) {
+                // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
+                // every unknown "Aya"), so 8 pages of each kind are read at once and ranked here.
+                String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
+                List<Future<JSONObject>> pages = new ArrayList<>();
+                for (String kind : kinds) {
+                    for (int page = 1; page <= SEARCH_PAGES; page++) {
+                        final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
+                        pages.add(searchPages.submit(() -> get(path)));
+                    }
+                }
+                Set<String> yours = new HashSet<>();   // the tabs' languages: what this home watches
+                for (Tabs.Tab t : Tabs.enabled()) yours.addAll(Arrays.asList(t.languages));
+                Exception failed = null;
+                int answered = 0;
+                for (int n = 0; n < pages.size(); n++) {
+                    JSONArray a;
+                    try {
+                        a = pages.get(n).get().getJSONArray("results");
+                        answered++;
+                    } catch (Exception e) {   // a page lost: the others still count
+                        failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+                        continue;
+                    }
+                    String kind = kinds[n / SEARCH_PAGES];
+                    for (int i = 0; i < a.length(); i++) {
                         JSONObject o = a.getJSONObject(i);
-                        String kind = onlyKind.isEmpty() ? o.optString("media_type") : onlyKind;
-                        if (!kind.equals("movie") && !kind.equals("tv")) continue;
                         if (!onlyLang.isEmpty() && !onlyLang.equals(o.optString("original_language"))) continue;
                         if (Config.HIDE_ANIMATION && animated(o)) continue;
                         Pick p = new Pick();
@@ -2250,9 +2269,15 @@ final class Recs {
                         p.popularity = o.optDouble("popularity", 0);
                         p.setScore(o.optDouble("vote_average", 0));
                         p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
+                        String original = o.optString(kind.equals("movie") ? "original_title" : "original_name");
+                        p.rank = Titles.searchRank(q, p.title, original, o.optInt("vote_count"), p.popularity, p.releasedAt, System.currentTimeMillis())
+                                + (yours.contains(p.lang) ? 1.5 : 0);
                         found.add(p);
                     }
                 }
+                if (answered == 0 && failed != null) throw failed;
+                found.sort((x, y) -> Double.compare(y.rank, x.rank));   // stable: TMDB's order among equals
+                if (found.size() > SEARCH_MAX) found.subList(SEARCH_MAX, found.size()).clear();
                 if (seq != searchSeq) return;
                 synchronized (results) {
                     results.clear();
@@ -2271,15 +2296,7 @@ final class Recs {
                         AppLog.w("search details “" + p.title + "”: " + e.getMessage());
                     }
                     if (seq != searchSeq) return;
-                    // The ones the TV can play first, TMDB's order kept among them.
-                    List<Pick> order = new ArrayList<>();
-                    for (Pick x : found) if (x.pkg != null) order.add(x);
-                    for (Pick x : found) if (x.pkg == null) order.add(x);
-                    synchronized (results) {
-                        results.clear();
-                        results.addAll(order);
-                    }
-                    notifyListeners();
+                    notifyListeners();   // its details are in; the order stays (Stremio plays what no app has)
                 }
                 AppLog.w("search “" + q + "”: " + found.size() + " found");
             } catch (Exception e) {
@@ -2313,7 +2330,7 @@ final class Recs {
         cache.edit().putString("recentSearches", String.join("\n", list)).apply();
     }
 
-    /** The results so far (a copy), the ones the TV can play first. */
+    /** The results so far (a copy), the best match first. */
     List<Pick> results() {
         synchronized (results) { return new ArrayList<>(results); }
     }
