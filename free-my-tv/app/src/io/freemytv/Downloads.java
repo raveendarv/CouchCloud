@@ -177,6 +177,33 @@ final class Downloads {
     }
 
     /** The items of `before` that are no longer in `now` (finished, or taken out). */
+    /** The queue as last seen, kept across restarts (id, TMDB id, year, name a line): what finished while the TV was off. */
+    static String save(List<Item> items) {
+        StringBuilder s = new StringBuilder();
+        for (Item it : items) s.append(it.id).append('\t').append(it.tmdbId).append('\t').append(it.year).append('\t')
+                .append(it.title.replace('\n', ' ').replace('\t', ' ')).append('\n');
+        return s.toString();
+    }
+
+    static List<Item> load(String text) {
+        List<Item> out = new ArrayList<>();
+        for (String line : (text == null ? "" : text).split("\n")) {
+            String[] p = line.split("\t", 4);
+            if (p.length < 4) continue;
+            try {
+                Item it = new Item();
+                it.id = Integer.parseInt(p[0]);
+                it.tmdbId = Integer.parseInt(p[1]);
+                it.year = Integer.parseInt(p[2]);
+                it.title = p[3];
+                out.add(it);
+            } catch (NumberFormatException e) {
+                // a damaged line: that download is simply not followed
+            }
+        }
+        return out;
+    }
+
     static List<Item> gone(List<Item> before, List<Item> now) {
         List<Item> out = new ArrayList<>();
         for (Item b : before) {

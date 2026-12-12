@@ -406,6 +406,22 @@ final class Recs {
         return null;
     }
 
+    /** The title of a key ("movie:603"): from the rows when it is in one, else from TMDB; null when it can't be had. Off the UI thread. */
+    Pick pick(String key) {
+        for (Pick p : all()) if (key.equals(key(p))) return p;
+        int colon = key.indexOf(':');
+        if (colon <= 0) return null;
+        String kind = key.substring(0, colon);
+        try {
+            List<Pick> one = new ArrayList<>();
+            add(one, get("/" + kind + "/" + key.substring(colon + 1) + "?language=" + lang()), kind, "", false, java.util.Collections.<String>emptySet());
+            return one.isEmpty() ? null : one.get(0);
+        } catch (Exception e) {
+            AppLog.w("pick " + key + ": " + e.getMessage());
+            return null;
+        }
+    }
+
     private List<Pick> all() {
         List<Pick> out = new ArrayList<>();
         for (Tabs.Tab t : Tabs.ALL) {

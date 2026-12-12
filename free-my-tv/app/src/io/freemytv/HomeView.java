@@ -104,7 +104,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
     // The tab bar is a 68 px capsule; the cards sit on the 5-column grid (the wide one spans 3).
-    private static final float L_TITLE_BASE = 130, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 262, L_CARD_H = 420;
+    private static final float L_TITLE_BASE = 122, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 262, L_CARD_H = 420;
     /** Card slots on screen (one wide, the others tall): a window over the hour's Recs.CARDS picks that scrolls and wraps. */
     private static final int VISIBLE = 3;
     private static final float L_TALL_W = 320, L_CARD_GAP = 40, L_BUTTON = 68, L_BUTTON_GAP = 20, L_BUTTON_CY = 103;
@@ -318,6 +318,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int color;
     }
     private List<Downloads.Item> queue = new ArrayList<>();   // replaced whole by each answer, never changed in place by a thread
+    private List<Downloads.Item> qSeen = new ArrayList<>();   // the last queue Radarr gave, kept in home-ui: what left it while the TV or the server was off
     private List<QRow> qRows = new ArrayList<>();
     private final java.util.HashSet<Integer> qRemoved = new java.util.HashSet<>();   // taken out here: Radarr may list them a moment longer
     private final Spring q = new Spring(0.3f, 0.85f, 0), qFocus = new Spring(0.26f, 0.85f, 0), qScroll = new Spring(0.34f, 1f, 0);
@@ -334,6 +335,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     {
         for (int i = 0; i < dlFilterRects.length; i++) dlFilterRects[i] = new RectF();
     }
+    // Notifications (the bell): a movie downloaded, a reminded title out. OK opens the title, Right is its Clear, Up is Clear all
+    private static final float N_TOP = 196, N_ROW_H = 112, N_STEP = 126;
+    private List<Inbox.Note> inbox = new ArrayList<>();   // newest first, kept in home-ui
+    private final Spring n = new Spring(0.3f, 0.85f, 0), nFocus = new Spring(0.26f, 0.85f, 0), nScroll = new Spring(0.34f, 1f, 0);
+    private boolean nOpen, nOkDown, nOnClear, nOnAll;
+    private int nIndex;
+    private String nSummary = "", nCount = "", nClearAll = "";
+    private String[] nTitles = new String[0], nLines = new String[0];
+    private final RectF nAllRect = new RectF();
     private final Runnable qPoll = new Runnable() {
         @Override public void run() {
             pollQueue();
@@ -562,7 +572,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case DRAWER: drawDrawer(c); break;
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
-                default: drawInfo(c); drawQueue(c); drawDownload(c); drawMenu(c); drawToast(c); break;
+                default: drawInfo(c); drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
             scene.setOffset(0, 0);
         }
@@ -615,6 +625,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click = new Click(a);
         shelfVisible = HomeApps.shelfVisible(a);
         ui = a.getSharedPreferences("home-ui", Context.MODE_PRIVATE);
+        inbox = Inbox.parse(ui.getString("inbox", ""), System.currentTimeMillis());   // read a week ago: gone
+        nCount = countText();
+        qSeen = Downloads.load(ui.getString("queueSeen", ""));
         tvInputs = (TvInputManager) a.getSystemService(Context.TV_INPUT_SERVICE);
         launcherApps = (LauncherApps) a.getSystemService(Context.LAUNCHER_APPS_SERVICE);
         if (launcherApps != null) launcherApps.registerCallback(packages, handler);
@@ -832,8 +845,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     void reset(boolean animated) {
         wake();
         cancelReorder(!animated);
-        boolean page = infoOpen || searchOpen || menuOpen || sheetOpen || qOpen;
+        boolean page = infoOpen || searchOpen || menuOpen || sheetOpen || qOpen || nOpen;
         if (qOpen) closeQueue(true);
+        if (nOpen) closeInbox(true);
         if (infoOpen) closeInfo();
         if (searchOpen) closeSearch();
         if (menuOpen) closeMenu();
@@ -872,13 +886,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The round buttons at the top right (Settings > Top Buttons), with their names in the current language. */
     private void setLightButtons(List<HomeApps.Item> list) {
-        boolean had = !lightButtons.isEmpty() && lightButtons.get(0).kind == HomeApps.DOWNLOADS, has = !queue.isEmpty();
+        int had = 0, has = (queue.isEmpty() ? 0 : 1) + (inbox.isEmpty() ? 0 : 1);
+        while (had < lightButtons.size() && (lightButtons.get(had).kind == HomeApps.DOWNLOADS || lightButtons.get(had).kind == HomeApps.NOTICES)) had++;
         lightButtons.clear();
-        if (has) lightButtons.add(HomeApps.downloads());   // first, and only while something is downloading
+        if (!queue.isEmpty()) lightButtons.add(HomeApps.downloads());   // first, and only while something is downloading
+        if (!inbox.isEmpty()) {   // then the bell, while it has notifications
+            HomeApps.Item bell = HomeApps.notices();
+            int unread = Inbox.unread(inbox);
+            if (unread > 0) bell.label = Ui.trf("Notifications · {n} new", "n", unread);
+            lightButtons.add(bell);
+        }
         lightButtons.addAll(list);
-        if (had != has && zone == Z_TOP && topIndex != SEARCH_SLOT && topIndex >= TABS) {   // the focused button keeps the focus as Downloads comes or goes
-            if (has) topIndex++;
-            else if (topIndex > TABS) topIndex--;
+        if (had != has && zone == Z_TOP && topIndex != SEARCH_SLOT && topIndex >= TABS) {   // the focused button keeps the focus as Downloads and the bell come or go
+            topIndex = Math.max(TABS, topIndex + has - had);
             retarget(true);
         }
         if (zone == Z_TOP && topIndex != SEARCH_SLOT && topIndex >= TABS + lightButtons.size()) {
@@ -1040,8 +1060,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         clockPaint = Ui.numbers(Ui.thin, 176 * k, 0xFFFFFFFF);
         clockPaint.setLetterSpacing(-0.01f);
         for (Paint p : new Paint[] {labelPaint, titlePaint, metaPaint, clockPaint}) p.setShadowLayer(22 * k, 0, 2 * k, 0x59000000);
-        lTitle = Ui.text(Ui.displaySemibold, 76 * k, L_INK);
-        lTitle.setLetterSpacing(0.004f);
+        lTitle = Ui.text(Ui.displayHeavy, 66 * k, L_INK);
+        lTitle.setLetterSpacing(TITLE_SPACING);
         lTab = Ui.text(Ui.medium, 30 * k, L_DIM);
         lTabOn = Ui.text(Ui.semibold, 30 * k, L_INK);
         lCardTitle = Ui.text(Ui.semibold, 31 * k, L_INK);
@@ -1164,7 +1184,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 | (infoOpen && infoStreamPending);
         boolean dlMoving = dl.step(dt) | dlFocus.step(dt) | dlScroll.step(dt) | dlFilter.step(dt);
         boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
-        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt);
+        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt) | n.step(dt) | nFocus.step(dt) | nScroll.step(dt);
         dlSweeping |= qOpen && qImporting;   // an import's bar moves
         if (!dlOpen && dl.value <= 0.001f && !dlItems.isEmpty()) {   // faded out: the list goes
             dlRows = new ArrayList<>();
@@ -1195,7 +1215,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean glassFading = bgFading;
         if (tilesMoving || tilesDirty) tiles.invalidate();
         if (statusMoving || statusDirty || glassFading) status.invalidate();
-        if (heroMoving || heroDirty || heroFading) heroLayer.invalidate();
+        if (heroMoving || heroDirty || heroFading || (bgFading && picksOn())) heroLayer.invalidate();   // the title takes the background's color as it fades in
         if (drawerItemsMoving || drawerDirty || glassFading) drawerLayer.invalidate();
         if (watchMoving || watchDirty || glassFading) watchLayer.invalidate();
         if (gridMoving || gridDirty || searchDirty) sheetLayer.invalidate();
@@ -1218,7 +1238,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean busy = tilesMoving || statusMoving || heroMoving || drawerItemsMoving || gridMoving || drawerMoving
                 || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sheetOpen || searchOpen || sheet.value > 0.001f
                 || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty() || menuOpen || menu.value > 0.001f
-                || infoOpen || info.value > 0.001f || dlOpen || dl.value > 0.001f || qOpen || q.value > 0.001f || qMenu.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
+                || infoOpen || info.value > 0.001f || dlOpen || dl.value > 0.001f || qOpen || q.value > 0.001f || qMenu.value > 0.001f || nOpen || n.value > 0.001f || shimmering || peekMoving || watchMoving || peekOpen || peek.value > 0.001f;
         if (gap > 0) movingFrames++;
         if (gap > SLOW_FRAME_MS) {
             slowFrames++;
@@ -2676,7 +2696,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float padX = 28 * k, padY = 18 * k, icon = 26 * k, iconW = Symbols.width(getContext(), sym, icon);
         float tw = toast.getWidth() + iconW + 16 * k, th = toast.getHeight();
         boolean home = picksOn() && !covered() && !infoOpen && !menuOpen && !lightButtons.isEmpty();   // no room on the clock line: under the top buttons, not over them
-        float toastTop = (home ? topRects[TABS].bottom + 18 * k : (searchOpen ? 16 : 64) * k) - (1 - a) * 16 * k, right = w - MARGIN * k;   // top right: clear of a page's title, and above the Search page's field
+        // The home screen: top right, under the buttons (the focus is mostly on the apps below). The Info page and the
+        // panels: bottom right, clear of their titles and Clear all. Search: top right, above its field and the keyboard.
+        boolean low = !searchOpen && (infoOpen || qOpen || nOpen || dlOpen);
+        float toastTop = low ? h - 64 * k - th - 2 * padY + (1 - a) * 16 * k
+                : (home ? topRects[TABS].bottom + 18 * k : (searchOpen ? 16 : 64) * k) - (1 - a) * 16 * k, right = w - MARGIN * k;
         tmp.set(right - tw - 2 * padX, toastTop, right, toastTop + th + 2 * padY);
         int save = c.saveLayerAlpha(tmp.left - 4, tmp.top - 4, tmp.right + 4, tmp.bottom + 4, Math.round(255 * a));
         scene.glass(c, tmp, Math.min(tmp.height() / 2, 32 * k), SMOKE, 0.55f, 0, 0, 0.02f, 1);
@@ -2703,7 +2727,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             long seen = ui.getLong("seenNotice", 0), newest = seen;
             long cutoff = System.currentTimeMillis() - 24 * 3600_000L;
             final List<String> fresh = new ArrayList<>();
-            for (String title : dueReminders()) fresh.add(Ui.trf("Out now: {title}", "title", title));
+            final List<String[]> due = dueReminders();
+            for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
             for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
                 JSONObject o = list.optJSONObject(i);
                 if (o == null) continue;
@@ -2713,7 +2738,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 newest = Math.max(newest, at);
             }
             if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
-            if (!fresh.isEmpty()) handler.post(() -> { for (String t : fresh) showToast(t, NOTE_INFO); });
+            if (!fresh.isEmpty()) handler.post(() -> {
+                for (String[] d : due) note(Inbox.OUT, d[0], d[1]);
+                for (String t : fresh) showToast(t, NOTE_INFO);
+            });
         });
     }
 
@@ -2780,6 +2808,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (menuOpen) return menuKey(e, down);
         if (dlOpen) return dlKey(e, down);
         if (qOpen) return qKey(e, down);
+        if (nOpen) return nKey(e, down);
         if (infoOpen) return infoKey(e, down);
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_SEARCH || code == KeyEvent.KEYCODE_ASSIST || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
@@ -3061,6 +3090,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (it.kind == HomeApps.DOWNLOADS) {
             openQueue(0);
+            return;
+        }
+        if (it.kind == HomeApps.NOTICES) {
+            openInbox();
             return;
         }
         if (it.kind == HomeApps.CLEAN) {
@@ -3651,16 +3684,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         ui.edit().putString("reminders", out.toString()).apply();
     }
 
-    /** The reminded titles whose day has come: each is told once. */
-    private List<String> dueReminders() {
-        List<String> due = new ArrayList<>();
+    /** The reminded titles whose day has come, as {key, name}: each is told once. */
+    private List<String[]> dueReminders() {
+        List<String[]> due = new ArrayList<>();
         StringBuilder keep = new StringBuilder();
         for (String line : ui.getString("reminders", "").split("\n")) {
             String[] part = line.split("\t", 3);
             if (part.length < 3) continue;
             long at;
             try { at = Long.parseLong(part[1]); } catch (NumberFormatException e) { continue; }
-            if (at <= System.currentTimeMillis()) due.add(part[2]);
+            if (at <= System.currentTimeMillis()) due.add(new String[] {part[0], part[2]});
             else keep.append(line).append('\n');
         }
         if (!due.isEmpty()) ui.edit().putString("reminders", keep.toString()).apply();
@@ -5346,7 +5379,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         qBusy = true;
         qAt = SystemClock.uptimeMillis();
         final int session = qSession;
-        final List<Downloads.Item> before = queue;
+        final List<Downloads.Item> before = qSeen;
         final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
         DOWNLOADS.execute(() -> {
             Radarr.Result r;
@@ -5371,11 +5404,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         qFailMessage = r.message;
         boolean wasUp = Recs.radarrUp;
         Recs.radarrUp = r.state == Radarr.OK;
+        if (r.state == Radarr.OK) {   // no answer: the last one seen stays, to compare with when Radarr is back
+            String seen = Downloads.save(r.items);
+            if (!seen.equals(ui.getString("queueSeen", ""))) ui.edit().putString("queueSeen", seen).apply();
+            qSeen = r.items;
+        }
         List<Downloads.Item> now = new ArrayList<>();
         for (Downloads.Item it : r.items) if (!qRemoved.contains(it.id)) now.add(it);
         queue = now;   // Radarr didn't answer: nothing is known to be downloading
         for (Downloads.Item it : r.ready) {
             showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
+            if (it.tmdbId > 0) note(Inbox.GOT, "movie:" + it.tmdbId, it.year > 0 ? it.title + " (" + it.year + ")" : it.title);
             if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
         }
         boolean onGot = tab < nTabs() && tabList.get(tab).other && Recs.GOT.equals(recs.otherWhen());
@@ -5791,6 +5830,266 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(qLabels.get(i), left + 72 * k, cy + Ui.halfCap(iChip), iChip);
         }
         iChip.setColor(0xFFFFFFFF);
+        c.restoreToCount(save);
+    }
+
+    // MARK: - Notifications: the bell among the top buttons while there are some, with how many are unread; its panel from the right
+
+    private String countText() {
+        int unread = Inbox.unread(inbox);
+        return unread == 0 ? "" : unread > 9 ? "9+" : String.valueOf(unread);
+    }
+
+    /** Something to tell: first in the list, unread. */
+    private void note(String kind, String key, String title) {
+        inbox = Inbox.add(inbox, kind, key, title, System.currentTimeMillis());
+        saveInbox();
+    }
+
+    /** After every change: kept, the bell and its count, the panel's texts. */
+    private void saveInbox() {
+        ui.edit().putString("inbox", Inbox.write(inbox)).apply();
+        nCount = countText();
+        setLightButtons(HomeApps.topButtons());   // the bell comes with the first notification and goes with the last; its name has the count
+        layoutInbox();
+        status.invalidate();
+        if (nOpen) {
+            wake();
+            toastLayer.invalidate();
+        }
+    }
+
+    private static String agoText(long ms) {
+        long min = Math.max(1, ms / 60_000);
+        if (min < 60) return Ui.trf("{n} min ago", "n", min);
+        if (min < 48 * 60) return Ui.trf("{n} h ago", "n", min / 60);
+        return Ui.plural("plural|one:{n} day ago|other:{n} days ago", (int) (min / (24 * 60)));
+    }
+
+    private void layoutInbox() {
+        if (dName == null || iChip == null) return;
+        float inner = (1920 - Q_LEFT - 2 * Q_PAD - 2 * Q_IN) * k - 110 * k;   // room for the unread dot and the Clear button
+        int count = inbox.size();
+        String[] titles = new String[count], lines = new String[count];
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < count; i++) {
+            Inbox.Note o = inbox.get(i);
+            titles[i] = cut(o.title, dName, inner);
+            String what = Inbox.GOT.equals(o.kind) ? Ui.tr("Downloaded · ready in Jellyfin") : Ui.tr("Out now");
+            lines[i] = cut(what + " · " + agoText(now - o.at), dMeta, inner);
+        }
+        nTitles = titles;
+        nLines = lines;
+        int unread = Inbox.unread(inbox);
+        nSummary = unread > 0 ? Ui.plural("plural|one:{n} new|other:{n} new", unread) : Ui.tr("Nothing new");
+        nClearAll = Ui.tr("Clear all");
+        float pw = iChip.measureText(nClearAll) + 44 * k, right = (1920 - Q_PAD) * k;
+        nAllRect.set(right - pw, 78 * k, right, 130 * k);
+        if (nIndex >= count) {
+            nIndex = Math.max(0, count - 1);
+            nFocus.target = nIndex;
+            nScrollTo();
+        }
+    }
+
+    private void openInbox() {
+        if (nOpen) return;
+        nOpen = true;
+        n.target = 1;
+        nOkDown = nOnClear = nOnAll = false;
+        nIndex = 0;
+        nFocus.snap(0);
+        nScroll.snap(0);
+        layoutInbox();   // the times, as they are now
+        Symbols.warm(getContext(), "close", 24 * k);
+        announceForAccessibility(Ui.tr("Notifications") + ". " + nSummary + (nTitles.length == 0 ? "" : ". " + nFocusText()));
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    private void closeInbox(boolean quiet) {
+        nOpen = nOkDown = false;
+        n.target = 0;
+        if (!quiet && running) click.move();
+        wake();
+        toastLayer.invalidate();
+        spoken.focusMoved();
+    }
+
+    private String nFocusText() {
+        if (nOnAll) return nClearAll;
+        if (nIndex >= nTitles.length) return "";
+        String row = nTitles[nIndex] + ", " + nLines[nIndex];
+        return nOnClear ? Ui.tr("Clear") + ", " + row : row;
+    }
+
+    /** The smallest scroll that keeps the focused row among the six whole ones. */
+    private void nScrollTo() {
+        float first = nScroll.target;
+        if (nIndex < first) first = nIndex;
+        else if (nIndex > first + 5) first = nIndex - 5;
+        nScroll.target = Math.max(0, first);
+    }
+
+    private void nRowRect(float index, float scrollTo, RectF out) {
+        float top = (N_TOP + (index - scrollTo) * N_STEP) * k;
+        out.set((Q_LEFT + Q_PAD - Q_IN / 2) * k, top, (1920 - Q_PAD + Q_IN / 2) * k, top + N_ROW_H * k);
+    }
+
+    private void nMoved() {
+        click.move();
+        announceForAccessibility(nFocusText());
+        wake();
+        toastLayer.invalidate();
+    }
+
+    private boolean nKey(KeyEvent e, boolean down) {
+        int code = e.getKeyCode();
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    boolean downward = code == KeyEvent.KEYCODE_DPAD_DOWN;
+                    if (nOnAll) {
+                        if (downward && !inbox.isEmpty()) {
+                            nOnAll = false;
+                            nMoved();
+                        }
+                    } else if (!downward && nIndex == 0) {   // above the first: Clear all
+                        if (e.getRepeatCount() == 0) {
+                            nOnAll = true;
+                            nOnClear = false;
+                            nMoved();
+                        }
+                    } else {
+                        int to = Math.max(0, Math.min(inbox.size() - 1, nIndex + (downward ? 1 : -1)));
+                        if (to != nIndex) {
+                            nIndex = to;
+                            nFocus.target = to;
+                            nScrollTo();
+                            nMoved();
+                        }
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                boolean right = code == KeyEvent.KEYCODE_DPAD_RIGHT;
+                if (down && !nOnAll && !inbox.isEmpty() && right != nOnClear) {   // Right: the row's Clear; Left: back on the row
+                    nOnClear = right;
+                    nMoved();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0) nOkDown = true;   // the OK that opened the panel came up before it: it never acts
+                } else {
+                    if (nOkDown && !e.isCanceled()) nOk();
+                    nOkDown = false;
+                }
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) closeInbox(false);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Clear all, one row's Clear, or the row: its title's Info page, and the notification read. */
+    private void nOk() {
+        click.open();
+        if (nOnAll) {
+            inbox = new ArrayList<>();
+            saveInbox();
+            closeInbox(true);
+            return;
+        }
+        if (nIndex >= inbox.size()) return;
+        if (nOnClear) {
+            List<Inbox.Note> now = new ArrayList<>(inbox);
+            now.remove(nIndex);
+            inbox = now;
+            saveInbox();
+            if (inbox.isEmpty()) closeInbox(true);
+            else announceForAccessibility(nFocusText());
+            return;
+        }
+        Inbox.Note o = inbox.get(nIndex);
+        o.readAt = System.currentTimeMillis();   // read: it goes by itself a week from now
+        saveInbox();
+        closeInbox(true);
+        final String key = o.key, title = o.title;
+        LOADER.execute(() -> {
+            Recs.Pick p;
+            try {
+                p = recs.pick(key);
+            } catch (Throwable t) {   // nothing may leave this thread: three crashes send the TV back to its own home screen
+                p = null;
+            }
+            final Recs.Pick found = p;
+            handler.post(() -> {
+                if (!running) return;
+                if (found == null) showToast(Ui.trf("Couldn't open {app}.", "app", title), NOTE_ERROR);
+                else if (!infoOpen) openInfo(found);
+            });
+        });
+    }
+
+    private void drawInbox(Canvas c) {
+        float m = Ui.clamp(n.value);
+        if (m <= 0.001f || dName == null) return;
+        fill.setShader(null);
+        fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
+        c.drawRect(screen, fill);
+        int save = c.saveLayerAlpha(qPanel.left - 4, 0, w, h, Math.round(255 * m));
+        c.translate((1 - m) * 80 * k, 0);
+        scene.glass(c, qPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
+        float left = (Q_LEFT + Q_PAD) * k;
+        c.drawText(Ui.tr("Notifications"), left, 112 * k, dTitle);
+        dMeta.setColor(0xB3FFFFFF);
+        c.drawText(nSummary, left, 156 * k, dMeta);
+        fill.setColor(nOnAll ? 0xFFFFFFFF : 0x24FFFFFF);
+        c.drawRoundRect(nAllRect, nAllRect.height() / 2, nAllRect.height() / 2, fill);
+        iChip.setColor(nOnAll ? L_INK : 0xFFFFFFFF);
+        c.drawText(nClearAll, nAllRect.left + 22 * k, nAllRect.centerY() + Ui.halfCap(iChip), iChip);
+        iChip.setColor(0xFFFFFFFF);
+        float scrolled = nScroll.value, pos = nFocus.value, rad = 26 * k, onRow = nOnAll || nOnClear ? 0 : 1;
+        c.save();
+        c.clipRect(qPanel.left, 180 * k, w, h);
+        int count = Math.min(nTitles.length, inbox.size());
+        int first = Math.max(0, (int) scrolled), last = Math.min(count - 1, (int) scrolled + 7);
+        for (int i = first; i <= last; i++) {
+            nRowRect(i, scrolled, tmp);
+            fill.setColor(0x12FFFFFF);
+            c.drawRoundRect(tmp, rad, rad, fill);
+        }
+        if (count > 0 && onRow > 0) {   // the one white highlight, sliding between the rows
+            nRowRect(pos, scrolled, tmp);
+            fill.setColor(0xFFFFFFFF);
+            c.drawRoundRect(tmp, rad, rad, fill);
+        }
+        for (int i = first; i <= last; i++) {
+            nRowRect(i, scrolled, cell);
+            float t = onRow * Ui.clamp(1 - Math.abs(i - pos)), x = cell.left + Q_IN * k + 26 * k;
+            if (inbox.get(i).readAt == 0) {   // unread: a blue dot
+                fill.setColor(0xFF0A84FF);
+                c.drawCircle(cell.left + Q_IN * k + 6 * k, cell.top + 41 * k, 7 * k, fill);
+            }
+            dName.setColor(blend(0xFFFFFFFF, L_INK, t));
+            c.drawText(nTitles[i], x, cell.top + 50 * k, dName);
+            dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
+            c.drawText(nLines[i], x, cell.top + 88 * k, dMeta);
+            boolean clear = nOnClear && i == nIndex;
+            float cx = cell.right - Q_IN * k - 28 * k, cy = cell.centerY();
+            fill.setColor(clear ? 0xFFFFFFFF : blend(0x1FFFFFFF, 0x14000000, t));
+            c.drawCircle(cx, cy, 30 * k, fill);
+            Symbols.draw(getContext(), c, "close", cx, cy, 24 * k, clear ? L_INK : blend(0xFFFFFFFF, L_INK, t));
+        }
+        c.restore();
         c.restoreToCount(save);
     }
 
@@ -6231,7 +6530,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     searchDirty = true;
                     java.util.ArrayList<String> words = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
                     String q = words == null || words.isEmpty() ? heardSoFar : words.get(0).trim();
-                    if (q.isEmpty()) showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
+                    if (q.isEmpty()) showToast(Ui.tr("Didn't catch that. Try again."), NOTE_ERROR);
                     else heard(q);
                     wake();
                 }
@@ -6245,7 +6544,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         case android.speech.SpeechRecognizer.ERROR_NO_MATCH:
                         case android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                             if (!heardSoFar.isEmpty()) heard(heardSoFar);   // the final answer never came, but words did
-                            else showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
+                            else showToast(Ui.tr("Didn't catch that. Try again."), NOTE_ERROR);
                             return;
                         case android.speech.SpeechRecognizer.ERROR_NETWORK:
                         case android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
@@ -6315,7 +6614,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (request != REQ_VOICE) return;
         java.util.ArrayList<String> words = data == null ? null : data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (result != Activity.RESULT_OK || words == null || words.isEmpty() || words.get(0).trim().isEmpty()) {
-            if (result != Activity.RESULT_CANCELED) showToast(Ui.tr("Didn't catch that. Try again, or type the name."), NOTE_ERROR);
+            if (result != Activity.RESULT_CANCELED) showToast(Ui.tr("Didn't catch that. Try again."), NOTE_ERROR);
             return;
         }
         heard(words.get(0).trim());
@@ -6358,6 +6657,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void showKeyboard() {
         InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm == null) return;
+        if (listening) stopListening();   // typing instead: a late "didn't catch that" from the microphone would be noise
         editing = true;
         field.requestFocus();
         imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
@@ -6502,7 +6802,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 c.drawRect(cx, cell.centerY() - 18 * k, cx + 2.5f * k, cell.centerY() + 18 * k, fill);
             }
         }
-        drawRoundButton(c, "mic", listening ? Ui.tr("Listening…") : Ui.tr("Search by voice"), micRect, Ui.clamp(Math.max(micFocus.value, listening ? 1 : 0)), Ui.clamp(micFocus.value), 27 * k);
+        drawRoundButton(c, "mic", listening ? Ui.tr("Listening…") : Ui.tr("Search by voice"), micRect, Ui.clamp(Math.max(micFocus.value, listening ? 1 : 0)), Ui.clamp(micFocus.value), 27 * k, false);
         if (canClear()) drawRoundButton(c, "close", Ui.tr("Clear the search"), clearRect, Ui.clamp(clearFocus.value), 25 * k);
         boolean open = menuOpen && (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG);   // its pill stays white under its drop-down
         drawSearchPill(c, kindRect, kindLabel(), Math.max(Ui.clamp(kindFocus.value), open && menuPills == SEARCH_KIND ? 1 : 0), !recs.searchKind.isEmpty());
@@ -7180,7 +7480,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         String hello = Config.TITLE.trim().isEmpty() ? Ui.tr("For You") : Config.TITLE.trim();
-        c.drawText(hello, MARGIN * k - Ui.leftBearing(lTitle, hello), L_TITLE_BASE * k, lTitle);
+        drawTitle(c, hello);
         drawClockLine(c, lineLeft());
         drawSearchTab(c);
         // Text tabs (the selected one in bold, in the main text color); with focus on the tabs, the selected one gets
@@ -7267,9 +7567,62 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return null;
     }
 
+    private static final float TITLE_SPACING = 0.2f;   // in ems; Android puts half of it on each side of a letter
+    private Shader titleShade;
+    private float titleShadeX, titleShadeW;
+    private int titleShadeInk;
+
+    private float titleLeft(String hello) {
+        return MARGIN * k - Ui.leftBearing(lTitle, hello) - TITLE_SPACING / 2 * lTitle.getTextSize();
+    }
+
+    /** The title's letters, without the spacing around them. */
+    private float titleWidth(String hello) {
+        return lTitle.measureText(hello) - TITLE_SPACING * lTitle.getTextSize();
+    }
+
+    /**
+     * The title: wide heavy letters that go from the text color to the color of the photo behind them, and a short bar
+     * of that color under the first one. Drawn in the photo's color, then again with a shade of the text color that
+     * thins out to the right: the shade is made once, so a fade between two photos allocates nothing.
+     */
+    private void drawTitle(Canvas c, String hello) {
+        float x = titleLeft(hello), left = x + TITLE_SPACING / 2 * lTitle.getTextSize(), w = titleWidth(hello);
+        int ink = dark() >= 0.5f ? WHITE : L_INK, tint = titleTint(ink);
+        lTitle.setColor(tint);
+        c.drawText(hello, x, L_TITLE_BASE * k, lTitle);
+        if (tint != ink) {
+            if (titleShade == null || titleShadeX != left || titleShadeW != w || titleShadeInk != ink) {
+                titleShade = new LinearGradient(left, 0, left + w, 0, new int[] {ink, Ui.alpha(ink, 0.45f), Ui.alpha(ink, 0)},
+                        new float[] {0, 0.55f, 1}, Shader.TileMode.CLAMP);
+                titleShadeX = left;
+                titleShadeW = w;
+                titleShadeInk = ink;
+            }
+            lTitle.setColor(ink);
+            lTitle.setShader(titleShade);
+            c.drawText(hello, x, L_TITLE_BASE * k, lTitle);
+            lTitle.setShader(null);
+        }
+        fill.setShader(null);
+        fill.setColor(tint);
+        cell.set(left, 138 * k, left + 64 * k, 144 * k);
+        c.drawRoundRect(cell, 3 * k, 3 * k, fill);
+    }
+
+    /** The color of the photo behind the title, crossing over as the background fades; `ink` where a photo has none. */
+    private int titleTint(int ink) {
+        boolean atNight = dark() >= 0.5f;
+        int to = bgTo == null ? 0 : bgTo.tint(atNight);
+        if (to == 0) to = ink;
+        if (bgFadeAt == 0) return to;
+        int from = bgFrom == null ? 0 : bgFrom.tint(atNight);
+        return blend(from == 0 ? ink : from, to, fadeEase(bgFadeAt, SystemClock.uptimeMillis()));
+    }
+
     private float lineLeft() {
         String hello = Config.TITLE.trim().isEmpty() ? Ui.tr("For You") : Config.TITLE.trim();
-        return MARGIN * k - Ui.leftBearing(lTitle, hello) + lTitle.measureText(hello) + 44 * k;
+        return titleLeft(hello) + TITLE_SPACING / 2 * lTitle.getTextSize() + titleWidth(hello) + 64 * k;
     }
 
     private float lineLimit() {
@@ -7662,14 +8015,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * The round buttons (Turn off, Free up memory, Wi-Fi and Settings by default): icon-only glass circles (light by day, smoked at
-     * night); the focused one turns white with a dark icon (the tvOS focus) and its name appears below it.
+     * night); the focused one turns white with a dark icon (the tvOS focus) and its name appears above it.
      */
     private void drawLightButtons(Canvas c) {
         applyTone();
         for (int i = 0; i < lightButtons.size(); i++) {
             HomeApps.Item it = lightButtons.get(i);
-            drawRoundButton(c, it.symbol, it.label, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value), 27 * k);
+            drawRoundButton(c, it.symbol, it.label, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value), Ui.clamp(topFocus[TABS + i].value), 27 * k, true);
             if (it.kind == HomeApps.DOWNLOADS) drawQueueRing(c, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value));
+            if (it.kind == HomeApps.NOTICES && !nCount.isEmpty()) drawBadge(c, topRects[TABS + i], Ui.clamp(topFocus[TABS + i].value), nCount, 0xFFFF453A, 0xFFFFFFFF);
         }
     }
 
@@ -7686,14 +8040,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawArc(tmp, -90, 3.6f * qOverall, false, rim);
         }
         rim.setStrokeWidth(2.5f * k);
-        if (!qCount.isEmpty() && dMeta != null) {
-            float bx = cx + rad * 0.74f, by = cy - rad * 0.74f;
-            fill.setShader(null);
-            fill.setColor(Q_COLORS[Downloads.DOWNLOADING]);
-            c.drawCircle(bx, by, 15 * k, fill);
-            dMeta.setColor(0xFF04220D);
-            c.drawText(qCount, bx - dMeta.measureText(qCount) / 2, by + Ui.halfCap(dMeta), dMeta);
-        }
+        if (!qCount.isEmpty()) drawBadge(c, r, f, qCount, Q_COLORS[Downloads.DOWNLOADING], 0xFF04220D);
+    }
+
+    /** A count on a round button's top right corner. */
+    private void drawBadge(Canvas c, RectF r, float f, String count, int color, int ink) {
+        if (dMeta == null) return;
+        float rad = r.width() / 2 * (1 + 0.1f * f) + 7 * k, bx = r.centerX() + rad * 0.74f, by = r.centerY() - rad * 0.74f;
+        fill.setShader(null);
+        fill.setColor(color);
+        c.drawCircle(bx, by, 15 * k, fill);
+        dMeta.setColor(ink);
+        c.drawText(count, bx - dMeta.measureText(count) / 2, by + Ui.halfCap(dMeta), dMeta);
     }
 
     /** One icon-only glass circle (`r`), focused by `f`, its name under it while focused. */
@@ -7720,11 +8078,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void drawRoundButton(Canvas c, String symbol, String label, RectF r, float f, float symbolSize) {
-        drawRoundButton(c, symbol, label, r, f, f, symbolSize);
+        drawRoundButton(c, symbol, label, r, f, f, symbolSize, false);
     }
 
-    /** `f` lights the button, `labelF` its label under it: a lit button next to a focused one shows no label (the two overlapped). */
-    private void drawRoundButton(Canvas c, String symbol, String label, RectF r, float f, float labelF, float symbolSize) {
+    /**
+     * `f` lights the button, `labelF` its label under it: a lit button next to a focused one shows no label (the two
+     * overlapped). `above`: the label over the button, for the home screen's top buttons (under them it ran into a long tab name).
+     */
+    private void drawRoundButton(Canvas c, String symbol, String label, RectF r, float f, float labelF, float symbolSize, boolean above) {
         float s = 1 + 0.1f * f, rad = r.width() / 2 * s;
         cell.set(r.centerX() - rad, r.centerY() - rad, r.centerX() + rad, r.centerY() + rad);
         tmp.set(cell);
@@ -7744,7 +8105,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             float half = lTip.measureText(label) / 2;
             float x = Math.max(MARGIN * k + half, Math.min(r.centerX(), CONTENT_R * k - half));
             lTip.setAlpha(Math.round(255 * labelF));
-            c.drawText(label, x, r.bottom + (40 + 4 * f) * k, lTip);
+            c.drawText(label, x, above ? r.top - (18 + 4 * f) * k : r.bottom + (40 + 4 * f) * k, lTip);
         }
     }
 

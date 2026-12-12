@@ -78,6 +78,35 @@ final class Backdrop {
     // The light design's versions, each made once, the first time (on the UI thread, when the backdrop goes on screen:
     // 1 to 3 ms for the glass; the cards waiting in memory never pay it). Null in the full-photo design.
 
+    private int tintNight, tintDay;
+    private boolean tinted;
+
+    /**
+     * The photo's own color for the home title over its background: bright at night, deep by day; 0 when the photo
+     * has none to speak of (gray). Made the first time, from every fourth pixel of the frosted version.
+     */
+    int tint(boolean atNight) {
+        if (!tinted) {
+            tinted = true;
+            long r = 0, g = 0, b = 0, weight = 0;
+            for (int i = 0; i < frost.length; i += 4) {
+                int p = frost[i], pr = (p >> 16) & 255, pg = (p >> 8) & 255, pb = p & 255;
+                int chroma = Math.max(pr, Math.max(pg, pb)) - Math.min(pr, Math.min(pg, pb));   // the colorful pixels decide
+                r += pr * chroma;
+                g += pg * chroma;
+                b += pb * chroma;
+                weight += chroma;
+            }
+            if (weight * 4 / frost.length >= 10) {
+                float[] hsv = new float[3];
+                android.graphics.Color.RGBToHSV((int) (r / weight), (int) (g / weight), (int) (b / weight), hsv);
+                tintNight = android.graphics.Color.HSVToColor(new float[] {hsv[0], 0.55f, 1});
+                tintDay = android.graphics.Color.HSVToColor(new float[] {hsv[0], 0.8f, 0.5f});
+            }
+        }
+        return atNight ? tintNight : tintDay;
+    }
+
     /** By day: the frosted version, lightened. */
     int[] light() {
         if (light == null && cards) light = whiten(frost.clone(), 0.82f);

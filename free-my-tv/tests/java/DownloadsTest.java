@@ -67,6 +67,15 @@ public class DownloadsTest {
             if (small.get(i).bytes > 0 && small.get(i - 1).bytes > small.get(i).bytes) eq("ascending", "not", "view: smallest first");
         }
 
+        // The queue as last seen, across a restart.
+        Downloads.Item kept = new Downloads.Item();
+        kept.id = 7; kept.tmdbId = 603; kept.year = 1999; kept.title = "The\tMatrix";
+        List<Downloads.Item> back = Downloads.load(Downloads.save(java.util.Arrays.asList(kept)) + "junk\nx\t1\t2\ty\n");
+        eq(1, back.size(), "load: one kept, junk skipped");
+        eq(603, back.get(0).tmdbId, "load: TMDB id");
+        eq("The Matrix", back.get(0).title, "load: name without its tab");
+        eq(1, Downloads.gone(back, new java.util.ArrayList<Downloads.Item>()).size(), "a kept download gone from the queue is noticed");
+
         // The queue's states.
         eq(Downloads.DOWNLOADING, state("downloading", "downloading", "ok"), "state: downloading");
         eq(Downloads.PAUSED, state("paused", "downloading", "ok"), "state: paused");
