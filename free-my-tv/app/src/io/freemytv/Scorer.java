@@ -94,7 +94,8 @@ final class Scorer {
             Double d = nudges == null ? null : nudges.get(f);
             if (d != null) w += d;
             sum += w;
-            if (w > best && profile.names.containsKey(f)) {
+            // Only a person makes a reason worth reading: "Because you like movies" (or Tamil, Action, the 2020s) says nothing
+            if (w > best && (f.startsWith("c:") || f.startsWith("dir:")) && profile.names.containsKey(f)) {
                 best = w;
                 bestFeature = f;
             }

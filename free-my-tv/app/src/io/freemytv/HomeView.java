@@ -99,7 +99,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final long TOAST_MS = 6000, FADE_MS = 800;
     /** Blur radii of the shadow and shadowDeep paints (Shadows needs them to draw the same blur on older TVs). */
     private static final float SHADOW_BLUR = 26, DEEP_BLUR = 30;
-    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8;
+    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9;
     private static final int Z_STATUS = 0, Z_HERO = 1, Z_SHELF = 2, Z_DRAWER = 3;
     private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
@@ -188,7 +188,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public void hold(int id) { a11yHold(); }
     });
     private final RectF a11yRect = new RectF();
-    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, toastLayer, watchLayer;
+    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoLayer, toastLayer, watchLayer;
     private int zone = Z_SHELF;
 
     // Night look (like Apple's "Automatic" appearance): darker from sunset to sunrise, with a 2 s transition.
@@ -239,9 +239,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private int featured;
     private final RectF[] cardRects = new RectF[VISIBLE];
-    // Info page (hold OK on a title → Info): the title in full, over everything, in the toast layer.
+    // Info page (hold OK on a title → Info): the title in full, over everything but the panels and toasts, in its own layer.
     private static final float I_COLUMN = 980, I_ROW_CY = 890;
-    private static final int I_LINES = 4, I_LINES_MORE = 8;   // in full it still ends above the pills   // the synopsis: folded (… More), then in full
+    private static final int I_LINES = 3, I_LINES_MORE = 8;   // the synopsis: folded (… More), then in full (it still ends above the pills)
     private Bitmap infoPhoto;   // the title's photo, full screen (decoded when the page opens, dropped once it closes)
     private long infoPhotoAt;   // when it came: it fades in (the card's picture, cropped otherwise, made it jump)
     private boolean infoPhotoComing;
@@ -269,6 +269,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // The ratings by logo (0 TMDB, 1 IMDb, 2 Rotten Tomatoes; drawn in RATING_ORDER): the number, a dim note ("40K"); "" = none.
     private final String[] infoPills = new String[3], infoPillNotes = new String[3], infoLabels = new String[INFO_MAX];
     private LinearGradient tmdbLogo;   // TMDB's green to blue, over the logo's width
+    private int infoMetaPlain;   // infoMeta up to here is plain; the rest (why this pick) is drawn in colour
+    private static final int WHY_COLOR = 0xFFC4A8FF;
     private TextPaint iTitle, iBody;
     private Paint iMeta, iLabel, iPill, iChip, iTile, iPillNote, iLogo, iCredLabel;
     private TextPaint iCredName;
@@ -344,9 +346,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final float N_TOP = 196, N_ROW_H = 112, N_STEP = 126;
     private List<Inbox.Note> inbox = new ArrayList<>();   // newest first, kept in home-ui
     private final Spring n = new Spring(0.3f, 0.85f, 0), nFocus = new Spring(0.26f, 0.85f, 0), nScroll = new Spring(0.34f, 1f, 0);
+    private final Spring nClear = new Spring(0.24f, 0.8f, 0);   // the focus on a row's Clear: its button opens into a red pill
+    private static final int N_GOT = 0xFF30D158, N_OUT = 0xFFFF9F0A, N_RED = 0xFFFF453A;
     private boolean nOpen, nOkDown, nOnClear, nOnAll;
     private int nIndex;
-    private String nSummary = "", nCount = "", nClearAll = "";
+    private String nSummary = "", nCount = "", nClearAll = "", nClearOne = "";
     private String[] nTitles = new String[0], nLines = new String[0];
     private final RectF nAllRect = new RectF();
     private final Runnable qPoll = new Runnable() {
@@ -490,7 +494,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int slowFrames, slowWhat, movingFrames;
     private int drewLayers;         // the layers redrawn since the last frame callback (a bit per Layer kind), for the meter
     private long drewAt;
-    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching");   // frames that came late while something moved, and what moved (logged when the screen rests)
+    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info");   // frames that came late while something moved, and what moved (logged when the screen rests)
     private long worstFrame;
     private static final long BURST_MS = 1500;
     private int w, h;
@@ -577,7 +581,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case DRAWER: drawDrawer(c); break;
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
-                default: drawInfo(c); drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
+                case INFO: drawInfo(c); break;
+                default: drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
             scene.setOffset(0, 0);
         }
@@ -645,13 +650,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer = new Layer(a, DRAWER);
         watchLayer = new Layer(a, WATCH);
         sheetLayer = new Layer(a, SHEET);
+        infoLayer = new Layer(a, INFO);
         toastLayer = new Layer(a, TOAST);
         // Hardware layers on the GPU: only the one that changed is redrawn; moving, fading and scaling stay cheap.
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
         // frame cost more than drawing straight to the screen (measured: focus on the picks 33 → 12 ms a frame, the
         // drawer 19 → 17 ms).
-        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer}) v.setLayerType(Ui.LEGACY ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
-        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, toastLayer}) {
+        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer}) v.setLayerType(Ui.LEGACY ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
+        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, toastLayer}) {
             v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);   // TalkBack reads the items (Spoken)
             addView(v);
         }
@@ -976,7 +982,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         updatePicks();
         updateResults();
         if (infoOpen && infoPick != null && infoPhoto == null && !infoPhotoComing && infoPhotoWaitSince != 0 && recs.readyImage(infoPick) != null) loadInfoPhoto(infoPick);   // the download finished
-        if (infoOpen || menuOpen) toastLayer.invalidate();   // a title's picture or details came in
+        if (infoOpen || menuOpen) invalidateOverlays();   // a title's picture or details came in
     }
 
     private void invalidateAll() {
@@ -998,6 +1004,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         measure(drawerLayer, width, Math.round(600 * kk));
         measure(watchLayer, width, Math.round(440 * kk));
         measure(sheetLayer, width, height);
+        measure(infoLayer, width, height);
         measure(toastLayer, width, height);   // full screen: the toasts at the top, the card's menu where its card is
         measure(field, Math.round(S_FIELD_W * kk), Math.round(S_FIELD_H * kk));
         setMeasuredDimension(width, height);
@@ -1020,6 +1027,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sheetLayer.layout(0, 0, width, height);
         sheetLayer.setPivotX(width / 2f);
         sheetLayer.setPivotY(height / 2f);
+        infoLayer.layout(0, 0, width, height);
         toastLayer.layout(0, 0, width, height);
         place(field, Math.round((1920 - S_FIELD_W - 20 - L_BUTTON) / 2 * kk), Math.round(S_FIELD_TOP * kk));
     }
@@ -1196,7 +1204,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 | (infoOpen && infoStreamPending);
         boolean dlMoving = dl.step(dt) | dlFocus.step(dt) | dlScroll.step(dt) | dlFilter.step(dt);
         boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
-        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt) | n.step(dt) | nFocus.step(dt) | nScroll.step(dt);
+        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt) | n.step(dt) | nFocus.step(dt) | nScroll.step(dt) | nClear.step(dt);
         dlSweeping |= qOpen && qImporting;   // an import's bar moves
         if (!dlOpen && dl.value <= 0.001f && !dlItems.isEmpty()) {   // faded out: the list goes
             dlRows = new ArrayList<>();
@@ -1206,6 +1214,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (wideMoving) layoutCards();
         if (topMoving) status.invalidate();
         // Only while they move: redrawn every frame while merely open, the Info page cost the TV ~50% of a core.
+        // The Info page has its own layer: a panel over it (releases, Downloads, the bell) moves without redrawing the page.
+        infoLayer.setVisibility(infoOpen || info.value > 0.001f ? VISIBLE : INVISIBLE);   // closed: no full-screen layer kept on the GPU
+        if (infoMoving) infoLayer.invalidate();
         if (menuMoving || infoMoving || dlMoving || dlSweeping) toastLayer.invalidate();
         heroMoving |= topMoving | cardsMoving | wideMoving | slideMoving | menuMoving;
         boolean drawerItemsMoving = step(drawerFocus, dt);
@@ -1275,6 +1286,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         AppLog.w("slow frames: " + slowFrames + " of " + movingFrames + ", worst " + worstFrame + " ms" + (what.length() > 0 ? " (" + what + ")" : ""));
         slowFrames = slowWhat = movingFrames = 0;
         worstFrame = 0;
+    }
+
+    /** The Info page and the layer over it (menu, panels, toasts). A panel's own changes only need `toastLayer`. */
+    private void invalidateOverlays() {
+        infoLayer.invalidate();
+        toastLayer.invalidate();
     }
 
     private void wake() {
@@ -3236,7 +3253,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         retarget(true);
         updateCards();
         heroDirty = true;
-        toastLayer.invalidate();
+        invalidateOverlays();
         announceForAccessibility(menuLabel(menuActions.get(menuIndex)));
     }
 
@@ -3257,7 +3274,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         retarget(true);
         updateCards();
         heroDirty = true;
-        toastLayer.invalidate();
+        invalidateOverlays();
         announceForAccessibility(pillLabel(a, chosen()));
     }
 
@@ -3304,7 +3321,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 layoutInfoPills();
                 aim(infoFocus, infoIndex, true);
             }
-            toastLayer.invalidate();
+            invalidateOverlays();
             wake();
         }));
         return true;
@@ -3413,7 +3430,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (p != null) announceForAccessibility(p.title + ". " + menuLabel(menuActions.get(0)));
         else announceForAccessibility(menuLabel(menuActions.get(Math.max(0, menuActions.indexOf(chosen())))));
         wake();
-        toastLayer.invalidate();
+        invalidateOverlays();
     }
 
     private static final float MENU_TILE_W = 152, MENU_TILE_H = 86;   // the Info page's "Watch on" tiles: 16:9
@@ -3600,7 +3617,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             searchFiltered();
             layoutMenu();
             aim(menuFocus, menuIndex, false);
-            toastLayer.invalidate();
+            invalidateOverlays();
             announceForAccessibility(pillLabel(a, chosen()));
             return;
         }
@@ -4252,7 +4269,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.open();
         announceForAccessibility(p.title + ". " + infoMeta + ". " + p.overview);
         wake();
-        toastLayer.invalidate();
+        invalidateOverlays();
         spoken.focusMoved();
     }
 
@@ -4308,7 +4325,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 layoutInfoPills();
                 for (Spring sp : infoFocus) sp.snap(0);
                 aim(infoFocus, infoOnMore ? -1 : infoIndex, true);
-                toastLayer.invalidate();
+                invalidateOverlays();
                 wake();
             });
         });
@@ -4388,9 +4405,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (p.elsewhere != null) parts.add(Ui.trf("On {service}", "service", p.elsewhere));
             else if (p.rentOn != null) parts.add(Ui.trf("Rent on {service}", "service", p.rentOn));
         }
-        if (p.reason != null && !p.reason.isEmpty()) parts.add(p.reason);   // why this pick ("New this month"), last: dropped first when the line is full
+        boolean why = p.reason != null && !p.reason.isEmpty();
+        if (why) parts.add(p.reason);   // why this pick ("Because you like Suriya"), last: dropped first when the line is full
         float metaW = width - (p.certification.isEmpty() ? 0 : iMeta.measureText(p.certification) + 50 * k);
         infoMeta = fitParts(parts, " · ", iMeta, metaW);   // whole parts: a genre is never cut
+        infoMetaPlain = why && infoMeta.endsWith(p.reason) ? infoMeta.length() - p.reason.length() : infoMeta.length();   // the reason: in colour
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
         infoDirLabel = Ui.tr(p.kind.equals("movie") ? "Director" : "Creator").toUpperCase(Ui.locale());
         infoCastLabel = Ui.tr("Cast").toUpperCase(Ui.locale());
@@ -4411,7 +4430,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (String r : infoPills) anyRating |= !r.isEmpty();
         float y = 110 * k + infoTitle.getHeight() + 28 * k + (infoMeta.isEmpty() && p.certification.isEmpty() ? 0 : Ui.cap(iMeta) + 34 * k)
                 + (anyRating ? 38 * k + 34 * k : 0) + infoOverview.getHeight() + 30 * k + (infoDirector == null ? 0 : infoDirector.getHeight() + 16 * k);
-        int castLines = I_CHIPS_TOP * k - 24 * k - y >= 2 * iCredName.getFontSpacing() + 4 * k ? 2 : 1;
+        int castLines = I_CHIPS_TOP * k - 44 * k - y >= 2 * iCredName.getFontSpacing() + 4 * k ? 2 : 1;
         infoCast = credits(p.cast.isEmpty() ? new String[0] : p.cast.split(", "), width - infoCredCol, castLines);
         infoOverviewFull = foldWords(overview, iBody, wi, I_LINES_MORE, iLabel.measureText(Ui.tr("Less")) + 48 * k);
         // The photo fills the screen; black from the left (the words) and from the bottom (the row) over it.
@@ -4541,7 +4560,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void photoFailed(Recs.Pick p) {
         if (infoPick != p) return;
         infoPhotoComing = false;
-        toastLayer.invalidate();
+        invalidateOverlays();
     }
 
     /** The title's own photo at the screen's size, off the UI thread; until it comes, the card's picture stands in. */
@@ -4587,7 +4606,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         infoPhoto = ready;
                         infoPhotoAt = SystemClock.uptimeMillis();
                         wake();
-                        toastLayer.invalidate();
+                        invalidateOverlays();
                     }
                 });
             } catch (RuntimeException | OutOfMemoryError e) {
@@ -4683,7 +4702,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoExpanded = !infoExpanded;
             click.open();
             announceForAccessibility(infoExpanded ? infoPick.overview : Ui.tr("Less"));
-            toastLayer.invalidate();
+            invalidateOverlays();
             return;
         }
         if (infoIndex >= infoActions.size()) return;
@@ -4705,7 +4724,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
             verdict(p, a.equals(REMIND) ? Feedback.UP : a);
             layoutInfoPills();   // "· given" follows
-            toastLayer.invalidate();
+            invalidateOverlays();
         } else {   // one of its services: that app, on the title's page when there is a link
             Watching.launched(getContext(), p, p.pkgOf(a), p.linkOf(a));
             HomeApps.Item it = HomeApps.app(p.pkgOf(a), Recs.SERVICE_NAME.get(a), p.linkOf(a));
@@ -4808,7 +4827,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.restore();
         y += infoTitle.getHeight() + 28 * k;
         if (!infoMeta.isEmpty() || !p.certification.isEmpty()) {
-            c.drawText(infoMeta, left, y + Ui.cap(iMeta), iMeta);
+            c.drawText(infoMeta, 0, infoMetaPlain, left, y + Ui.cap(iMeta), iMeta);
+            if (infoMetaPlain < infoMeta.length()) {
+                int was = iMeta.getColor();
+                iMeta.setColor(WHY_COLOR);
+                c.drawText(infoMeta, infoMetaPlain, infoMeta.length(), left + iMeta.measureText(infoMeta, 0, infoMetaPlain), y + Ui.cap(iMeta), iMeta);
+                iMeta.setColor(was);
+            }
             if (!p.certification.isEmpty()) {   // the age rating in a thin box, after the line
                 float cx = left + (infoMeta.isEmpty() ? 0 : iMeta.measureText(infoMeta) + 22 * k), ch = Ui.cap(iMeta) + 14 * k, cw = iMeta.measureText(p.certification) + 20 * k;
                 tmp.set(cx, y - 7 * k, cx + cw, y - 7 * k + ch);
@@ -5047,7 +5072,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         dlReplace = null;
         wake();
-        toastLayer.invalidate();
+        invalidateOverlays();
         spoken.focusMoved();
     }
 
@@ -5621,7 +5646,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoQ = queueItem(infoPick);
             layoutInfoPills();
             wake();
-            toastLayer.invalidate();
+            invalidateOverlays();
         }
     }
 
@@ -5976,7 +6001,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void layoutInbox() {
         if (dName == null || iChip == null) return;
-        float inner = (1920 - Q_LEFT - 2 * Q_PAD - 2 * Q_IN) * k - 110 * k;   // room for the unread dot and the Clear button
+        float inner = (1920 - Q_LEFT - 2 * Q_PAD - 2 * Q_IN) * k - 160 * k;   // room for the kind's icon and the Clear button
         int count = inbox.size();
         String[] titles = new String[count], lines = new String[count];
         long now = System.currentTimeMillis();
@@ -5991,6 +6016,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int unread = Inbox.unread(inbox);
         nSummary = unread > 0 ? Ui.plural("plural|one:{n} new|other:{n} new", unread) : Ui.tr("Nothing new");
         nClearAll = Ui.tr("Clear all");
+        nClearOne = Ui.tr("Clear");
         float pw = iChip.measureText(nClearAll) + 44 * k, right = (1920 - Q_PAD) * k;
         nAllRect.set(right - pw, 78 * k, right, 130 * k);
         if (nIndex >= count) {
@@ -6006,6 +6032,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         n.target = 1;
         nOkDown = nOnClear = nOnAll = false;
         nIndex = 0;
+        nClear.snap(0);
+        for (String symbol : new String[] {"check", "bell"}) Symbols.warm(getContext(), symbol, 26 * k);
         nFocus.snap(0);
         nScroll.snap(0);
         layoutInbox();   // the times, as they are now
@@ -6046,6 +6074,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void nMoved() {
+        nClear.target = nOnClear ? 1 : 0;
         click.move();
         announceForAccessibility(nFocusText());
         wake();
@@ -6158,14 +6187,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         scene.glass(c, qPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
         float left = (Q_LEFT + Q_PAD) * k;
         c.drawText(Ui.tr("Notifications"), left, 112 * k, dTitle);
-        dMeta.setColor(0xB3FFFFFF);
+        dMeta.setColor(Inbox.unread(inbox) > 0 ? 0xFF64D2FF : 0xB3FFFFFF);   // something new: in blue
         c.drawText(nSummary, left, 156 * k, dMeta);
-        fill.setColor(nOnAll ? 0xFFFFFFFF : 0x24FFFFFF);
+        fill.setColor(nOnAll ? N_RED : 0x24FFFFFF);   // what removes is red under the focus
         c.drawRoundRect(nAllRect, nAllRect.height() / 2, nAllRect.height() / 2, fill);
-        iChip.setColor(nOnAll ? L_INK : 0xFFFFFFFF);
         c.drawText(nClearAll, nAllRect.left + 22 * k, nAllRect.centerY() + Ui.halfCap(iChip), iChip);
-        iChip.setColor(0xFFFFFFFF);
-        float scrolled = nScroll.value, pos = nFocus.value, rad = 26 * k, onRow = nOnAll || nOnClear ? 0 : 1;
+        // On a row's Clear (cl) the row stays lit, dimmer, and its button opens into a red "Clear" pill.
+        float scrolled = nScroll.value, pos = nFocus.value, rad = 26 * k, cl = Ui.clamp(nClear.value), white = nOnAll ? 0 : 1 - cl;
         c.save();
         c.clipRect(qPanel.left, 180 * k, w, h);
         int count = Math.min(nTitles.length, inbox.size());
@@ -6175,27 +6203,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             fill.setColor(0x12FFFFFF);
             c.drawRoundRect(tmp, rad, rad, fill);
         }
-        if (count > 0 && onRow > 0) {   // the one white highlight, sliding between the rows
+        if (count > 0 && !nOnAll) {   // the one highlight, sliding between the rows
             nRowRect(pos, scrolled, tmp);
-            fill.setColor(0xFFFFFFFF);
+            fill.setColor(blend(0x30FFFFFF, 0xFFFFFFFF, white));
             c.drawRoundRect(tmp, rad, rad, fill);
         }
+        float clearW = iChip.measureText(nClearOne);
         for (int i = first; i <= last; i++) {
             nRowRect(i, scrolled, cell);
-            float t = onRow * Ui.clamp(1 - Math.abs(i - pos)), x = cell.left + Q_IN * k + 26 * k;
-            if (inbox.get(i).readAt == 0) {   // unread: a blue dot
-                fill.setColor(0xFF0A84FF);
-                c.drawCircle(cell.left + Q_IN * k + 6 * k, cell.top + 41 * k, 7 * k, fill);
-            }
-            dName.setColor(blend(0xFFFFFFFF, L_INK, t));
+            Inbox.Note o = inbox.get(i);
+            float near = Ui.clamp(1 - Math.abs(i - pos)), t = white * near, ix = cell.left + Q_IN * k + 30 * k, x = ix + 46 * k;
+            // Its kind, in colour while unread: downloaded (green check), out now (orange bell)
+            boolean got = Inbox.GOT.equals(o.kind), unread = o.readAt == 0;
+            fill.setColor(unread ? (got ? N_GOT : N_OUT) : blend(0x1FFFFFFF, 0x14000000, t));
+            c.drawCircle(ix, cell.centerY(), 26 * k, fill);
+            Symbols.draw(getContext(), c, got ? "check" : "bell", ix, cell.centerY(), 26 * k, unread ? 0xFF04220D : blend(0x99FFFFFF, L_DIM, t));
+            dName.setColor(blend(unread ? 0xFFFFFFFF : 0xB3FFFFFF, L_INK, t));
             c.drawText(nTitles[i], x, cell.top + 50 * k, dName);
             dMeta.setColor(blend(0xB3FFFFFF, L_DIM, t));
             c.drawText(nLines[i], x, cell.top + 88 * k, dMeta);
-            boolean clear = nOnClear && i == nIndex;
-            float cx = cell.right - Q_IN * k - 28 * k, cy = cell.centerY();
-            fill.setColor(clear ? 0xFFFFFFFF : blend(0x1FFFFFFF, 0x14000000, t));
-            c.drawCircle(cx, cy, 30 * k, fill);
-            Symbols.draw(getContext(), c, "close", cx, cy, 24 * k, clear ? L_INK : blend(0xFFFFFFFF, L_INK, t));
+            float on = i == nIndex && !nOnAll ? cl : 0, cx = cell.right - Q_IN * k - 28 * k, cy = cell.centerY(), r = (30 + 4 * on) * k;
+            tmp.set(cx - r - on * (clearW + 26 * k), cy - r, cx + r, cy + r);
+            fill.setColor(blend(blend(0x1FFFFFFF, 0x14000000, t), N_RED, on));
+            c.drawRoundRect(tmp, r, r, fill);
+            if (on > 0.5f) {
+                iChip.setAlpha(Math.round(255 * (on - 0.5f) * 2));
+                c.drawText(nClearOne, tmp.left + 24 * k, cy + Ui.halfCap(iChip), iChip);
+                iChip.setAlpha(255);
+            }
+            Symbols.draw(getContext(), c, "close", cx, cy, 24 * k, blend(blend(0xFFFFFFFF, L_INK, t), 0xFFFFFFFF, on));
         }
         c.restore();
         c.restoreToCount(save);
@@ -7997,7 +8033,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.restore();
         }
         if (p != null) {
-            if (img != null) drawBadges(c, p, s, Ui.clamp((wideness - 0.6f) / 0.4f));
+            if (img != null) drawBadges(c, p, s, f);
             if (img != null && Feedback.UP.equals(p.verdict)) drawVerdict(c, s, p.upcoming());
             // The text under the card fades while its menu is open (the row of buttons takes its place).
             float textA = menuPick == p && menu.value > 0.001f ? 1 - Ui.clamp(menu.value) : 1;
@@ -8080,9 +8116,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * The badges top right on the card (`cell`), on dark pills: a stack with the number of your apps that have the
-     * title (its page asks which), then IMDb's score (TMDB's when IMDb has none); as the card grows wide (`full`, 0 to
-     * 1: they fade in with it, so nothing pops while the accordion moves) IMDb, TMDB, Rotten Tomatoes left to right,
-     * each with its logo.
+     * title (its page asks which), then "★ 7.4" (IMDb's score, TMDB's when IMDb has none); as the card takes the focus
+     * (`full`, 0 to 1: a cross-fade, nothing pops) IMDb, TMDB, Rotten Tomatoes left to right, each with its logo.
      */
     private void drawBadges(Canvas c, Recs.Pick p, float s, float full) {
         // One size whatever the card's scale: text that grew with the card re-measured on every frame and jittered.
@@ -8098,26 +8133,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(n, tmp.left + pad + iw + 6 * k, tmp.centerY() + Ui.halfCap(lScore), lScore);
             right = tmp.left - 8 * k;
         }
-        // Left to right IMDb, TMDB, RT. IMDb's always (TMDB's when IMDb has none); the others fade in as the card
-        // widens, sliding it left.
-        boolean imdb = !p.imdbText.isEmpty();
-        float rt = badgeWidth(2, p.tomatoText, pad), tmdb = imdb ? badgeWidth(0, p.scoreText, pad) : 0;
+        // The focused card (`full`): IMDb, TMDB, RT with their logos, left to right; the others a star with one score.
+        if (full < 0.99f) badge(c, -1, p.starText, right, h, pad, 1 - full);
         if (full > 0.01f) {
-            badge(c, 2, p.tomatoText, right, h, pad, full);
-            if (imdb) badge(c, 0, p.scoreText, right - rt * full, h, pad, full);
+            float at = right;
+            badge(c, 2, p.tomatoText, at, h, pad, full);
+            at -= badgeWidth(2, p.tomatoText, pad);
+            badge(c, 0, p.scoreText, at, h, pad, full);
+            at -= badgeWidth(0, p.scoreText, pad);
+            badge(c, 1, p.imdbText, at, h, pad, full);
         }
-        if (imdb) badge(c, 1, p.imdbText, right - (rt + tmdb) * full, h, pad, 1);
-        else badge(c, 0, p.scoreText, right - rt * full, h, pad, 1);
     }
 
     private static final float BADGE_LOGO = 0.8f;   // the logos on the cards, to the info page's
 
     /** The room a `badge` takes, the gap after it included (0 when empty). */
     private float badgeWidth(int logo, String text, float pad) {
-        return text.isEmpty() ? 0 : pad + logoWidth(logo) * BADGE_LOGO + 7 * k + lScore.measureText(text) + pad + 8 * k;
+        if (text.isEmpty()) return 0;
+        return pad + (logo < 0 ? 0 : logoWidth(logo) * BADGE_LOGO + 7 * k) + lScore.measureText(text) + pad + 8 * k;
     }
 
-    /** One dark pill ending at `right`: rating `logo`'s logo and `text` (none when empty), `a` opaque. */
+    /** One dark pill ending at `right`: rating `logo`'s logo (-1: none) and `text` (none when empty), `a` opaque. */
     private void badge(Canvas c, int logo, String text, float right, float h, float pad, float a) {
         if (text.isEmpty()) return;
         float w = badgeWidth(logo, text, pad) - 8 * k, top = cell.top + 14 * k;
@@ -8127,9 +8163,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.drawRoundRect(tmp, h / 2, h / 2, scorePill);
         scorePill.setAlpha(pillA);
         float x = right - w + pad, cy = top + h / 2;
-        drawLogo(c, logo, x, cy, BADGE_LOGO, a);
+        if (logo >= 0) {
+            drawLogo(c, logo, x, cy, BADGE_LOGO, a);
+            x += logoWidth(logo) * BADGE_LOGO + 7 * k;
+        }
         lScore.setAlpha(Math.round(textA * a));
-        c.drawText(text, x + logoWidth(logo) * BADGE_LOGO + 7 * k, cy + Ui.halfCap(lScore), lScore);
+        c.drawText(text, x, cy + Ui.halfCap(lScore), lScore);
         lScore.setAlpha(textA);
     }
 

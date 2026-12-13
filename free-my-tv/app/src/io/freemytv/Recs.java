@@ -83,6 +83,7 @@ final class Recs {
         int imdbVotes, tomato, jw;
         boolean certifiedFresh;
         String imdbText = "", tomatoText = "";   // for the card, by their logos ("7.4", "92%"), made once
+        String starText = "";   // a card without the focus: "★ 7.4", IMDb's score, else TMDB's
         /** For the info page: the synopsis, the director (or the series' creators), the top cast, every genre, the age rating. */
         String overview = "", director = "", cast = "", genres = "", certification = "", length = "";   // length: "2h 5m", "3 seasons"
         String window = "";     // Trending tab: "day", "week" or "day,week" (the windows the title is trending in)
@@ -102,6 +103,7 @@ final class Recs {
         void setScore(double value) {
             score = value;
             scoreText = value > 0 ? String.format(Ui.locale(), "%.1f", value) : "";
+            star();
         }
 
         void setRatings(double imdbScore, int votes, int tomatoMeter, boolean fresh, int jwRating) {
@@ -112,6 +114,12 @@ final class Recs {
             jw = jwRating;
             imdbText = imdb > 0 ? String.format(Ui.locale(), "%.1f", imdb) : "";
             tomatoText = tomato > 0 ? tomato + "%" : "";
+            star();
+        }
+
+        private void star() {
+            String n = imdbText.isEmpty() ? scoreText : imdbText;
+            starText = n.isEmpty() ? "" : "\u2605 " + n;
         }
 
         /** "12K" or "1.2M": the IMDb votes, short, for the info page. */
