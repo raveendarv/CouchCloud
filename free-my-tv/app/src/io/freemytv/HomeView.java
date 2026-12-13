@@ -263,10 +263,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring[] infoFocus = new Spring[INFO_MAX];
     private final RectF[] infoRects = new RectF[INFO_MAX];
     private StaticLayout infoTitle, infoOverview;
-    private String infoMeta = "", infoDirector = "", infoCast = "";   // already cut to the column (nothing is built per frame)
-    private final String[] infoPills = new String[4], infoLabels = new String[INFO_MAX];
+    private String infoMeta = "", infoDirLabel = "", infoCastLabel = "";   // already cut to the column (nothing is built per frame)
+    private StaticLayout infoDirector, infoCast;   // the names, white, the dots between them dim; null: none
+    private float infoCredCol;   // where the names start, after the widest label
+    // The ratings by logo (0 TMDB, 1 IMDb, 2 Rotten Tomatoes; drawn in RATING_ORDER): the number, a dim note ("40K"); "" = none.
+    private final String[] infoPills = new String[3], infoPillNotes = new String[3], infoLabels = new String[INFO_MAX];
+    private LinearGradient tmdbLogo;   // TMDB's green to blue, over the logo's width
     private TextPaint iTitle, iBody;
-    private Paint iMeta, iLabel, iPill, iChip, iTile;
+    private Paint iMeta, iLabel, iPill, iChip, iTile, iPillNote, iLogo, iCredLabel;
+    private TextPaint iCredName;
     // Download picker (the Download pill on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
     private static final ExecutorService DOWNLOADS = Ui.background(3);
     private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
@@ -1120,7 +1125,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         iChip = Ui.text(Ui.semibold, 24 * k, 0xFFFFFFFF);
         iTile = Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF);
         iLabel.setTextAlign(Paint.Align.CENTER);
-        iPill = Ui.numbers(Ui.semibold, 22 * k, 0xFFFFFFFF);
+        iPill = Ui.numbers(Ui.semibold, 24 * k, 0xFFFFFFFF);
+        iPillNote = Ui.numbers(Ui.medium, 22 * k, 0x99FFFFFF);
+        iLogo = Ui.text(Ui.semibold, 15 * k, 0xFF000000);
+        iLogo.setFakeBoldText(true);
+        iCredLabel = Ui.text(Ui.semibold, 21 * k, 0x80FFFFFF);
+        iCredLabel.setLetterSpacing(0.12f);
+        iCredName = new TextPaint(Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF));
+        tmdbLogo = new LinearGradient(0, 0, logoWidth(0), 0, 0xFF90CEA1, 0xFF01B4E4, Shader.TileMode.CLAMP);
         dTitle = Ui.text(Ui.displaySemibold, 40 * k, 0xFFFFFFFF);
         dName = new TextPaint(Ui.text(Ui.semibold, 26 * k, 0xFFFFFFFF));
         dMeta = Ui.text(Ui.medium, 22 * k, 0xB3FFFFFF);
@@ -3279,10 +3291,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int at = infoActions.indexOf(STREAM);
             if (answer == StremioStreams.NO && at >= 0) {
                 int dl = infoQ == null ? infoActions.indexOf(DOWNLOAD) : -1;   // no torrent for Stremio: none for Radarr either
-                if (dl >= 0) {   // the last pill: gone before STREAM so `at` still holds
+                if (dl >= 0) {   // a pill, after STREAM's tile: gone first so `at` still holds
                     infoActions.remove(dl);
                     infoItems.remove(dl);
                     if (infoIndex == dl) infoIndex = dl - 1;
+                    else if (infoIndex > dl) infoIndex--;
                 }
                 infoActions.remove(at);
                 infoItems.remove(at);
@@ -4201,12 +4214,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(TRAILER);
             infoItems.add(null);
         }
+        int dlAt = -1;   // Download: the second pill (after the trailer, else the first verdict); last once Jellyfin has it
+        if (p.trailer != null) dlAt = infoActions.size();
         if (p.upcoming()) {
             infoActions.add(REMIND);
             infoItems.add(null);
         } else {
             infoActions.add(Feedback.WATCHED);
             infoItems.add(null);
+            if (dlAt < 0) dlAt = infoActions.size();
             infoActions.add(Feedback.UP);
             infoItems.add(null);
             if (!searchOpen) {   // Remove: only a title in the picks (a search result isn't in a row)
@@ -4214,9 +4230,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 infoItems.add(null);
             }
         }
-        if (downloadOn(p) && (queueItem(p) != null || !noTorrent(p))) {   // last of the pills
-            infoActions.add(DOWNLOAD);
-            infoItems.add(null);
+        if (downloadOn(p) && (queueItem(p) != null || !noTorrent(p))) {
+            if (dlAt < 0) dlAt = infoActions.size();
+            infoActions.add(dlAt, DOWNLOAD);
+            infoItems.add(dlAt, null);
         }
         infoExpanded = infoOnMore = false;
         infoMore.snap(0);
@@ -4277,9 +4294,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (!has) return;
             handler.post(() -> {
                 if (!infoOpen || infoPick != p || infoActions.contains(JELLYFIN) || infoActions.size() >= INFO_MAX) return;
+                String focused = infoIndex >= 0 && infoIndex < infoActions.size() ? infoActions.get(infoIndex) : null;
+                int dl = infoActions.indexOf(DOWNLOAD);
+                if (dl >= 0) {   // you have it: Download goes last
+                    infoActions.remove(dl);
+                    infoItems.remove(dl);
+                    infoActions.add(DOWNLOAD);
+                    infoItems.add(null);
+                }
                 infoActions.add(0, JELLYFIN);   // your own copy: first, and the focus while it's still on the first entry
                 infoItems.add(0, HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
-                if (infoIndex > 0) infoIndex++;
+                if (focused != null && infoIndex > 0) infoIndex = infoActions.indexOf(focused);   // the focus stays on its entry
                 layoutInfoPills();
                 for (Spring sp : infoFocus) sp.snap(0);
                 aim(infoFocus, infoOnMore ? -1 : infoIndex, true);
@@ -4367,16 +4392,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float metaW = width - (p.certification.isEmpty() ? 0 : iMeta.measureText(p.certification) + 50 * k);
         infoMeta = fitParts(parts, " · ", iMeta, metaW);   // whole parts: a genre is never cut
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
-        infoDirector = fitNames(directors, p.kind.equals("movie") ? "Directed by {name}" : "Created by {name}", iMeta, width);
-        infoCast = fitNames(p.cast.isEmpty() ? new String[0] : p.cast.split(", "), "Cast: {names}", iMeta, width);
-        infoPills[0] = p.scoreText.isEmpty() ? "" : p.scoreText + " TMDB";
-        infoPills[1] = p.imdbText.isEmpty() ? "" : p.imdbVotes > 0 ? p.imdbText + " (" + p.votesText() + ")" : p.imdbText;
-        infoPills[2] = p.tomatoText.isEmpty() ? "" : p.tomatoText + (p.certifiedFresh ? " " + Ui.tr("Certified Fresh") : " Rotten Tomatoes");
-        infoPills[3] = p.jwText.isEmpty() ? "" : p.jwText.replace("JW", "JustWatch");
+        infoDirLabel = Ui.tr(p.kind.equals("movie") ? "Director" : "Creator").toUpperCase(Ui.locale());
+        infoCastLabel = Ui.tr("Cast").toUpperCase(Ui.locale());
+        infoCredCol = Math.max(iCredLabel.measureText(infoDirLabel), iCredLabel.measureText(infoCastLabel)) + 30 * k;
+        infoPills[0] = p.score > 0 ? String.format(Ui.locale(), "%.1f", p.score) : "";
+        infoPillNotes[0] = "";
+        infoPills[1] = p.imdb > 0 ? String.format(Ui.locale(), "%.1f", p.imdb) : "";
+        infoPillNotes[1] = p.imdbVotes > 0 ? p.votesText() : "";
+        infoPills[2] = p.tomato > 0 ? p.tomato + "%" : "";
+        infoPillNotes[2] = p.certifiedFresh ? Ui.tr("Certified Fresh") : "";
         String overview = p.overview.isEmpty() ? Ui.tr("No synopsis yet.") : p.overview;
         float moreW = iLabel.measureText(Ui.tr("More")) + 48 * k;
         infoOverview = foldWords(overview, iBody, wi, I_LINES, moreW);
         infoTruncated = !infoOverview.getText().toString().equals(overview);
+        infoDirector = credits(directors, width - infoCredCol, 1);
+        // The cast takes a second line only where it still ends above the action pills (drawInfo's steps, the same sums).
+        boolean anyRating = false;
+        for (String r : infoPills) anyRating |= !r.isEmpty();
+        float y = 110 * k + infoTitle.getHeight() + 28 * k + (infoMeta.isEmpty() && p.certification.isEmpty() ? 0 : Ui.cap(iMeta) + 34 * k)
+                + (anyRating ? 38 * k + 34 * k : 0) + infoOverview.getHeight() + 30 * k + (infoDirector == null ? 0 : infoDirector.getHeight() + 16 * k);
+        int castLines = I_CHIPS_TOP * k - 24 * k - y >= 2 * iCredName.getFontSpacing() + 4 * k ? 2 : 1;
+        infoCast = credits(p.cast.isEmpty() ? new String[0] : p.cast.split(", "), width - infoCredCol, castLines);
         infoOverviewFull = foldWords(overview, iBody, wi, I_LINES_MORE, iLabel.measureText(Ui.tr("Less")) + 48 * k);
         // The photo fills the screen; black from the left (the words) and from the bottom (the row) over it.
         infoScrimLeft = new LinearGradient(0, 0, w * 0.68f, 0, new int[] {0xFF000000, 0xF2000000, 0x00000000}, new float[] {0, 0.5f, 1}, Shader.TileMode.CLAMP);
@@ -4465,17 +4501,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return out;
     }
 
-    /** "Cast: A, B and 3 more": whole names only, as many as fit on the line. */
-    private static String fitNames(String[] names, String pattern, Paint paint, float width) {
-        if (names.length == 0) return "";
-        String key = pattern.contains("{names}") ? "names" : "name";
-        for (int n = names.length; n >= 1; n--) {
-            String list = String.join(", ", java.util.Arrays.copyOf(names, n));
-            String line = n == names.length ? Ui.trf(pattern, key, list)
-                    : Ui.trf(pattern, key, Ui.trf("{names} and {n} more", "names", list, "n", names.length - n));
-            if (paint.measureText(line) <= width || n == 1) return line;
+    /**
+     * The names, whole, on up to `lines` lines of `width`, " · " between them (dim); what doesn't fit ends the last line
+     * as "and 2 more". Null: none.
+     */
+    private StaticLayout credits(String[] names, float width, int lines) {
+        if (names.length == 0) return null;
+        StringBuilder text = new StringBuilder();
+        int used = 0;
+        for (int line = 0; line < lines && used < names.length; line++) {
+            boolean last = line == lines - 1;
+            int from = used;
+            String row = "";
+            while (used < names.length) {   // as many as fit the line (always one, however long: then it's cut)
+                String next = used == from ? names[used] : row + " · " + names[used];
+                if (used > from && iCredName.measureText(next) > width) break;
+                row = next;
+                used++;
+            }
+            while (last && used < names.length) {   // the last line also holds "and N more": names make room for it
+                String more = Ui.trf("{names} and {n} more", "names", row, "n", names.length - used);
+                if (iCredName.measureText(more) <= width || used - from <= 1) { row = more; break; }
+                used--;
+                row = String.join(" · ", java.util.Arrays.copyOfRange(names, from, used));
+            }
+            if (line > 0) text.append('\n');
+            text.append(row);
         }
-        return "";
+        String line = text.toString();
+        android.text.SpannableString s = new android.text.SpannableString(line);
+        for (int i = line.indexOf(" · "); i >= 0; i = line.indexOf(" · ", i + 3))
+            s.setSpan(new android.text.style.ForegroundColorSpan(0x59FFFFFF), i + 1, i + 2, 0);
+        int wi = Math.max(1, Math.round(width));
+        return StaticLayout.Builder.obtain(s, 0, s.length(), iCredName, wi)
+                .setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(4 * k, 1).setIncludePad(false).build();
     }
 
     /** The photo couldn't be read: the card's picture stands in for good (the page stayed black). */
@@ -4655,14 +4714,62 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
     }
 
-    /** One pill starting at `left` (none when empty); returns where the next one starts. */
-    private float pillAt(Canvas c, String text, float left, float top, float h, float pad) {
+    private static final int[] RATING_ORDER = {1, 0, 2};   // IMDb, TMDB, Rotten Tomatoes, as on the cards
+    private static final String[] LOGO_WORDS = {"TMDB", "IMDb", ""};
+
+    /** The width of rating `i`'s logo: TMDB's and IMDb's word boxes, Rotten Tomatoes' tomato. */
+    private float logoWidth(int i) {
+        return i == 2 ? 26 * k : iLogo.measureText(LOGO_WORDS[i]) + 12 * k;
+    }
+
+    /** Rating `i` as a glass pill at `left`: its logo, the number, a dim note; returns where the next one starts. */
+    private float ratingAt(Canvas c, int i, float left, float top, float h, float pad) {
+        String text = infoPills[i], note = infoPillNotes[i];
         if (text == null || text.isEmpty()) return left;
-        float w = iPill.measureText(text) + 2 * pad;
+        float lw = logoWidth(i), gap = 10 * k;
+        float w = pad + lw + gap + iPill.measureText(text) + (note.isEmpty() ? 0 : gap + iPillNote.measureText(note)) + pad;
         tmp.set(left, top, left + w, top + h);
-        c.drawRoundRect(tmp, h / 2, h / 2, scorePill);
-        c.drawText(text, left + pad, tmp.centerY() + Ui.halfCap(iPill), iPill);
-        return tmp.right + 10 * k;
+        fill.setShader(null);
+        fill.setColor(0x1FFFFFFF);
+        c.drawRoundRect(tmp, h / 2, h / 2, fill);
+        float cy = tmp.centerY(), x = left + pad;
+        drawLogo(c, i, x, cy, 1, 1);
+        x += lw + gap;
+        c.drawText(text, x, cy + Ui.halfCap(iPill), iPill);
+        if (!note.isEmpty()) c.drawText(note, x + iPill.measureText(text) + gap, cy + Ui.halfCap(iPillNote), iPillNote);
+        return left + w + 14 * k;
+    }
+
+    /** Rating `i`'s logo (0 TMDB, 1 IMDb, 2 Rotten Tomatoes) from `x`, centered on `cy`, at `scale`, `a` opaque. */
+    private void drawLogo(Canvas c, int i, float x, float cy, float scale, float a) {
+        c.save();
+        c.translate(x, cy);
+        c.scale(scale, scale);
+        fill.setShader(null);
+        if (i == 2) {   // the tomato: red, a green leaf on top
+            fill.setColor(Ui.alpha(0xFFFA320A, a));
+            c.drawCircle(13 * k, 2 * k, 11 * k, fill);
+            fill.setColor(Ui.alpha(0xFF00912D, a));
+            c.drawOval(8 * k, -13 * k, 18 * k, -7 * k, fill);
+        } else {   // the word in its box: TMDB green to blue, IMDb yellow
+            float bh = 24 * k;
+            tmp.set(0, -bh / 2, logoWidth(i), bh / 2);
+            fill.setColor(i == 0 ? Ui.alpha(0xFFFFFFFF, a) : Ui.alpha(0xFFF5C518, a));   // a shader draws at the paint's alpha
+            if (i == 0) fill.setShader(tmdbLogo);
+            c.drawRoundRect(tmp, (i == 0 ? 5 : 4) * k, (i == 0 ? 5 : 4) * k, fill);
+            fill.setShader(null);
+            iLogo.setColor(Ui.alpha(i == 0 ? 0xFF0D253F : 0xFF000000, a));
+            c.drawText(LOGO_WORDS[i], 6 * k, Ui.halfCap(iLogo), iLogo);
+        }
+        c.restore();
+    }
+
+    private void drawCredit(Canvas c, String label, StaticLayout names, float left, float top) {
+        c.drawText(label, left, top + names.getLineBaseline(0), iCredLabel);
+        c.save();
+        c.translate(left + infoCredCol, top);
+        names.draw(c);
+        c.restore();
     }
 
     private void drawInfo(Canvas c) {
@@ -4712,7 +4819,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             y += Ui.cap(iMeta) + 34 * k;
         }
         float x = left, ph = 38 * k;
-        for (String pill : infoPills) x = pillAt(c, pill, x, y, ph, 14 * k);
+        for (int i : RATING_ORDER) x = ratingAt(c, i, x, y, ph, 16 * k);
         if (x > left) y += ph + 34 * k;
         StaticLayout body = infoExpanded ? infoOverviewFull : infoOverview;
         c.save();
@@ -4736,11 +4843,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         y += body.getHeight() + 30 * k;
         if (!infoExpanded) {   // in full, the synopsis takes the credits' room
-            if (!infoDirector.isEmpty()) {
-                c.drawText(infoDirector, left, y + Ui.cap(iMeta), iMeta);
-                y += Ui.cap(iMeta) + 20 * k;
+            // Label small and dim, the names bright: what the eye looks for (the same baseline for both)
+            if (infoDirector != null) {
+                drawCredit(c, infoDirLabel, infoDirector, left, y);
+                y += infoDirector.getHeight() + 16 * k;
             }
-            if (!infoCast.isEmpty()) c.drawText(infoCast, left, y + Ui.cap(iMeta), iMeta);
+            if (infoCast != null) drawCredit(c, infoCastLabel, infoCast, left, y);
         }
         // The action pills: smoked glass as the Search page's, white when focused; the verdict given lit in green.
         for (int i = 0; i < infoActions.size(); i++) {
@@ -7971,16 +8079,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final String[] APP_COUNTS = {"", "", "2", "3", "4", "5", "6", "7", "8", "9"};
 
     /**
-     * The badges top right on the card (`cell`), on dark pills, growing with the card (`s`), right to left: TMDB's user
-     * score ("★ 7.8"), a stack with the number of your apps that have the title (its page asks which) and, as the
-     * card grows wide (`full`, 0 to 1: they fade in with it, so nothing pops while the accordion moves), the ratings
-     * as JustWatch shows them: IMDb, Rotten Tomatoes, JustWatch.
+     * The badges top right on the card (`cell`), on dark pills: a stack with the number of your apps that have the
+     * title (its page asks which), then IMDb's score (TMDB's when IMDb has none); as the card grows wide (`full`, 0 to
+     * 1: they fade in with it, so nothing pops while the accordion moves) IMDb, TMDB, Rotten Tomatoes left to right,
+     * each with its logo.
      */
     private void drawBadges(Canvas c, Recs.Pick p, float s, float full) {
         // One size whatever the card's scale: text that grew with the card re-measured on every frame and jittered.
         float h = 34 * k, pad = 12 * k, m = 14 * k, right = cell.right - m;
         lScore.setTextSize(20 * k);
-        right = pill(c, p.scoreText, right, h, pad);
         if (!p.alts.isEmpty()) {
             String n = APP_COUNTS[Math.min(APP_COUNTS.length - 1, p.alts.size() + 1)];
             float icon = 18 * k, iw = Symbols.width(getContext(), "layers", icon);
@@ -7991,26 +8098,39 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(n, tmp.left + pad + iw + 6 * k, tmp.centerY() + Ui.halfCap(lScore), lScore);
             right = tmp.left - 8 * k;
         }
+        // Left to right IMDb, TMDB, RT. IMDb's always (TMDB's when IMDb has none); the others fade in as the card
+        // widens, sliding it left.
+        boolean imdb = !p.imdbText.isEmpty();
+        float rt = badgeWidth(2, p.tomatoText, pad), tmdb = imdb ? badgeWidth(0, p.scoreText, pad) : 0;
         if (full > 0.01f) {
-            int pillA = scorePill.getAlpha(), textA = lScore.getAlpha();
-            scorePill.setAlpha(Math.round(pillA * full));
-            lScore.setAlpha(Math.round(textA * full));
-            right = pill(c, p.imdbText, right, h, pad);
-            right = pill(c, p.tomatoText, right, h, pad);
-            pill(c, p.jwText, right, h, pad);
-            scorePill.setAlpha(pillA);
-            lScore.setAlpha(textA);
+            badge(c, 2, p.tomatoText, right, h, pad, full);
+            if (imdb) badge(c, 0, p.scoreText, right - rt * full, h, pad, full);
         }
+        if (imdb) badge(c, 1, p.imdbText, right - (rt + tmdb) * full, h, pad, 1);
+        else badge(c, 0, p.scoreText, right - rt * full, h, pad, 1);
     }
 
-    /** One dark pill ending at `right` with `text` (none when empty); returns where the next one ends. */
-    private float pill(Canvas c, String text, float right, float h, float pad) {
-        if (text.isEmpty()) return right;
-        float w = lScore.measureText(text) + 2 * pad;
-        tmp.set(right - w, cell.top + 14 * k, right, cell.top + 14 * k + h);
+    private static final float BADGE_LOGO = 0.8f;   // the logos on the cards, to the info page's
+
+    /** The room a `badge` takes, the gap after it included (0 when empty). */
+    private float badgeWidth(int logo, String text, float pad) {
+        return text.isEmpty() ? 0 : pad + logoWidth(logo) * BADGE_LOGO + 7 * k + lScore.measureText(text) + pad + 8 * k;
+    }
+
+    /** One dark pill ending at `right`: rating `logo`'s logo and `text` (none when empty), `a` opaque. */
+    private void badge(Canvas c, int logo, String text, float right, float h, float pad, float a) {
+        if (text.isEmpty()) return;
+        float w = badgeWidth(logo, text, pad) - 8 * k, top = cell.top + 14 * k;
+        int pillA = scorePill.getAlpha(), textA = lScore.getAlpha();
+        scorePill.setAlpha(Math.round(pillA * a));
+        tmp.set(right - w, top, right, top + h);
         c.drawRoundRect(tmp, h / 2, h / 2, scorePill);
-        c.drawText(text, tmp.left + pad, tmp.centerY() + Ui.halfCap(lScore), lScore);
-        return tmp.left - 8 * k;
+        scorePill.setAlpha(pillA);
+        float x = right - w + pad, cy = top + h / 2;
+        drawLogo(c, logo, x, cy, BADGE_LOGO, a);
+        lScore.setAlpha(Math.round(textA * a));
+        c.drawText(text, x + logoWidth(logo) * BADGE_LOGO + 7 * k, cy + Ui.halfCap(lScore), lScore);
+        lScore.setAlpha(textA);
     }
 
     /**
@@ -8143,7 +8263,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     topIndex = tab;     // as on Apple TV: moving up to the tabs focuses the selected tab
                 } else {
                     zone = Z_SHELF;
-                    if (!shelf.isEmpty()) shelfIndex = nearest(tileRects, tileRects.length, cardRects[slotOf(cardIndex)].centerX());
+                    // the first card is wide, so its center sits over the third app: it goes to the first one
+                    if (!shelf.isEmpty()) shelfIndex = slotOf(cardIndex) == 0 ? 0 : nearest(tileRects, tileRects.length, cardRects[slotOf(cardIndex)].centerX());
                 }
                 break;
             case Z_TOP:
@@ -8159,7 +8280,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         zone = Z_SHELF;
                     } else {
                         zone = Z_CARDS;
-                        cardIndex = cardAt(nearest(cardRects, visible(), topRects[topIndex].centerX()));
+                        // a tab (or Search) opens its row at the first card: a long last tab sits over the second
+                        boolean tabRow = topIndex < TABS || topIndex == SEARCH_SLOT;
+                        cardIndex = cardAt(tabRow ? 0 : nearest(cardRects, visible(), topRects[topIndex].centerX()));
                     }
                 } else if ((topIndex < TABS || topIndex == SEARCH_SLOT) && !lightButtons.isEmpty()) {
                     topIndex = TABS;   // up from the tabs reaches the corner buttons without walking the row

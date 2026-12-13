@@ -75,14 +75,14 @@ final class Recs {
         long releasedAt;
         double rank;   // a search result's place (Titles.searchRank); not saved
         boolean named;   // its name (or its person's) fits the words searched
-        /** TMDB's user score (vote_average, 0 to 10; 0 = none yet) and its text for the card ("★ 7.8", made once). */
+        /** TMDB's user score (vote_average, 0 to 10; 0 = none yet) and its text for the card ("7.8", by its logo; made once). */
         double score;
         String scoreText = "";
         /** JustWatch's ratings, as it shows them: IMDb score and votes, Rotten Tomatoes' meter, JustWatch's own (0 to 100). */
         double imdb;
         int imdbVotes, tomato, jw;
         boolean certifiedFresh;
-        String imdbText = "", tomatoText = "", jwText = "";   // for the card and the info page, made once
+        String imdbText = "", tomatoText = "";   // for the card, by their logos ("7.4", "92%"), made once
         /** For the info page: the synopsis, the director (or the series' creators), the top cast, every genre, the age rating. */
         String overview = "", director = "", cast = "", genres = "", certification = "", length = "";   // length: "2h 5m", "3 seasons"
         String window = "";     // Trending tab: "day", "week" or "day,week" (the windows the title is trending in)
@@ -101,7 +101,7 @@ final class Recs {
 
         void setScore(double value) {
             score = value;
-            scoreText = value > 0 ? "\u2605 " + String.format(Ui.locale(), "%.1f", value) : "";
+            scoreText = value > 0 ? String.format(Ui.locale(), "%.1f", value) : "";
         }
 
         void setRatings(double imdbScore, int votes, int tomatoMeter, boolean fresh, int jwRating) {
@@ -110,9 +110,8 @@ final class Recs {
             tomato = tomatoMeter;
             certifiedFresh = fresh;
             jw = jwRating;
-            imdbText = imdb > 0 ? "IMDb " + String.format(Ui.locale(), "%.1f", imdb) : "";
-            tomatoText = tomato > 0 ? "\uD83C\uDF45 " + tomato + "%" : "";
-            jwText = jw > 0 ? "JW " + jw + "%" : "";
+            imdbText = imdb > 0 ? String.format(Ui.locale(), "%.1f", imdb) : "";
+            tomatoText = tomato > 0 ? tomato + "%" : "";
         }
 
         /** "12K" or "1.2M": the IMDb votes, short, for the info page. */
