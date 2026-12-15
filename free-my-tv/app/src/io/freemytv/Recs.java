@@ -506,7 +506,7 @@ final class Recs {
         if (source == null) return list;
         if (tab.watchlist) {
             Set<String> watchlist = Account.watchlist(context);
-            for (Pick p : source) if (watchlist.contains(key(p))) list.add(p);
+            for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop)) list.add(p);
             return list;
         }
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
@@ -1620,18 +1620,20 @@ final class Recs {
         for (int i = keys.size() - 1; i >= 0 && list.size() < ROW_MAX; i--) {
             String k = keys.get(i);
             Pick p = known.get(k);
-            if (p != null) {
-                list.add(p);
-                continue;
-            }
             try {
-                int colon = k.indexOf(':');
-                String kind = k.substring(0, colon);
-                JSONObject o = get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang());
-                String backdrop = o.optString("backdrop_path", "");
-                p = pick(o, kind, "", backdrop.isEmpty() || "null".equals(backdrop) ? null : backdrop);
-                if (!k.equals(key(p))) throw new IOException("unexpected title id");
-                p.window = WATCH;
+                // Cards without a backdrop cannot finish loading. Keep animation: this is the person's own list.
+                if (p == null) {
+                    int colon = k.indexOf(':');
+                    String kind = k.substring(0, colon);
+                    JSONObject o = get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang());
+                    String backdrop = o.optString("backdrop_path", "");
+                    if (!Rows.watchlistHasArt(backdrop)) throw new IOException("missing backdrop");
+                    p = pick(o, kind, "", backdrop);
+                    if (!k.equals(key(p))) throw new IOException("unexpected title id");
+                    p.window = WATCH;
+                } else if (!Rows.watchlistHasArt(p.backdrop)) {
+                    throw new IOException("missing backdrop");
+                }
                 list.add(p);
             } catch (Exception e) {
                 AppLog.w("watchlist " + k + ": " + e);

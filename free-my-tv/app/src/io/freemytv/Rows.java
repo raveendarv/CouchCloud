@@ -29,6 +29,10 @@ final class Rows {
         return Math.max(minPad, Math.min(pad, (room - textTotal - (n - 1) * gap) / (2 * n)));
     }
 
+    static boolean watchlistHasArt(String backdrop) {
+        return backdrop != null && !backdrop.isEmpty() && !"null".equals(backdrop);
+    }
+
     /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */
     static int[] quota(int n) {
         int top = n / 3, rec = n / 6;

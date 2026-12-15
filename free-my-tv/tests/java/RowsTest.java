@@ -16,6 +16,10 @@ public final class RowsTest {
         eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");
         eq(10f, Rows.tabPad(1450, 6, 1500, 26, 4, 10), "keep the minimum padding");
         eq(26f, Rows.tabPad(0, 0, 1500, 26, 4, 10), "no tabs");
+        eq(false, Rows.watchlistHasArt(null), "cached watchlist title without a backdrop");
+        eq(false, Rows.watchlistHasArt(""), "empty TMDB backdrop");
+        eq(false, Rows.watchlistHasArt("null"), "null TMDB backdrop");
+        eq(true, Rows.watchlistHasArt("/image.jpg"), "watchlist title with a backdrop");
 
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");
