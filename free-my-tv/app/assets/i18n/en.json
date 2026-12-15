@@ -150,7 +150,9 @@
  "Not interested": "Not interested",
  "Not on your streaming apps.": "Not on your streaming apps.",
  "Nothing": "Nothing",
+ "Nothing downloaded yet": "Nothing downloaded yet",
  "Nothing found for “{query}”": "Nothing found for “{query}”",
+ "Nothing in {language} here": "Nothing in {language} here",
  "Nothing is downloading": "Nothing is downloading",
  "Nothing new": "Nothing new",
  "Notifications": "Notifications",
@@ -406,6 +408,7 @@
  "{n} min in": "{n} min in",
  "{n} min left": "{n} min left",
  "{n} ms": "{n} ms",
+ "{side} · {language}": "{side} · {language}",
  "{size} downloaded so far": "{size} downloaded so far",
  "← → to move · OK to drop · Back to cancel": "← → to move · OK to drop · Back to cancel"
 }

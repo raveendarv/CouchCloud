@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The calls to the user's Radarr (API v3). Synchronous, never throws, no android.*: call it from a background
+ * The calls to the user's Radarr (API v3). Synchronous, no android.*: call it from a background
  * thread. Nothing here is logged: the base address and the key are private.
  */
 final class Radarr {
@@ -143,11 +143,13 @@ final class Radarr {
     }
 
     /** The TMDB ids of the movies Radarr has a file for, the newest first; none when Radarr can't be asked. */
-    static List<Integer> downloaded(String base, String key, int max) {
+    static List<Integer> downloaded(String base, String key, int max) throws IOException {
         try {
             return Releases.downloaded(call(trim(base), key, "GET", "/api/v3/movie", null, READ, null), max);
-        } catch (Failure | RuntimeException e) {   // plain Java (tools/test.sh): no AppLog here
-            return new ArrayList<>();
+        } catch (Failure e) {
+            throw new IOException("Radarr movie list request failed (state " + e.state + ")");
+        } catch (RuntimeException e) {
+            throw new IOException("Radarr returned an invalid movie list");
         }
     }
 

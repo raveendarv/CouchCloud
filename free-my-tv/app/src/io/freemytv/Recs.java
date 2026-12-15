@@ -237,7 +237,7 @@ final class Recs {
     private volatile long rankedStamp = -1;
     private volatile int period = -1;
     private volatile boolean fetching;
-    private volatile boolean watchlistFetchFailed;
+    private volatile boolean watchlistFetchFailed, downloadedFetchFailed;
     private volatile String error = "";
     private volatile boolean light;     // light design: builds only the cards (all three tabs' cards fit in memory)
     private volatile long failedAt, keyStamp, linkRetryAt;
@@ -258,7 +258,7 @@ final class Recs {
         failed.remove(what);
         return false;
     }
-    private volatile String listLanguage = "";   // language used for the saved titles, genres and texts
+    private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
 
     /**
      * The picture chosen for a title (bestBackdrop, once its details came), kept by title: one that comes back in a
@@ -305,11 +305,15 @@ final class Recs {
                 JSONObject all = new JSONObject(saved);
                 for (java.util.Iterator<String> it = all.keys(); it.hasNext(); ) {
                     String id = it.next();
-                    if (Tabs.byId(id) == null) continue;   // a tab that's gone (Series)
+                    if (Tabs.byId(id) == null && !DOWNLOADED_LIST.equals(id)) continue;   // a tab that's gone (Series)
                     lists.put(id, parse(all.getJSONArray(id)));
                     listAts.put(id, cache.getLong("listAt:" + id, 0));
                 }
             }
+        } catch (Exception e) {
+            AppLog.w("reading cached recommendation lists: " + e.getClass().getSimpleName());
+        }
+        try {
             // Format markers: a list whose shape changed is dropped and fetched again. The drop is saved at once with the
             // marker: saved only by the next successful fetch, an offline start would have kept the old list under a new marker.
             boolean dropped = false;
@@ -327,12 +331,13 @@ final class Recs {
                 cache.edit().putInt("kindFormat", 2).apply();
                 dropped = true;
             }
-            if (cache.getInt("otherFormat", 0) != 2) {   // The watchlist has its own tab now.
+            int otherFormat = cache.getInt("otherFormat", 0);
+            if (otherFormat < Rows.LIST_SIDE_FORMAT) {   // Downloads move to My list.
                 lists.remove("other");
                 listAts.remove("other");
-                SharedPreferences.Editor e = cache.edit().putInt("otherFormat", 2);
-                if (WATCH.equals(savedWhen())) e.remove("otherWhen");
-                e.apply();
+                Rows.ListPrefs migrated = Rows.migrateListPrefs(otherFormat, savedWhen(), savedListSide());
+                cache.edit().putInt("otherFormat", Rows.LIST_SIDE_FORMAT).putString("otherWhen", migrated.otherWhen)
+                        .putString("listSide", migrated.listSide).apply();
                 dropped = true;
             }
             if (cache.getInt("panFormat", 0) != 2) {   // Pan-India gained Malayalam (and 12 titles per language): fetched again
@@ -343,10 +348,11 @@ final class Recs {
                 dropped = true;
             }
             period = cache.getInt("period", -1);
-            listLanguage = cache.getString("language", cache.getBoolean("english", false) ? "en" : "pt");
+            fetchedLanguage = cache.getString("language", cache.getBoolean("english", false) ? "en" : "pt");
             keyStamp = cache.getLong("keyStamp", 0);
             if (dropped) save();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            AppLog.w("updating recommendation cache format: " + e.getClass().getSimpleName());
         }
         io.execute(this::rankAll);   // the saved lists, in the profile's order, before the first refresh
     }
@@ -375,7 +381,10 @@ final class Recs {
         try {
             Profile profile = ProfileStore.get(context);
             JSONObject perTab = new JSONObject();
-            for (Tabs.Tab t : Tabs.enabled()) perTab.put(t.id, lists.containsKey(t.id) ? lists.get(t.id).size() : 0);
+            for (Tabs.Tab t : Tabs.enabled()) {
+                List<Pick> list = lists.get(listKey(t));
+                perTab.put(t.id, list == null ? 0 : list.size());
+            }
             try (FileOutputStream out = new FileOutputStream(part)) {
                 out.write(new JSONObject().put("count", all().size()).put("tabs", perTab).put("error", error)
                         .put("profile", profile.isEmpty() ? 0 : profile.builtAt).put("account", Account.status(context)).put("at", System.currentTimeMillis())
@@ -392,8 +401,11 @@ final class Recs {
     /** The refresh is running (the home screen shows placeholder cards for a tab that has nothing yet). */
     boolean fetching() { return fetching; }
 
-    boolean showEmptyWatchlist(Tabs.Tab tab) {
-        return Rows.showEmptyWatchlist(lists.get(tab.id), watchlistFetchFailed);
+    boolean showEmptyList(Tabs.Tab tab, String side, String language) {
+        boolean downloads = GOT.equals(side);
+        List<Pick> fetched = lists.get(downloads ? DOWNLOADED_LIST : tab.id);
+        boolean failed = downloads ? downloadedFetchFailed : watchlistFetchFailed;
+        return language.isEmpty() && !downloads ? Rows.showEmptyWatchlist(fetched, failed) : fetched != null && !failed;
     }
 
     static String periodLabel() {
@@ -438,7 +450,7 @@ final class Recs {
     private List<Pick> all() {
         List<Pick> out = new ArrayList<>();
         for (Tabs.Tab t : Tabs.ALL) {
-            List<Pick> l = lists.get(t.id);
+            List<Pick> l = lists.get(listKey(t));
             if (l != null) out.addAll(l);
         }
         return out;
@@ -483,7 +495,7 @@ final class Recs {
     List<Pick> now(Tabs.Tab tab) {
         if (!hasKey(context) || tab == null) return new ArrayList<>();
         List<Pick> pool = candidates(tab);
-        if (pool.isEmpty() || wholeList(tab)) return pool;
+        if (pool.isEmpty() || tab.watchlist) return pool;
         String rk = rowKey(tab);
         synchronized (rowLock) {
             loadShown();
@@ -507,12 +519,14 @@ final class Recs {
     /** The tab's titles that fit its choices (window, language, kind, side), without the ones you rated or favorited. */
     private List<Pick> candidates(Tabs.Tab tab) {
         List<Pick> list = new ArrayList<>();
-        List<Pick> source = lists.get(tab.id);
+        String side = tab.watchlist ? listSide() : "";
+        boolean downloads = GOT.equals(side);
+        List<Pick> source = lists.get(downloads ? DOWNLOADED_LIST : tab.id);
         if (source == null) return list;
-        if (tab.watchlist) {
+        if (tab.watchlist && !downloads) {
             Set<String> watchlist = Account.watchlist(context);
             for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop)) list.add(p);
-            return list;
+            return Rows.filterListLanguage(list, listLanguage(), p -> p.lang);
         }
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, language = tab.pan ? panLanguage() : "", kind = tabKind(tab);
@@ -522,20 +536,21 @@ final class Recs {
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
             if (tab.other && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;
-            if (tab.other && (when.isEmpty() ? ownSide(p.window) : !when.equals(p.window))) continue;
+            if (tab.other && !when.isEmpty() && !when.equals(p.window)) continue;
+            if (downloads && !Rows.watchlistHasArt(p.backdrop)) continue;
             if (!language.isEmpty() && !p.lang.equals(language)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
             // Whether its details are in doesn't matter here: the row must not change as they arrive (they fill the card in
             // place). Any service: Stremio finds a stream for what the TV's apps lack.
             list.add(p);
         }
-        return list;
+        return downloads ? Rows.filterListLanguage(list, listLanguage(), p -> p.lang) : list;
     }
 
     /** A row belongs to its tab and the choices made on it: another window, language, kind or side is another row. */
-    private String rowKey(Tabs.Tab tab) {
+    String rowKey(Tabs.Tab tab) {
         return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + (tab.pan ? panLanguage() : "") + "|" + tabKind(tab)
-                + "|" + (tab.other ? otherWhen() + "|" + otherLanguage() : "");
+                + "|" + (tab.other ? otherWhen() + "|" + otherLanguage() : tab.watchlist ? listSide() + "|" + listLanguage() : "");
     }
 
     private void saveRow(String rk, List<Pick> row) {
@@ -682,7 +697,6 @@ final class Recs {
             reload(tab, 0);
             return;
         }
-        if (tab.other && ownSide(otherWhen())) listAts.remove(tab.id);
         String rk = rowKey(tab);
         synchronized (rowLock) { rows.remove(rk); }
         cache.edit().remove("row:" + rk).apply();
@@ -700,7 +714,7 @@ final class Recs {
      * hear when they are in. Nothing when the row is full, is being extended, or found nothing more lately.
      */
     void more(Tabs.Tab tab) {
-        if (!hasKey(context) || tab == null || wholeList(tab)) return;
+        if (!hasKey(context) || tab == null || tab.watchlist) return;
         List<Pick> l = lists.get(tab.id);
         if (l == null || l.isEmpty()) return;   // no list yet: the refresh brings it
         final String rk = rowKey(tab);
@@ -958,26 +972,27 @@ final class Recs {
     }
 
     /**
-     * The tab's list fetched again now (OK on the open tab; the watchlist when its tab opens), unless it was fetched
+     * The tab's list fetched again now (OK on the open tab; My list when its tab opens), unless it was fetched
      * less than `olderThan` ago. False: nothing asked.
      */
     boolean reload(Tabs.Tab tab, long olderThan) {
         if (tab == null) return false;
-        if (tab.watchlist) Account.pullSoon();
-        Long at = fetchedAt.get(tab.id);
+        String id = listKey(tab);
+        if (tab.watchlist && !DOWNLOADED_LIST.equals(id)) Account.pullSoon();
+        Long at = fetchedAt.get(id);
         long now = System.currentTimeMillis();
         if (at != null && now - at < olderThan && now >= at) {
             if (tab.watchlist) refreshIfStale();
             return false;
         }
-        listAts.remove(tab.id);
+        listAts.remove(id);
         refreshIfStale();
         return true;
     }
 
     /** reload()'s list hasn't come yet. */
     boolean reloading(Tabs.Tab tab) {
-        return tab != null && !listAts.containsKey(tab.id);
+        return tab != null && !listAts.containsKey(listKey(tab));
     }
 
     /** HomeView: the tab on screen, whose cards trim() keeps. */
@@ -1037,11 +1052,12 @@ final class Recs {
         long sinceFail = now - failedAt;    // negative = the clock went back: don't wait
         if (!newKey && failedAt != 0 && sinceFail >= 0 && sinceFail < 10 * 60_000L) return;
         int p = period(now);
-        boolean all = newKey || p != period || !listLanguage.equals(Ui.language);
+        boolean all = newKey || p != period || !fetchedLanguage.equals(Ui.language);
         List<Tabs.Tab> stale = new ArrayList<>();
         for (Tabs.Tab t : Tabs.enabled()) {
-            long at = listAts.getOrDefault(t.id, 0L);
-            List<Pick> l = lists.get(t.id);
+            String id = listKey(t);
+            long at = listAts.getOrDefault(id, 0L);
+            List<Pick> l = lists.get(id);
             boolean expired = l == null || at == 0 || now - at > LIST_EVERY || now < at;
             if (expired || (!t.watchlist && (all || l.isEmpty()))) stale.add(t);
         }
@@ -1055,7 +1071,7 @@ final class Recs {
         List<Pick> toDetail = new ArrayList<>();
         if (!profile.isEmpty()) {   // the scorer needs every candidate's details, not just this hour's
             for (Tabs.Tab t : Tabs.enabled()) {
-                List<Pick> l = lists.get(t.id);
+                List<Pick> l = lists.get(listKey(t));
                 if (l != null) for (Pick pick : l) if (!pick.detailed && !failedLately("d:" + key(pick), DETAILS_WAIT)) toDetail.add(pick);
             }
         }
@@ -1081,7 +1097,6 @@ final class Recs {
                     try {
                         fetchList(t, p, stale.indexOf(t) * 10 * 60_000L);
                     } catch (Exception e) {
-                        if (t.watchlist) watchlistFetchFailed = true;
                         listFailures++;
                         listError = e.getMessage() == null ? e.toString() : e.getMessage();
                         AppLog.w("recommendations: " + t.id + ": " + listError);
@@ -1096,7 +1111,10 @@ final class Recs {
                 if (!stale.contains(shown)) detailTab(shown);   // its list was here already: its row's details, if any are missing, first
                 if (!stale.isEmpty()) {
                     StringBuilder sizes = new StringBuilder("lists:");
-                    for (Tabs.Tab t : Tabs.enabled()) sizes.append(' ').append(t.id).append(' ').append(lists.containsKey(t.id) ? lists.get(t.id).size() : 0);
+                    for (Tabs.Tab t : Tabs.enabled()) {
+                        List<Pick> list = lists.get(listKey(t));
+                        sizes.append(' ').append(t.id).append(' ').append(list == null ? 0 : list.size());
+                    }
                     AppLog.w(sizes.toString());
                 }
                 // One failing title doesn't stop the others; whatever has no app on the TV is not downloaded.
@@ -1107,7 +1125,7 @@ final class Recs {
                 if (!profile.isEmpty()) {   // the scorer needs every candidate's details, not just this hour's
                     List<Pick> candidates = new ArrayList<>();
                     for (Tabs.Tab t : Tabs.enabled()) {
-                        List<Pick> l = lists.get(t.id);
+                        List<Pick> l = lists.get(listKey(t));
                         if (l == null) continue;
                         for (Pick pick : l) {
                             if (pick.detailed || failedLately("d:" + key(pick), DETAILS_WAIT)) continue;
@@ -1337,7 +1355,7 @@ final class Recs {
      */
     private void fetchList(Tabs.Tab tab, int p, long ageOffset) throws Exception {
         if (tab.watchlist) {
-            fetchWatchlist(tab);
+            fetchMyList(tab);
             return;
         }
         if (tab.trending) {
@@ -1390,7 +1408,7 @@ final class Recs {
         listAts.put(tab.id, System.currentTimeMillis() - ageOffset);
         fetchedAt.put(tab.id, System.currentTimeMillis());
         period = p;
-        listLanguage = Ui.language;
+        fetchedLanguage = Ui.language;
     }
 
     /** Counts the choices made on the tabs (window, language, kind, side): HomeView names its tabs again when it moves. */
@@ -1410,7 +1428,13 @@ final class Recs {
     private void chosen() {
         choices++;
         notifyListeners();
-        main.post(this::refreshIfStale);   // on the UI thread, as the tick; a running job picks the row up itself (detailAll)
+        main.post(() -> {
+            try {
+                refreshIfStale();
+            } catch (Exception e) {
+                AppLog.w("refresh after tab choice: " + e);
+            }
+        });
     }
 
     /** The Pan-India tab's language filter: a TMDB code ("te") or "" for all of them. Kept across restarts. */
@@ -1481,7 +1505,7 @@ final class Recs {
         listAts.put(tab.id, System.currentTimeMillis() - ageOffset);
         fetchedAt.put(tab.id, System.currentTimeMillis());
         period = p;
-        listLanguage = Ui.language;
+        fetchedLanguage = Ui.language;
     }
 
     /** One of the Trending tab's lists on TMDB (a page number can follow). */
@@ -1509,16 +1533,12 @@ final class Recs {
     /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
     private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
     /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
-    static final String SOON = "soon", OUT = "out", WATCH = "list", GOT = "got";
+    static final String SOON = "soon", OUT = "out", GOT = Rows.GOT;
+    private static final String DOWNLOADED_LIST = "mylist:" + GOT;
     private static final int DOWNLOADED_MAX = 40;
 
-    /** Radarr's downloads: shown in their order, never with the other sides. */
-    static boolean ownSide(String when) {
-        return GOT.equals(when);
-    }
-
-    private boolean wholeList(Tabs.Tab tab) {
-        return tab.watchlist || (tab.other && ownSide(otherWhen()));
+    private String listKey(Tabs.Tab tab) {
+        return tab.watchlist && GOT.equals(listSide()) ? DOWNLOADED_LIST : tab.id;
     }
 
     /** Radarr answered the last time its queue was asked (HomeView asks every 30 s): the home server can be off. */
@@ -1536,18 +1556,15 @@ final class Recs {
 
     /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
     String otherWhen() {
-        String when = savedWhen();
-        return GOT.equals(when) && !radarrOn() ? "" : when;   // Radarr taken out of config.properties, or the server off: both sides
+        return savedWhen();
     }
 
-    /** The side as chosen, Recently downloaded even while Radarr doesn't answer. */
     String savedWhen() {
         return cache.getString("otherWhen", "");
     }
 
     void setOtherWhen(String when) {
         cache.edit().putString("otherWhen", when).apply();
-        if (ownSide(when)) listAts.remove("other");   // as it is now (a title downloaded a minute ago too)
         chosen();
     }
 
@@ -1558,6 +1575,32 @@ final class Recs {
 
     void setOtherLanguage(String language) {
         cache.edit().putString("otherLanguage", language).apply();
+        chosen();
+    }
+
+    /** My list's effective side; the saved downloads choice survives Radarr going away. */
+    String listSide() {
+        return radarrOn() && GOT.equals(savedListSide()) ? GOT : "";
+    }
+
+    String savedListSide() {
+        return cache.getString("listSide", "");
+    }
+
+    void setListSide(Tabs.Tab tab, String side) {
+        if (side.equals(savedListSide())) return;
+        cache.edit().putString("listSide", side).apply();
+        listAts.remove(listKey(tab));
+        if (!GOT.equals(side)) Account.pullSoon();
+        chosen();
+    }
+
+    String listLanguage() {
+        return cache.getString("listLanguage", "");
+    }
+
+    void setListLanguage(String language) {
+        cache.edit().putString("listLanguage", language).apply();
         chosen();
     }
 
@@ -1589,19 +1632,6 @@ final class Recs {
         }
         List<Pick> list = new ArrayList<>();
         roundRobin(list, new HashSet<>(), groups, 2 * OTHER_SOON * tab.languages.length);
-        // Radarr's newest files (the movies it has on disk): only on their side.
-        for (int id : GOT.equals(otherWhen()) ? Radarr.downloaded(Config.RADARR_URL, Config.RADARR_KEY, DOWNLOADED_MAX) : java.util.Collections.<Integer>emptyList()) {
-            try {
-                List<Pick> one = new ArrayList<>();
-                add(one, get("/movie/" + id + "?language=" + lang()), "movie", "", false, java.util.Collections.<String>emptySet());
-                for (Pick x : one) {
-                    x.window = GOT;
-                    list.add(x);
-                }
-            } catch (Exception e) {
-                AppLog.w("downloaded movie/" + id + ": " + e.getMessage());
-            }
-        }
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
@@ -1615,11 +1645,56 @@ final class Recs {
         listAts.put(tab.id, System.currentTimeMillis() - ageOffset);
         fetchedAt.put(tab.id, System.currentTimeMillis());
         period = p;
-        listLanguage = Ui.language;
+        fetchedLanguage = Ui.language;
     }
 
-    private void fetchWatchlist(Tabs.Tab tab) throws IOException {
-        List<Pick> old = lists.get(tab.id), list = new ArrayList<>();
+    private void fetchMyList(Tabs.Tab tab) throws IOException {
+        String id = listKey(tab);
+        boolean downloads = DOWNLOADED_LIST.equals(id);
+        List<Pick> list;
+        try {
+            list = downloads ? fetchDownloaded(id) : fetchWatchlist(id);
+        } catch (IOException | RuntimeException e) {
+            if (downloads) downloadedFetchFailed = true;
+            else watchlistFetchFailed = true;
+            throw e;
+        }
+        lists.put(id, list);
+        long now = System.currentTimeMillis();
+        listAts.put(id, now);
+        fetchedAt.put(id, now);
+        if (downloads) downloadedFetchFailed = false;
+        else watchlistFetchFailed = false;
+    }
+
+    private List<Pick> fetchDownloaded(String listId) throws IOException {
+        List<Pick> list = new ArrayList<>();
+        Map<Integer, Pick> known = new HashMap<>();
+        List<Pick> old = lists.get(listId);
+        if (old != null) for (Pick p : old) if (p.detailed && Rows.watchlistHasArt(p.backdrop)) known.put(p.id, p);
+        for (int id : Radarr.downloaded(Config.RADARR_URL, Config.RADARR_KEY, DOWNLOADED_MAX)) {
+            try {
+                JSONObject o = get("/movie/" + id + "?language=" + lang());
+                String backdrop = o.optString("backdrop_path", "");
+                if (!Rows.watchlistHasArt(backdrop)) throw new IllegalArgumentException("missing backdrop");
+                if (Config.HIDE_ANIMATION && animated(o)) continue;
+                Pick p = pick(o, "movie", "", backdrop);
+                if (p.id != id) throw new IllegalArgumentException("unexpected title id");
+                Pick cached = known.get(id);
+                if (cached != null) {
+                    cached.popularity = p.popularity;
+                    p = cached;
+                }
+                list.add(p);
+            } catch (Exception e) {
+                AppLog.w("downloaded movie/" + id + ": " + e);
+            }
+        }
+        return list;
+    }
+
+    private List<Pick> fetchWatchlist(String id) throws IOException {
+        List<Pick> old = lists.get(id), list = new ArrayList<>();
         Map<String, Pick> known = new HashMap<>();
         if (old != null) for (Pick p : old) known.put(key(p), p);
         List<String> keys = new ArrayList<>(Account.watchlist(context));
@@ -1636,7 +1711,7 @@ final class Recs {
                     if (!Rows.watchlistHasArt(backdrop)) throw new IllegalArgumentException("missing backdrop");
                     p = pick(o, kind, "", backdrop);
                     if (!k.equals(key(p))) throw new IllegalArgumentException("unexpected title id");
-                    p.window = WATCH;
+                    p.window = Rows.WATCH;
                 } else if (!Rows.watchlistHasArt(p.backdrop)) {
                     throw new IllegalArgumentException("missing backdrop");
                 }
@@ -1645,13 +1720,7 @@ final class Recs {
                 AppLog.w("watchlist " + k + ": " + e);
             }
         }
-        synchronized (listLock) {
-            lists.put(tab.id, list);
-        }
-        long now = System.currentTimeMillis();
-        listAts.put(tab.id, now);
-        fetchedAt.put(tab.id, now);
-        watchlistFetchFailed = false;
+        return list;
     }
 
     private static void place(Map<String, Pick> found, Map<String, Pick> known, Pick x, String window) {
@@ -2965,7 +3034,7 @@ final class Recs {
                 all.put(entry.getKey(), a);
             }
             SharedPreferences.Editor e = cache.edit().putString("lists", all.toString()).putInt("period", period)
-                    .putString("language", listLanguage)
+                    .putString("language", fetchedLanguage)
                     .putLong("keyStamp", keyStamp).putInt("version", CACHE_VERSION);
             for (Map.Entry<String, Long> entry : listAts.entrySet()) e.putLong("listAt:" + entry.getKey(), entry.getValue());
             // Watchmode links of titles no longer in the list go (the refused-key mark stays).

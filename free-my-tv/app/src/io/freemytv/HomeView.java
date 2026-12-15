@@ -223,7 +223,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // The card's menu (hold OK on a pick): a row of round buttons under the card, in the home screen's own style.
     private boolean menuOpen, menuOkDown;
     /** Hold OK on a tab: its choice as text pills. Which: the Trending windows, Pan-India's languages, a tab's movies/series. */
-    private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5;   // RATINGS: "Watched", under a card; OTHERS: New & upcoming's sides and language
+    private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5, MY_LIST = 10;
     private static final String[] RATING_ACTIONS = {"rate:4", "rate:6", "rate:8", "rate:10"};
     private int menuPills;
     private Tabs.Tab menuTab;
@@ -235,9 +235,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming's menu: up to 3 sides, All and 6 languages; the Info page: its tiles and pills
+    private static final int MENU_MAX = 11, INFO_MAX = 10;
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
+    private final String[] menuLabels = new String[MENU_MAX];
     private int featured;
     private final RectF[] cardRects = new RectF[VISIBLE];
     // Info page (hold OK on a title → Info): the title in full, over everything but the panels and toasts, in its own layer.
@@ -951,6 +952,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (i == tab && t.pan && !recs.panLanguage().isEmpty()) name += " · " + Ui.tr(Scorer.languageName(recs.panLanguage()));
                 if (i == tab && t.kind == null && !recs.tabKind(t).isEmpty()) name += " · " + menuLabel("kind:" + recs.tabKind(t));
                 if (i == tab && t.other && !recs.otherLanguage().isEmpty()) name += " · " + menuLabel("lang:" + recs.otherLanguage());
+                if (t.watchlist) {
+                    String language = recs.listLanguage();
+                    name = Rows.listName(recs.listSide(), i == tab && !language.isEmpty() ? menuLabel("lang:" + language) : "",
+                            name, Ui.tr("Recently downloaded"), Ui.tr("{side} · {language}"));
+                }
                 tabs[i] = name;
             }
             tabsGeneration = Ui.generation;
@@ -3227,7 +3233,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** What a tab's hold menu offers and what is chosen now. */
     private int pillsOf(Tabs.Tab t) {
-        return t.watchlist ? NO_PILLS : t.trending ? WINDOWS : t.pan ? LANGUAGES : t.other ? OTHERS : t.kind == null ? KINDS : NO_PILLS;
+        return t.watchlist ? MY_LIST : t.trending ? WINDOWS : t.pan ? LANGUAGES : t.other ? OTHERS : t.kind == null ? KINDS : NO_PILLS;
     }
 
     private String chosenOf(Tabs.Tab t) {
@@ -3236,6 +3242,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case LANGUAGES: return recs.panLanguage();
             case KINDS: return both("kind:", recs.tabKind(t), "movie", "tv");
             case OTHERS: return both("when:", recs.otherWhen(), Recs.OUT, Recs.SOON) + ",lang:" + recs.otherLanguage();
+            case MY_LIST: return "side:" + recs.listSide() + ",lang:" + recs.listLanguage();
             default: return "";
         }
     }
@@ -3262,12 +3269,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (menuPills == LANGUAGES) {
             menuActions.add("");
             for (String l : t.languages) menuActions.add(l);
-        } else if (menuPills == OTHERS) {   // New & upcoming: just out and/or coming, then its language
-            menuActions.add("when:" + Recs.OUT);
-            menuActions.add("when:" + Recs.SOON);
-            if (radarrOn()) menuActions.add("when:" + Recs.GOT);
-            menuActions.add("lang:");
-            for (String l : t.languages) menuActions.add("lang:" + l);
+        } else if (menuPills == OTHERS || menuPills == MY_LIST) {
+            sidePills(t);
         } else {   // Movies, Series: each on or off
             menuActions.add("kind:movie");
             menuActions.add("kind:tv");
@@ -3276,6 +3279,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         String[] chosen = chosenOf(t).split(",");   // several (the Trending tab: its list, its window, its kinds): the focus starts on the window
         menuIndex = Math.max(0, menuActions.indexOf(chosen[menuPills == WINDOWS ? 1 : 0]));
         aim(menuFocus, menuIndex, true);
+    }
+
+    private void sidePills(Tabs.Tab t) {
+        menuActions.clear();
+        if (t.watchlist) {
+            menuActions.add("side:");
+            if (radarrOn()) menuActions.add("side:" + Recs.GOT);
+        } else {
+            menuActions.add("when:" + Recs.OUT);
+            menuActions.add("when:" + Recs.SOON);
+        }
+        menuActions.add("lang:");
+        for (String l : t.languages) menuActions.add("lang:" + l);
     }
 
     /** The Trending tab's pills: its two lists (trending, top rated), movies or series, then the windows of the list chosen. */
@@ -3304,16 +3320,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(menuLabel(menuActions.get(menuIndex)));
     }
 
-    /** OK on a pill that is on or off by itself (Movies, Series; New releases, Upcoming): the row follows and the menu stays open for the other one. */
+    /** A side or kind changes the row while leaving the menu open. */
     private void togglePill(String a) {
         click.open();
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
+        else if (a.startsWith("side:")) recs.setListSide(menuTab, a.substring("side:".length()));
         else {
             String pressed = a.substring("when:".length()), now = recs.otherWhen();
-            // Downloads are a side of their own: New releases or Upcoming from there shows that side.
-            if (Recs.ownSide(pressed)) recs.setOtherWhen(now.equals(pressed) ? "" : pressed);
-            else if (Recs.ownSide(now)) recs.setOtherWhen(pressed);
-            else recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
+            recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
         }
         layoutLight();   // the tab's name says what is on; the check marks change the pills' widths
         layoutMenu();
@@ -3495,6 +3509,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float width = 0;
         boolean pills = menuPills != NO_PILLS;
         String chosen = pills ? chosen() : "";
+        if (pills) for (int i = 0; i < n; i++) menuLabels[i] = pillLabel(menuActions.get(i), chosen);
         if (panelMenu()) {   // a tab's choices: a panel under the tab bar, one row per group (the Trending tab: its lists, then their windows)
             float pad = MENU_PAD * k, rowGap = 14 * k;
             int rows = 1;
@@ -3503,7 +3518,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int[] rowN = new int[rows];
             for (int i = 0; i < n; i++) {
                 int r = menuRow(i);
-                rowW[r] += lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k + (rowN[r]++ > 0 ? gap : 0);
+                rowW[r] += lTip.measureText(menuLabels[i]) + 2 * 28 * k + (rowN[r]++ > 0 ? gap : 0);
             }
             for (float rw : rowW) width = Math.max(width, rw);
             width += 2 * pad;
@@ -3514,20 +3529,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             for (int r = 0; r < rows; r++) x[r] = left + pad;
             for (int i = 0; i < n; i++) {
                 int r = menuRow(i);
-                float wi = lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k, cy = top + pad + h1 / 2 + r * (h1 + rowGap);
+                float wi = lTip.measureText(menuLabels[i]) + 2 * 28 * k, cy = top + pad + h1 / 2 + r * (h1 + rowGap);
                 menuRects[i].set(x[r], cy - h1 / 2, x[r] + wi, cy + h1 / 2);
                 x[r] += wi + gap;
             }
             return;
         }
-        for (int i = 0; i < n; i++) width += (pills ? lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k : w1) + (i > 0 ? pillGap(i, gap) : 0);
+        for (int i = 0; i < n; i++) width += (pills ? lTip.measureText(menuLabels[i]) + 2 * 28 * k : w1) + (i > 0 ? pillGap(i, gap) : 0);
         // A card's row sits under the card: the focused entry's name, then the row.
         float left = Math.max(MARGIN * k, Math.min(CONTENT_R * k - width, menuCard.centerX() - width / 2));
         float cy = menuCard.bottom + (pills ? 56 : 46) * k;
         if (menuPills == WATCH_MENU || (menuPills == RATINGS && infoOpen)) cy = menuCard.top - 56 * k;   // the card is at the foot of the screen: its pill sits above it; on the Info page the "Watch on" tiles are under the pill
         float x = left;
         for (int i = 0; i < n; i++) {
-            float wi = pills ? lTip.measureText(pillLabel(menuActions.get(i), chosen)) + 2 * 28 * k : w1;
+            float wi = pills ? lTip.measureText(menuLabels[i]) + 2 * 28 * k : w1;
             menuRects[i].set(x, cy - h1 / 2, x + wi, cy + h1 / 2);
             x += wi + (i + 1 < n ? pillGap(i + 1, gap) : gap);
         }
@@ -3537,12 +3552,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * The row of a tab menu's entry: the Trending tab's lists above, movies and series under them, their windows below;
-     * the New & upcoming tab's sides above its languages; every other menu is one row.
+     * the New & upcoming and My list tabs' sides above their languages; every other menu is one row.
      */
     private int menuRow(int i) {
         String a = menuActions.get(i);
         if (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG) return i;   // a drop-down: one per row
-        if (menuPills == OTHERS) return a.startsWith("when:") ? 0 : 1;
+        if (menuPills == OTHERS || menuPills == MY_LIST) return a.startsWith("lang:") ? 1 : 0;
         if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
     }
@@ -3654,7 +3669,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             switchList(a.equals("mode:rated"));
             return;
         }
-        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:"))) {
+        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:") || a.startsWith("side:"))) {
             togglePill(a);
             return;
         }
@@ -3696,8 +3711,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (menuPills != NO_PILLS) {   // the tab's window, language or kind, kept across restarts; the tab's name says it
             if (menuPills == WINDOWS) recs.setTrendingWindow(a);
             else if (menuPills == LANGUAGES) recs.setPanLanguage(a);
+            else if (menuPills == MY_LIST) recs.setListLanguage(a.substring("lang:".length()));
             else recs.setOtherLanguage(a.substring("lang:".length()));
             layoutLight();
+            layoutMenu();
             retarget(true);
             updateCards();
             heroDirty = true;
@@ -3828,7 +3845,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:10": return Ui.tr("Loved it");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
-            case "when:got": return Ui.tr("Recently downloaded");
+            case "side:": return Ui.tr("My list");
+            case "side:" + Recs.GOT: return Ui.tr("Recently downloaded");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "te": case "hi": case "kn": case "ml": case "ta": case "en": return Ui.tr(Scorer.languageName(action));
@@ -3882,7 +3900,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             lTip.setColor(was);
         }
         if (menuPills != NO_PILLS && !power) {   // text pills: the chosen one with a check mark, the focused one white
-            String chosen = chosen();
             if (panelMenu()) {   // the panel the rows sit in: dark glass under the tab bar, over the dimmed cards
                 float rad = (L_BUTTON / 2 + MENU_PAD) * k;
                 tmp.set(menuPanel);
@@ -3915,7 +3932,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 lTip.setColor(blend(0xEBFFFFFF, L_INK, f));
                 lTip.setAlpha(255);
-                c.drawText(pillLabel(menuActions.get(i), chosen), cell.centerX(), cell.centerY() + Ui.halfCap(lTip), lTip);
+                c.drawText(menuLabels[i], cell.centerX(), cell.centerY() + Ui.halfCap(lTip), lTip);
             }
             lTip.setColor(tone(L_INK, WHITE));
             c.restoreToCount(save);
@@ -5594,9 +5611,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (it.tmdbId > 0) note(Inbox.GOT, "movie:" + it.tmdbId, it.year > 0 ? it.title + " (" + it.year + ")" : it.title);
             if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
         }
-        boolean onGot = tab < nTabs() && tabList.get(tab).other && Recs.GOT.equals(recs.otherWhen());
-        boolean flipped = wasUp != Recs.radarrUp && Recs.GOT.equals(recs.savedWhen());   // the server went or came back: Recently downloaded with it
-        if ((onGot && !r.ready.isEmpty()) || (flipped && tab < nTabs() && tabList.get(tab).other)) reloadTab(1);   // Recently downloaded open: the new one joins the row (1: without the click of OK)
+        boolean onList = tab < nTabs() && tabList.get(tab).watchlist;
+        boolean onGot = onList && Recs.GOT.equals(recs.listSide());
+        boolean flipped = wasUp != Recs.radarrUp;
+        boolean sideChanged = flipped && Recs.GOT.equals(recs.savedListSide());
+        if (sideChanged) {
+            tabs = null;
+            if (onList) updateCards();
+            else layoutLight();
+            retarget(true);
+        }
+        if (flipped && menuOpen && menuPills == MY_LIST) {
+            String focusedPill = menuActions.get(menuIndex);
+            sidePills(menuTab);
+            layoutMenu();
+            int next = menuActions.indexOf(focusedPill);
+            if (next < 0) menuOkDown = false;
+            menuIndex = Math.max(0, next);
+            aim(menuFocus, menuIndex, false);
+            invalidateOverlays();
+        }
+        if ((onGot && !r.ready.isEmpty()) || (onList && sideChanged)) reloadTab(1);   // without the click of OK
         layoutQueue();
         for (int i = 0; i < qRows.size(); i++) {
             if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
@@ -7434,8 +7469,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String[] laidOutTabs;
     private final float[] tabTextWidths = new float[TABS];
     private float lastTabRight, tabPad, tabChevronWidth;
-    private String emptyWatchlist = "";
-    private float emptyWatchlistWidth;
+    private String emptyList = "";
+    private float emptyListWidth;
+    private String cardsListKey = "";
 
     private void layoutLight() {
         if (lTab == null) return;
@@ -7540,7 +7576,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (lTab != null && laidOutTabs != tabs()) layoutLight();
         recs.setCurrent(current);
         List<Recs.Pick> list = recs.now(current);
-        if (!samePicks(list, cards)) {
+        String listKey = current.watchlist ? recs.rowKey(current) : "";
+        boolean anotherList = !listKey.equals(cardsListKey);
+        cardsListKey = listKey;
+        if (anotherList || !samePicks(list, cards)) {
             // A rated card left the row: the window stays where it was (it starts at its first card that is still
             // there) and the focus keeps its slot. Starting again at 0 with the old index put the focus on a slot past
             // the window: no card wide, the wide slot drawn with the tall picture, until the next key.
@@ -7568,14 +7607,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             retarget(false);   // the wide slot and the focus follow (a rated card left: fewer slots)
         }
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
-        emptyWatchlist = "";
+        emptyList = "";
         if (current.watchlist && cards.isEmpty()) {
-            switch (Account.tokenState()) {
-                case MISSING: emptyWatchlist = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist"); break;
-                case REFUSED: emptyWatchlist = Ui.tr("TMDB refused its token: run recs.py token again"); break;
-                default: if (recs.showEmptyWatchlist(current)) emptyWatchlist = Ui.tr("Your watchlist is empty");
+            String side = recs.listSide(), language = recs.listLanguage();
+            boolean downloads = Recs.GOT.equals(side);
+            Account.TokenState token = Account.tokenState();
+            if (!downloads && token == Account.TokenState.MISSING) {
+                emptyList = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist");
+            } else if (!downloads && token == Account.TokenState.REFUSED) {
+                emptyList = Ui.tr("TMDB refused its token: run recs.py token again");
+            } else if (recs.showEmptyList(current, side, language)) {
+                if (!language.isEmpty()) emptyList = Ui.trf("Nothing in {language} here", "language", menuLabel("lang:" + language));
+                else emptyList = downloads ? Ui.tr("Nothing downloaded yet") : Ui.tr("Your watchlist is empty");
             }
-            if (lCardMeta != null) emptyWatchlistWidth = lCardMeta.measureText(emptyWatchlist);
+            if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
         }
         rowMoved();   // this tab's cards first...
         // ...then the other tabs', so switching shows them at once; not in the TV's first minutes, when the system starts
@@ -7616,7 +7661,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tab = index;
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
-        if (t.watchlist || (t.other && Recs.ownSide(recs.otherWhen()))) reloadTab(30_000);
+        if (t.watchlist) reloadTab(30_000);
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();
@@ -7806,8 +7851,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawLeavingCard(c);
         for (int i = 0; i < VISIBLE; i++) if (i != top) drawLightCard(c, i);
         if (top >= 0) drawLightCard(c, top);
-        if (!emptyWatchlist.isEmpty() && cards.isEmpty() && !recs.fetching()) {
-            c.drawText(emptyWatchlist, (MARGIN + CONTENT_R) * k / 2 - emptyWatchlistWidth / 2,
+        if (!emptyList.isEmpty() && cards.isEmpty() && !recs.fetching()) {
+            c.drawText(emptyList, (MARGIN + CONTENT_R) * k / 2 - emptyListWidth / 2,
                     cardRects[0].centerY() + Ui.halfCap(lCardMeta), lCardMeta);
         }
         if (HomeData.coinCount() > 0) drawQuotes(c);

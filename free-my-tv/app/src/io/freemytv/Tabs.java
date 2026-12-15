@@ -9,6 +9,8 @@ import java.util.List;
  * "tabs". The ids are what Recs keys its lists by and what the recommendation profile keys its pools by.
  */
 final class Tabs {
+    private static final String[] LIST_LANGUAGES = {"en", "ta", "ml", "te", "hi", "kn"};
+
     static final class Tab {
         final String id, label, kind;   // kind: null = movies and series, "movie", "tv"
         final String[] languages;       // TMDB original_language codes
@@ -41,8 +43,8 @@ final class Tabs {
         new Tab("ta", "Tamil", null, false, false, false, false, "ta"),
         new Tab("en-movie", "English", null, false, false, false, false, "en"),
         new Tab("pan", "Pan-India", "movie", true, false, false, false, "ml", "te", "hi", "kn"),
-        new Tab("other", "New & upcoming", "movie", false, false, true, false, "en", "ta", "ml", "te", "hi", "kn"),
-        new Tab("mylist", "My list", null, false, false, false, true),
+        new Tab("other", "New & upcoming", "movie", false, false, true, false, LIST_LANGUAGES),
+        new Tab("mylist", "My list", null, false, false, false, true, LIST_LANGUAGES),
     };
 
     private Tabs() {}
