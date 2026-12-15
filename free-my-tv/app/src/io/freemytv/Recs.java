@@ -1543,7 +1543,9 @@ final class Recs {
     /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
     private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
     /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
-    static final String SOON = "soon", OUT = "out", GOT = Rows.GOT;
+    static final String SOON = "soon", OUT = "out";
+    /** My list's Recently downloaded side. */
+    static final String GOT = Rows.GOT;
     private static final String DOWNLOADED_LIST = "mylist:" + GOT;
     private static final int DOWNLOADED_MAX = 40;
 
@@ -1598,7 +1600,7 @@ final class Recs {
     }
 
     void setListSide(Tabs.Tab tab, String side) {
-        if (side.equals(savedListSide())) return;
+        if (side.equals(listSide())) return;
         cache.edit().putString("listSide", side).apply();
         listAts.remove(listKey(tab));
         if (!GOT.equals(side)) Account.pullSoon();

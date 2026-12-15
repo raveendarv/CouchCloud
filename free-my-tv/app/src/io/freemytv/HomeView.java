@@ -222,7 +222,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final RectF slideRect = new RectF(), slideA = new RectF(), slideB = new RectF();
     // The card's menu (hold OK on a pick): a row of round buttons under the card, in the home screen's own style.
     private boolean menuOpen, menuOkDown;
-    /** Hold OK on a tab: its choice as text pills. Which: the Trending windows, Pan-India's languages, a tab's movies/series. */
+    /** RATINGS: Watched under a card; OTHERS and MY_LIST: each tab's sides and languages. */
     private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5, MY_LIST = 10;
     private static final String[] RATING_ACTIONS = {"rate:4", "rate:6", "rate:8", "rate:10"};
     private int menuPills;
@@ -235,7 +235,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 11, INFO_MAX = 10;
+    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming and My list: up to 9; Trending: lists, kinds and windows; Info: tiles and pills
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private final String[] menuLabels = new String[MENU_MAX];
@@ -3687,6 +3687,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             closeMenu();
             click.open();
             recs.searchLang = a;
+            layoutMenu();
             searchFiltered();
             return;
         }
@@ -3706,6 +3707,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (menuPills == RATINGS) {
             rate(p, Integer.parseInt(a.substring("rate:".length())));
+            layoutMenu();
             return;
         }
         if (menuPills != NO_PILLS) {   // the tab's window, language or kind, kept across restarts; the tab's name says it
