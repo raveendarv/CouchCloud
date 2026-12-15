@@ -140,6 +140,7 @@ final class Outbox {
         for (Op o : ops) apply(o);
         // Keep known positions after applying local changes, then append newly seen titles.
         // The first pull has only TMDB's per-kind order (movies, then series).
+        // The same per-kind order applies to new titles discovered together in any later pull.
         ordered.retainAll(watchlist);
         ordered.addAll(watchlist);
         watchlist.clear();

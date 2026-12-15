@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,15 +27,14 @@ import java.util.concurrent.ExecutorService;
 
 /** Builds the account's profile without making the recommendation fetcher wait for it. */
 final class ProfileJob {
-    private static final long DAY = 86_400_000L, RETRY = 10 * 60_000L;
     private static final int CORPUS_MAX = 2000;
     private final ExecutorService worker = Ui.background(1);
-    private volatile long lastTry = -RETRY - 1;
+    private volatile long retryAt;
     private volatile boolean running;
     private volatile Boolean homeProcess;
 
     synchronized void consider(Context c, Recs recs) {
-        if (Boolean.FALSE.equals(homeProcess) || running || SystemClock.elapsedRealtime() - lastTry <= RETRY) return;
+        if (Boolean.FALSE.equals(homeProcess) || running || SystemClock.elapsedRealtime() < retryAt) return;
         running = true;
         try {
             worker.execute(() -> {
@@ -43,19 +43,19 @@ final class ProfileJob {
                     if (!homeProcess) return;
                     if (Account.token(c) == null || Account.tokenRefused(c) || !Account.pulledHere(c)) return;
                     long now = System.currentTimeMillis(), built = ProfileStore.get(c).builtAt;
-                    if (built > 0 && built <= now && now - built <= DAY) return;
-                    lastTry = SystemClock.elapsedRealtime();
-                    build(c, recs);
+                    if (built > 0 && built <= now && now - built <= ProfileBuildPolicy.DAY) return;
+                    retryAt = ProfileBuildPolicy.nextTryAt(SystemClock.elapsedRealtime(), false);
+                    if (!build(c, recs)) retryAt = ProfileBuildPolicy.nextTryAt(SystemClock.elapsedRealtime(), true);
                 } catch (Exception e) {
-                    lastTry = SystemClock.elapsedRealtime();
+                    retryAt = ProfileBuildPolicy.nextTryAt(SystemClock.elapsedRealtime(), false);
                     AppLog.w("profile build: " + e);
                 } finally {
                     running = false;
                 }
             });
         } catch (RuntimeException e) {
+            retryAt = ProfileBuildPolicy.nextTryAt(SystemClock.elapsedRealtime(), false);
             running = false;
-            lastTry = SystemClock.elapsedRealtime();
             AppLog.w("profile worker: " + e);
         }
     }
@@ -65,7 +65,7 @@ final class ProfileJob {
         return ProfileProcess.nameFromCmdline(Files.readAllBytes(new File("/proc/self/cmdline").toPath()));
     }
 
-    private static void build(Context c, Recs recs) throws Exception {
+    private static boolean build(Context c, Recs recs) throws Exception {
         Map<String, Double> rated = Account.rated(c);
         Set<String> favorites = Account.favorites(c), watchlist = Account.watchlist(c);
         Set<String> keys = new TreeSet<>(rated.keySet());
@@ -78,29 +78,7 @@ final class ProfileJob {
 
         File dir = ProfileStore.dir(c);
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("can't create profile directory");
-        File libraryFile = new File(dir, "library.json");
-        Map<String, ProfileBuilder.Detail> details = readLibrary(libraryFile);
-        details.keySet().retainAll(keys);
-        try {
-            for (String key : keys) {
-                if (details.containsKey(key)) continue;
-                int colon = key.indexOf(':');
-                String kind = key.substring(0, colon);
-                try {
-                    JSONObject raw = recs.api("/" + kind + "/" + key.substring(colon + 1) + "?language=en-US&append_to_response=credits,keywords");
-                    ProfileBuilder.Detail d = ProfileBuilder.readDetail(raw.toString(), kind,
-                            error -> AppLog.w("profile details " + key + ": " + error));
-                    if (d != null) details.put(key, d);
-                } catch (JSONException e) {
-                    AppLog.w("profile details " + key + ": " + e);
-                } catch (Recs.HttpError e) {
-                    if (e.code != 404) throw e;
-                    AppLog.w("profile details " + key + ": " + e.getMessage());
-                }
-            }
-        } finally {
-            saveLibrary(libraryFile, details);
-        }
+        Map<String, ProfileBuilder.Detail> details = fetchLibrary(new File(dir, "library.json"), keys, recs);
 
         File corpusFile = new File(dir, "corpus.json");
         Map<String, List<String>> corpus = readCorpus(corpusFile);
@@ -121,7 +99,7 @@ final class ProfileJob {
         File profileFile = ProfileStore.file(c);
         if (!result.canPublish()) {
             AppLog.w(profileFile.exists() ? "profile: 0 rated titles: kept the existing profile" : "profile: 0 rated titles: nothing to write");
-            return;
+            return false;
         }
         Profile p = result.profile;
         write(profileFile, new JSONObject().put("version", result.version).put("built", p.builtAt).put("rated", result.rated)
@@ -132,6 +110,40 @@ final class ProfileJob {
         AppLog.w("profile built: " + result.rated + " rated, " + details.size() + " library details, "
                 + corpus.size() + " corpus titles, " + p.weights.size() + " features, " + p.seen.size() + " seen, "
                 + p.watchlist.size() + " on the watchlist");
+        return true;
+    }
+
+    private static Map<String, ProfileBuilder.Detail> fetchLibrary(File file, Set<String> keys, Recs recs) throws IOException, JSONException {
+        if (keys.isEmpty()) return Collections.emptyMap();   // An empty pull must not erase the cache.
+        Map<String, ProfileBuilder.Detail> details = readLibrary(file);
+        details.keySet().retainAll(keys);
+        int newlyFetched = 0;
+        try {
+            for (String key : keys) {
+                if (details.containsKey(key)) continue;
+                int colon = key.indexOf(':');
+                String kind = key.substring(0, colon);
+                ProfileBuilder.Detail d;
+                try {
+                    JSONObject raw = recs.api("/" + kind + "/" + key.substring(colon + 1) + "?language=en-US&append_to_response=credits,keywords");
+                    d = ProfileBuilder.readDetail(raw.toString(), kind,
+                            error -> AppLog.w("profile details " + key + ": " + error));
+                } catch (JSONException e) {
+                    AppLog.w("profile details " + key + ": " + e);
+                    continue;
+                } catch (Recs.HttpError e) {
+                    if (e.code != 404) throw e;
+                    AppLog.w("profile details " + key + ": " + e.getMessage());
+                    continue;
+                }
+                if (d == null) continue;
+                details.put(key, d);
+                if (ProfileBuildPolicy.checkpointDue(++newlyFetched)) saveLibrary(file, details);
+            }
+        } finally {
+            saveLibrary(file, details);
+        }
+        return details;
     }
 
     private static Map<String, ProfileBuilder.Detail> readLibrary(File file) throws IOException {

@@ -1,6 +1,7 @@
 package io.freemytv;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public final class RowsTest {
@@ -23,6 +24,10 @@ public final class RowsTest {
         eq(false, Rows.watchlistHasArt(""), "empty TMDB backdrop");
         eq(false, Rows.watchlistHasArt("null"), "null TMDB backdrop");
         eq(true, Rows.watchlistHasArt("/image.jpg"), "watchlist title with a backdrop");
+        eq(false, Rows.showEmptyWatchlist(null, false), "no successful watchlist fetch yet");
+        eq(true, Rows.showEmptyWatchlist(Collections.emptyList(), false), "successful empty watchlist");
+        eq(false, Rows.showEmptyWatchlist(Collections.emptyList(), true), "failed refresh of an old empty watchlist");
+        eq(false, Rows.showEmptyWatchlist(Collections.singletonList("movie:1"), false), "cached titles are not an empty watchlist");
 
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");

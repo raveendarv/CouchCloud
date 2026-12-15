@@ -37,6 +37,10 @@ final class Rows {
         return backdrop != null && !backdrop.isEmpty() && !"null".equals(backdrop);
     }
 
+    static boolean showEmptyWatchlist(List<?> fetched, boolean fetchFailed) {
+        return !fetchFailed && fetched != null && fetched.isEmpty();
+    }
+
     /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */
     static int[] quota(int n) {
         int top = n / 3, rec = n / 6;

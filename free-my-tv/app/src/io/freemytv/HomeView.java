@@ -7573,7 +7573,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             switch (Account.tokenState()) {
                 case MISSING: emptyWatchlist = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist"); break;
                 case REFUSED: emptyWatchlist = Ui.tr("TMDB refused its token: run recs.py token again"); break;
-                default: emptyWatchlist = Ui.tr("Your watchlist is empty");
+                default: if (recs.showEmptyWatchlist(current)) emptyWatchlist = Ui.tr("Your watchlist is empty");
             }
             if (lCardMeta != null) emptyWatchlistWidth = lCardMeta.measureText(emptyWatchlist);
         }

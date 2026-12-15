@@ -237,6 +237,7 @@ final class Recs {
     private volatile long rankedStamp = -1;
     private volatile int period = -1;
     private volatile boolean fetching;
+    private volatile boolean watchlistFetchFailed;
     private volatile String error = "";
     private volatile boolean light;     // light design: builds only the cards (all three tabs' cards fit in memory)
     private volatile long failedAt, keyStamp, linkRetryAt;
@@ -390,6 +391,10 @@ final class Recs {
 
     /** The refresh is running (the home screen shows placeholder cards for a tab that has nothing yet). */
     boolean fetching() { return fetching; }
+
+    boolean showEmptyWatchlist(Tabs.Tab tab) {
+        return Rows.showEmptyWatchlist(lists.get(tab.id), watchlistFetchFailed);
+    }
 
     static String periodLabel() {
         int p = period(System.currentTimeMillis());
@@ -1076,6 +1081,7 @@ final class Recs {
                     try {
                         fetchList(t, p, stale.indexOf(t) * 10 * 60_000L);
                     } catch (Exception e) {
+                        if (t.watchlist) watchlistFetchFailed = true;
                         listFailures++;
                         listError = e.getMessage() == null ? e.toString() : e.getMessage();
                         AppLog.w("recommendations: " + t.id + ": " + listError);
@@ -1612,7 +1618,7 @@ final class Recs {
         listLanguage = Ui.language;
     }
 
-    private void fetchWatchlist(Tabs.Tab tab) {
+    private void fetchWatchlist(Tabs.Tab tab) throws IOException {
         List<Pick> old = lists.get(tab.id), list = new ArrayList<>();
         Map<String, Pick> known = new HashMap<>();
         if (old != null) for (Pick p : old) known.put(key(p), p);
@@ -1627,15 +1633,15 @@ final class Recs {
                     String kind = k.substring(0, colon);
                     JSONObject o = get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang());
                     String backdrop = o.optString("backdrop_path", "");
-                    if (!Rows.watchlistHasArt(backdrop)) throw new IOException("missing backdrop");
+                    if (!Rows.watchlistHasArt(backdrop)) throw new IllegalArgumentException("missing backdrop");
                     p = pick(o, kind, "", backdrop);
-                    if (!k.equals(key(p))) throw new IOException("unexpected title id");
+                    if (!k.equals(key(p))) throw new IllegalArgumentException("unexpected title id");
                     p.window = WATCH;
                 } else if (!Rows.watchlistHasArt(p.backdrop)) {
-                    throw new IOException("missing backdrop");
+                    throw new IllegalArgumentException("missing backdrop");
                 }
                 list.add(p);
-            } catch (Exception e) {
+            } catch (HttpError | org.json.JSONException | RuntimeException e) {
                 AppLog.w("watchlist " + k + ": " + e);
             }
         }
@@ -1645,6 +1651,7 @@ final class Recs {
         long now = System.currentTimeMillis();
         listAts.put(tab.id, now);
         fetchedAt.put(tab.id, now);
+        watchlistFetchFailed = false;
     }
 
     private static void place(Map<String, Pick> found, Map<String, Pick> known, Pick x, String window) {
@@ -2491,7 +2498,7 @@ final class Recs {
         final int code;
 
         HttpError(int code) {
-            super("TMDB returned HTTP " + code);
+            super(code == 401 ? "TMDB rejected the key" : "TMDB returned HTTP " + code);
             this.code = code;
         }
     }
@@ -2517,7 +2524,6 @@ final class Recs {
         if (bearer) c.setRequestProperty("Authorization", "Bearer " + key);
         try {
             int code = c.getResponseCode();
-            if (code == 401) throw new IOException("TMDB rejected the key");
             if (code != 200) throw new HttpError(code);
             return new JSONObject(read(c.getInputStream()));
         } finally {
