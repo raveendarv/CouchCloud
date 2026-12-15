@@ -66,7 +66,7 @@ final class Recs {
             String l = altLinks.get(app);
             return l == null || l.isEmpty() ? null : l;
         }
-        boolean detailed;
+        volatile boolean detailed;
         String lang = "";       // TMDB original_language ("ta", "hi"...), for the Pan-India quota
         // For the Scorer (from the details: genres, cast, crew, keywords), and its verdict.
         List<String> features = new ArrayList<>();
@@ -219,6 +219,7 @@ final class Recs {
     private final ExecutorService imageIo = Ui.background(1);
     /** Details of several titles at once: TMDB answers each in about 0.7 s, so one after another a tab's six took 5 s. */
     private final ExecutorService detailIo = Ui.background(4);
+    private final ProfileJob profileJob = new ProfileJob();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Listener> listeners = new ArrayList<>();
     /** Every tab's, this hour, built and ready to draw. Access order: what the screen draws (asked for on every frame) is never the one evicted. */
@@ -436,6 +437,12 @@ final class Recs {
             if (l != null) out.addAll(l);
         }
         return out;
+    }
+
+    Map<String, List<String>> detailedFeatures() {
+        Map<String, List<String>> corpus = new LinkedHashMap<>();
+        for (Pick p : all()) if (p.detailed) corpus.put(key(p), new ArrayList<>(p.features));
+        return corpus;
     }
 
     /** This hour's picks of the first tab (the first is the featured one). */
@@ -1013,7 +1020,9 @@ final class Recs {
 
     /** With a key: fetches the list if stale or the time of day (morning/afternoon/night) changed; then the details. */
     void refreshIfStale() {
-        if (!hasKey(context) || fetching) return;
+        if (!hasKey(context)) return;
+        profileJob.consider(context, this);
+        if (fetching) return;
         long now = System.currentTimeMillis();
         // Your TMDB account: what you did here that TMDB hasn't got (the outbox's own backoff says when), and the pull of
         // what you rated and want to watch, every 6 hours.
@@ -2476,6 +2485,15 @@ final class Recs {
         return get(path);
     }
 
+    static final class HttpError extends IOException {
+        final int code;
+
+        HttpError(int code) {
+            super("TMDB returned HTTP " + code);
+            this.code = code;
+        }
+    }
+
     private JSONObject get(String path) throws IOException, org.json.JSONException {
         // Some evenings this home line's TMDB connections are reset halfway: one more try before giving up.
         try {
@@ -2498,7 +2516,7 @@ final class Recs {
         try {
             int code = c.getResponseCode();
             if (code == 401) throw new IOException("TMDB rejected the key");
-            if (code != 200) throw new IOException("TMDB returned HTTP " + code);
+            if (code != 200) throw new HttpError(code);
             return new JSONObject(read(c.getInputStream()));
         } finally {
             c.disconnect();

@@ -185,6 +185,8 @@
  "Pause": "Pause",
  "Paused · {n}%": "Paused · {n}%",
  "Pick another release": "Pick another release",
+ "Picks aren't personal yet: TMDB refused the TV's token (run recs.py token)": "Picks aren't personal yet: TMDB refused the TV's token (run recs.py token)",
+ "Picks aren't personal yet: no TMDB account on the TV (run recs.py token)": "Picks aren't personal yet: no TMDB account on the TV (run recs.py token)",
  "Popular in {language}": "Popular in {language}",
  "Popular now": "Popular now",
  "Preview": "Preview",

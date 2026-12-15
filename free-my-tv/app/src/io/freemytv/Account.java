@@ -157,6 +157,18 @@ final class Account {
         }
     }
 
+    static Set<String> favorites(Context c) {
+        synchronized (lock) {
+            return new HashSet<>(load(c).favorites);
+        }
+    }
+
+    static long pulledAt(Context c) {
+        synchronized (lock) {
+            return load(c).pulledAt;
+        }
+    }
+
     static int pending(Context c) {
         synchronized (lock) {
             return load(c).ops.size();

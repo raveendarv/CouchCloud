@@ -15,8 +15,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * profile.json on the TV: written by tools/recs/recs.py push (through RecsInbox), read here, again whenever the file
- * changes. {"version":1,"built":<epoch ms>,"weights":{feature:w},"names":{feature:name},"seen":[key],
+ * The TV builds profile.json daily, replacing a pushed profile at its next build; it is re-read here when it changes.
+ * {"version":1,"built":<epoch ms>,"weights":{feature:w},"names":{feature:name},"seen":[key],
  * "watchlist":[key],"confidence":{lang:0..1}}.
  */
 final class ProfileStore {

@@ -2774,25 +2774,42 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void checkNotices() {
         final Context c = getContext().getApplicationContext();
         LOADER.execute(() -> {
-            JSONArray list = HomeMode.state(c).optJSONArray("notices");
-            long seen = ui.getLong("seenNotice", 0), newest = seen;
-            long cutoff = System.currentTimeMillis() - 24 * 3600_000L;
-            final List<String> fresh = new ArrayList<>();
-            final List<String[]> due = dueReminders();
-            for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
-            for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
-                JSONObject o = list.optJSONObject(i);
-                if (o == null) continue;
-                long at = o.optLong("at");
-                if (at <= seen || at < cutoff) continue;
-                fresh.add(o.optString("text"));
-                newest = Math.max(newest, at);
+            try {
+                JSONArray list = HomeMode.state(c).optJSONArray("notices");
+                long seen = ui.getLong("seenNotice", 0), newest = seen;
+                long now = System.currentTimeMillis(), cutoff = now - 24 * 3600_000L;
+                final List<String> fresh = new ArrayList<>();
+                final List<String[]> due = dueReminders();
+                for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
+                for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
+                    JSONObject o = list.optJSONObject(i);
+                    if (o == null) continue;
+                    long at = o.optLong("at");
+                    if (at <= seen || at < cutoff) continue;
+                    fresh.add(o.optString("text"));
+                    newest = Math.max(newest, at);
+                }
+                if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
+                if (Recs.hasKey(c) && ui.getLong("profileNoticeAt", 0) <= cutoff && !ProfileStore.file(c).exists()) {
+                    String notice = Account.token(c) == null
+                            ? Ui.tr("Picks aren't personal yet: no TMDB account on the TV (run recs.py token)")
+                            : Account.tokenRefused(c) ? Ui.tr("Picks aren't personal yet: TMDB refused the TV's token (run recs.py token)") : "";
+                    if (!notice.isEmpty()) {
+                        fresh.add(notice);
+                        ui.edit().putLong("profileNoticeAt", now).apply();
+                    }
+                }
+                if (!fresh.isEmpty()) handler.post(() -> {
+                    try {
+                        for (String[] d : due) note(Inbox.OUT, d[0], d[1]);
+                        for (String t : fresh) showToast(t, NOTE_INFO);
+                    } catch (Exception e) {
+                        AppLog.w("show notices: " + e);
+                    }
+                });
+            } catch (Exception e) {
+                AppLog.w("check notices: " + e);
             }
-            if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
-            if (!fresh.isEmpty()) handler.post(() -> {
-                for (String[] d : due) note(Inbox.OUT, d[0], d[1]);
-                for (String t : fresh) showToast(t, NOTE_INFO);
-            });
         });
     }
 
