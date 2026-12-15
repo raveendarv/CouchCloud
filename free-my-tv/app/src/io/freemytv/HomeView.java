@@ -3291,7 +3291,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             menuActions.add("when:" + Recs.SOON);
         }
         menuActions.add("lang:");
-        for (String l : t.languages) menuActions.add("lang:" + l);
+        for (String l : (t.watchlist ? Tabs.byId("other") : t).languages) menuActions.add("lang:" + l);
     }
 
     /** The Trending tab's pills: its two lists (trending, top rated), movies or series, then the windows of the list chosen. */
