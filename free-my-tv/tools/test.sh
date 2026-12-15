@@ -10,9 +10,9 @@ trap 'rm -rf "$out"' EXIT
 python3 -I tools/recs/tests/parity.py "$out"
 "$JAVAC" -nowarn -d "$out" app/src/io/freemytv/Profile.java app/src/io/freemytv/Scorer.java app/src/io/freemytv/Outbox.java app/src/io/freemytv/Titles.java \
     app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
-    app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java \
+    app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java app/src/io/freemytv/ProfileProcess.java \
     tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
-    tests/java/ProfileBuilderTest.java tests/java/LayersTest.java
+    tests/java/ProfileBuilderTest.java tests/java/LayersTest.java tests/java/ProfileProcessTest.java
 "$JAVA" -cp "$out" io.freemytv.ScorerTest
 "$JAVA" -cp "$out" io.freemytv.OutboxTest
 "$JAVA" -cp "$out" io.freemytv.TitlesTest
@@ -23,4 +23,5 @@ python3 -I tools/recs/tests/parity.py "$out"
 "$JAVA" -cp "$out" io.freemytv.RowsTest
 "$JAVA" -cp "$out" io.freemytv.ProfileBuilderTest "$out"
 "$JAVA" -cp "$out" io.freemytv.LayersTest
+"$JAVA" -cp "$out" io.freemytv.ProfileProcessTest
 python3 -I -m unittest discover -s tools/recs/tests -t tools/recs -p 'test_*.py'

@@ -1,6 +1,9 @@
 package io.freemytv;
 
+import android.app.Application;
 import android.content.Context;
+import android.os.Build;
+import android.os.Process;
 import android.os.SystemClock;
 
 import org.json.JSONArray;
@@ -28,13 +31,16 @@ final class ProfileJob {
     private final ExecutorService worker = Ui.background(1);
     private volatile long lastTry = -RETRY - 1;
     private volatile boolean running;
+    private volatile Boolean homeProcess;
 
     synchronized void consider(Context c, Recs recs) {
-        if (running || SystemClock.elapsedRealtime() - lastTry <= RETRY) return;
+        if (Boolean.FALSE.equals(homeProcess) || running || SystemClock.elapsedRealtime() - lastTry <= RETRY) return;
         running = true;
         try {
             worker.execute(() -> {
                 try {
+                    if (homeProcess == null) homeProcess = ProfileProcess.isHome(c.getPackageName(), processName());
+                    if (!homeProcess) return;
                     if (Account.token(c) == null || Account.tokenRefused(c) || !Account.pulledHere(c)) return;
                     long now = System.currentTimeMillis(), built = ProfileStore.get(c).builtAt;
                     if (built > 0 && built <= now && now - built <= DAY) return;
@@ -52,6 +58,11 @@ final class ProfileJob {
             lastTry = SystemClock.elapsedRealtime();
             AppLog.w("profile worker: " + e);
         }
+    }
+
+    private static String processName() throws IOException {
+        if (Build.VERSION.SDK_INT >= 28) return Application.getProcessName();
+        return ProfileProcess.nameFromCmdline(Files.readAllBytes(new File("/proc/self/cmdline").toPath()));
     }
 
     private static void build(Context c, Recs recs) throws Exception {
@@ -181,7 +192,7 @@ final class ProfileJob {
     }
 
     private static void write(File to, JSONObject json) throws IOException {
-        File part = new File(to.getPath() + ".part");
+        File part = new File(to.getPath() + ".part." + Process.myPid());
         try (FileOutputStream out = new FileOutputStream(part)) {
             out.write(json.toString().getBytes(StandardCharsets.UTF_8));
         }
