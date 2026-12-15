@@ -832,6 +832,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             speech = null;
             listening = false;
         }
+        if (pulling) unpull();
         saveState();
         recs.left();
         cancelReorder(true);
@@ -7578,6 +7579,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (lCardMeta != null) emptyWatchlistWidth = lCardMeta.measureText(emptyWatchlist);
         }
         rowMoved();   // this tab's cards first...
+        if (pulling) {
+            boolean there = zone == Z_CARDS && cardIndex < cards.size() && Recs.key(cards.get(cardIndex)).equals(pullKey);
+            if (there && cardIndex + 1 < cards.size() && !infoOpen && !menuOpen && !covered()) {   // they came: on to the first of them
+                pulling = false;
+                if (slotOf(cardIndex) < visible() - 1) {
+                    cardIndex++;
+                    slide.target = 0;
+                } else {
+                    slidePick = cardStart;
+                    cardStart++;
+                    cardIndex++;
+                    startSlide(1);
+                }
+                heroDirty = true;
+                retarget(false);
+                click.move();
+                rowMoved();
+            } else if (!there || !recs.loadingMore(current)) {
+                unpull();
+            }
+        }
         // ...then the other tabs', so switching shows them at once; not in the TV's first minutes, when the system starts
         // dozens of apps: 20-odd photo decodes (~200 ms each) on top made the whole start-up drag.
         long settle = SETTLE_MS - SystemClock.elapsedRealtime();
@@ -7682,6 +7704,35 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         slidePick = -1;
         slide.snap(-0.12f * dir);
         slide.target = 0;
+    }
+
+    private static final float PULL = 0.2f;   // of a slot: how far the row moves over for the card on its way
+    private boolean pulling;                  // Right on the row's last card while its next ones load
+    private final RectF pullRect = new RectF();
+    private String pullKey = "";              // the card the focus was on then
+
+    /**
+     * Right on the row's last card while the next ones are on their way: the row makes room (a gray card with the
+     * loading light comes in at the edge) and, when they arrive, the focus moves on to the first of them
+     * (updateCards). False: nothing is coming, the row's end.
+     */
+    private boolean pull() {
+        Tabs.Tab t = tabList.get(Math.min(tab, nTabs() - 1));
+        recs.more(t);
+        if (!recs.loadingMore(t)) return false;
+        pulling = true;
+        pullKey = Recs.key(cards.get(cardIndex));
+        slidePick = -1;
+        slide.target = -PULL;
+        return true;
+    }
+
+    /** Nothing came, or the focus went elsewhere: the row goes back to its place. */
+    private void unpull() {
+        pulling = false;
+        slide.target = 0;
+        heroDirty = true;
+        wake();
     }
 
     /**
@@ -7806,6 +7857,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawLeavingCard(c);
         for (int i = 0; i < VISIBLE; i++) if (i != top) drawLightCard(c, i);
         if (top >= 0) drawLightCard(c, top);
+        if (pulling && slide.value < -0.001f && !cards.isEmpty()) {   // the next card's place, loading, past the last slot
+            slotRect(visible() + slide.value, pullRect);
+            drawLightCard(c, null, pullRect, 0, 0, Math.min(1, -slide.value / PULL));
+        }
         if (!emptyWatchlist.isEmpty() && cards.isEmpty() && !recs.fetching()) {
             c.drawText(emptyWatchlist, (MARGIN + CONTENT_R) * k / 2 - emptyWatchlistWidth / 2,
                     cardRects[0].centerY() + Ui.halfCap(lCardMeta), lCardMeta);
@@ -8061,7 +8116,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (Math.abs(t) > 0.001f) {
             slotRect(i + t, slideRect);
             base = slideRect;
-            if (i == (t > 0 ? visible() - 1 : 0)) alpha = 1 - Math.min(1, Math.abs(t));
+            if (slidePick >= 0 && i == (t > 0 ? visible() - 1 : 0)) alpha = 1 - Math.min(1, Math.abs(t));   // only a card coming in fades (not a bump or a pull)
         }
         drawLightCard(c, p, base, cardFocus[i].value, cardShare[i], alpha);
     }
@@ -8415,6 +8470,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private boolean moveLight(int dx, int dy) {
+        if (pulling) unpull();   // any move lets go of the row's end (Right there pulls again)
         switch (zone) {
             case Z_SHELF:
                 // Up from an empty shelf too: move()'s older zones (the hero, the corner capsule) aren't drawn any more.
@@ -8432,7 +8488,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (dx != 0) {
                     int n = cards.size(), slot = slotOf(cardIndex), v = visible();
                     if (dx > 0) {   // past the last slot the window moves on (the row slides); the row's end gives a little
-                        if (cardIndex >= n - 1) bump(1);
+                        if (cardIndex >= n - 1) { if (!pull()) bump(1); }
                         else if (slot < v - 1) cardIndex++;
                         else { slidePick = cardStart; cardStart++; cardIndex++; startSlide(1); }
                     } else {
