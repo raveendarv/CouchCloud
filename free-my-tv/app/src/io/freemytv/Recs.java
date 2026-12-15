@@ -746,14 +746,17 @@ final class Recs {
             int n = CARDS - add.size();
             int[] want = mixed ? Rows.quota(n) : new int[] {n, 0, 0};
             List<Pick> batch = null;
-            for (int pass = 0; pass < 2 && batch == null; pass++) {
+            for (int pass = 0; pass < 4 && batch == null; pass++) {   // deeper up to three times: a page can hold only titles the list has
                 List<Pick> c;
                 synchronized (rowLock) { c = unseen(tab, candidates(tab), not); }
                 List<String> srcs = new ArrayList<>();
                 for (Pick p : c) srcs.add(mixed ? p.src : Rows.POPULAR);
                 int[] have = Rows.count(srcs);
                 boolean[] need = {have[0] < want[0], have[1] < want[1], have[2] < want[2]};
-                if (pass == 0 && (need[0] || need[1] || need[2]) && deeper(tab, need)) continue;   // the list grew: look again
+                if (pass < 3 && (need[0] || need[1] || need[2])) {
+                    boolean grew = deeper(tab, need);
+                    if (grew || pass < 2) continue;   // the list grew (or the next page may): look again
+                }
                 batch = new ArrayList<>();
                 for (int i : Rows.mix(srcs, n)) batch.add(c.get(i));
             }
@@ -768,6 +771,24 @@ final class Recs {
                 if (Rows.good(place + add.size(), p.imdb > 0 ? p.imdb : p.score, p.releasedAt, now, liked)) add.add(p);
                 else low.add(key(p));
             }
+        }
+        if (add.size() < CARDS) {
+            // TMDB has nothing more that you weren't shown lately (a short list: the best rated of the month has a
+            // handful): rather than an empty or a short row, the ones shown longest ago come back.
+            List<Pick> again = new ArrayList<>();
+            final Map<String, Long> at = new HashMap<>();
+            synchronized (rowLock) {
+                for (Pick p : candidates(tab)) {
+                    String k = key(p);
+                    if (not.contains(k) || low.contains(k)) continue;
+                    again.add(p);
+                    at.put(k, shownAt.containsKey(k) ? shownAt.get(k) : 0L);
+                }
+            }
+            java.util.Collections.sort(again, (x, y) -> Long.compare(at.get(key(x)), at.get(key(y))));
+            again = again.subList(0, Math.min(again.size(), CARDS - add.size()));
+            detailAll(again, WANTED_WAIT);
+            for (Pick p : again) if (p.detailed) add.add(p);
         }
         if (add.isEmpty()) {
             dry.put(rk, System.currentTimeMillis());
