@@ -162,6 +162,17 @@ public class RadarrTest {
         eq(1, asked.get(), "library: asking ran once");
         eq(1, seenWhenAsked.get(), "library: asking ran before the release request");
 
+        f.route("GET /api/v3/movie", 200, "[]");
+        eq(java.util.Collections.emptyList(), Radarr.downloaded(f.base(), "k", 40), "downloads: an empty library is valid");
+        f.route("GET /api/v3/movie", 503, "");
+        try {
+            Radarr.downloaded(f.base(), "k", 40);
+            eq(true, false, "downloads: a failed request is not an empty library");
+        } catch (IOException expected) {
+            eq(true, expected.getMessage().contains("Radarr movie list request failed"), "downloads: report failure");
+        }
+        f.route("GET /api/v3/movie", 200, "[{\"id\":42,\"hasFile\":true}]");
+
         // Grab.
         f.seen.clear();
         f.bodies.clear();

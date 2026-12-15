@@ -2,6 +2,7 @@ package io.freemytv;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * The rules of a tab's row of cards: which titles make its next set, when a title you were shown may come back, and
@@ -28,6 +29,36 @@ final class Rows {
         return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
     }
 
+    static final int LIST_SIDE_FORMAT = 3;
+    static final String GOT = "got", WATCH = "list";
+
+    static final class ListPrefs {
+        final String otherWhen, listSide;
+
+        ListPrefs(String otherWhen, String listSide) {
+            this.otherWhen = otherWhen;
+            this.listSide = listSide;
+        }
+    }
+
+    static ListPrefs migrateListPrefs(int format, String otherWhen, String listSide) {
+        if (format < LIST_SIDE_FORMAT && GOT.equals(otherWhen)) return new ListPrefs("", GOT);
+        if (format < 2 && WATCH.equals(otherWhen)) return new ListPrefs("", listSide);
+        return new ListPrefs(otherWhen, listSide);
+    }
+
+    static String listName(String side, String languageName, String watchlist, String downloads, String pattern) {
+        String label = GOT.equals(side) ? downloads : watchlist;
+        return languageName.isEmpty() ? label : pattern.replace("{side}", label).replace("{language}", languageName);
+    }
+
+    static <T> List<T> filterListLanguage(List<T> ordered, String language, Function<T, String> originalLanguage) {
+        if (language.isEmpty()) return ordered;
+        List<T> filtered = new ArrayList<>();
+        for (T title : ordered) if (language.equals(originalLanguage.apply(title))) filtered.add(title);
+        return filtered;
+    }
+
     static float tabPad(float textTotal, int n, float room, float pad, float gap, float minPad) {
         if (n <= 0) return pad;
         return Math.max(minPad, Math.min(pad, (room - textTotal - (n - 1) * gap) / (2 * n)));
@@ -39,6 +70,10 @@ final class Rows {
 
     static boolean showEmptyWatchlist(List<?> fetched, boolean fetchFailed) {
         return !fetchFailed && fetched != null && fetched.isEmpty();
+    }
+
+    static boolean myListInBackoff(Long failedAt, long now) {
+        return failedAt != null && now - failedAt < 60_000L;
     }
 
     /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */

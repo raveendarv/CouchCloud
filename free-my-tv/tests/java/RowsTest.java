@@ -16,6 +16,25 @@ public final class RowsTest {
         eq("", Rows.migrateMyList(""), "keep the saved all-tabs-off setting");
         eq(" \t", Rows.migrateMyList(" \t"), "keep a blank order verbatim");
         eq("ta,other,mylist", Rows.migrateMyList("ta,other"), "append to a nonblank saved order");
+        Rows.ListPrefs downloads = Rows.migrateListPrefs(2, "got", "");
+        eq("", downloads.otherWhen, "downloads no longer select a New & upcoming side");
+        eq("got", downloads.listSide, "move the downloads choice to My list");
+        Rows.ListPrefs upcoming = Rows.migrateListPrefs(2, "soon", "");
+        eq("soon", upcoming.otherWhen, "keep the Upcoming choice");
+        eq("", upcoming.listSide, "Upcoming does not select downloads");
+        Rows.ListPrefs oldWatchlist = Rows.migrateListPrefs(1, "list", "");
+        eq("", oldWatchlist.otherWhen, "keep the previous watchlist migration");
+        Rows.ListPrefs migrated = Rows.migrateListPrefs(3, "got", "");
+        eq("got", migrated.otherWhen, "do not migrate New & upcoming again");
+        eq("", migrated.listSide, "do not overwrite the new choice after migration");
+        String watchlistName = "My list", downloadsName = "Recently downloaded", namePattern = "{side} · {language}";
+        eq("My list", Rows.listName("", "", watchlistName, downloadsName, namePattern), "watchlist across all languages");
+        eq("Recently downloaded", Rows.listName("got", "", watchlistName, downloadsName, namePattern), "downloads across all languages");
+        eq("My list · Tamil", Rows.listName("", "Tamil", watchlistName, downloadsName, namePattern), "Tamil watchlist");
+        eq("Recently downloaded · Tamil", Rows.listName("got", "Tamil", watchlistName, downloadsName, namePattern), "Tamil downloads");
+        List<String> newestFirst = Arrays.asList("c", "b", "a");
+        eq(Arrays.asList("c", "a"), Rows.filterListLanguage(newestFirst, "ta", title -> title.equals("b") ? "en" : "ta"), "Tamil titles stay newest first");
+        eq(Arrays.asList("c", "b", "a"), Rows.filterListLanguage(newestFirst, "", title -> title.equals("b") ? "en" : "ta"), "all languages restore the whole row");
         eq(26f, Rows.tabPad(1000, 6, 1500, 26, 4, 10), "plenty of room");
         eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");
         eq(10f, Rows.tabPad(1450, 6, 1500, 26, 4, 10), "keep the minimum padding");
@@ -28,6 +47,11 @@ public final class RowsTest {
         eq(true, Rows.showEmptyWatchlist(Collections.emptyList(), false), "successful empty watchlist");
         eq(false, Rows.showEmptyWatchlist(Collections.emptyList(), true), "failed refresh of an old empty watchlist");
         eq(false, Rows.showEmptyWatchlist(Collections.singletonList("movie:1"), false), "cached titles are not an empty watchlist");
+        long fetchFailedAt = 12_000;
+        eq(true, Rows.myListInBackoff(fetchFailedAt, 12_000), "a failed personal list does not retry immediately");
+        eq(true, Rows.myListInBackoff(fetchFailedAt, 71_999), "OK cannot retry that side before a minute");
+        eq(false, Rows.myListInBackoff(fetchFailedAt, 72_000), "the failed side can retry after a minute");
+        eq(false, Rows.myListInBackoff(null, 12_000), "the other side can still fetch");
 
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");
