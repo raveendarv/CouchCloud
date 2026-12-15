@@ -470,7 +470,7 @@ public class SettingsActivity extends Activity {
             else if (error.equals(Recs.NO_KNOWN_APPS)) line = Ui.tr("None of the TV's streaming apps can give picks.");
             else if (error.equals(Recs.NO_APPS)) line = Ui.trf("TMDB has none of the TV's apps for tmdb_region={region}.", "region", Recs.REGION);
             else if (!error.isEmpty()) line = Ui.trf("Error: {error}.", "error", error);
-            else if (count > 0) line = Ui.trf("On · {n} titles from the TV's apps, {cards} new ones every hour.", "n", count, "cards", Recs.CARDS);
+            else if (count > 0) line = Ui.trf("On · {n} titles ready.", "n", count);
             else line = Ui.tr("Fetching titles…");
             long profileAt = recs.optLong("profile", 0);
             if (profileAt > 0 && count > 0 && error.isEmpty()) {

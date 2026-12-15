@@ -1,0 +1,68 @@
+package io.freemytv;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The rules of a tab's row of cards: which titles make its next set, when a title you were shown may come back, and
+ * what a title deep in the row needs. Plain Java (no Android): tools/test.sh runs its tests on a JDK.
+ */
+final class Rows {
+    /** Where a title came from: what is new and popular, the best rated of all time, or TMDB's recommendations for a title you rated highly. */
+    static final String POPULAR = "", TOP = "top", REC = "rec";
+    /** A title that was on screen stays away this long (on every tab), unless it is on your watchlist. */
+    static final long AWAY = 14 * 86_400_000L;
+    /** Past the first NO_FLOOR cards a title needs this score, unless it is NEW or has someone you like in it. */
+    static final double FLOOR = 5.0;
+    static final int NO_FLOOR = 12;
+    static final long NEW = 60 * 86_400_000L;
+
+    private Rows() {}
+
+    /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */
+    static int[] quota(int n) {
+        int top = n / 3, rec = n / 6;
+        return new int[] {n - top - rec, top, rec};
+    }
+
+    private static int source(String src) {
+        return TOP.equals(src) ? 1 : REC.equals(src) ? 2 : 0;
+    }
+
+    /** How many candidates each source has (popular, best rated, recommended). */
+    static int[] count(List<String> srcs) {
+        int[] have = new int[3];
+        for (String s : srcs) have[source(s)]++;
+        return have;
+    }
+
+    /**
+     * The next `n` of the candidates (their sources, in the order they'd be taken), as indices: each source's share
+     * first; what a source lacks, the others fill in order.
+     */
+    static List<Integer> mix(List<String> srcs, int n) {
+        int[] left = quota(n);
+        List<Integer> out = new ArrayList<>(), spare = new ArrayList<>();
+        for (int i = 0; i < srcs.size(); i++) {
+            int s = source(srcs.get(i));
+            if (left[s] > 0) {
+                left[s]--;
+                out.add(i);
+            } else {
+                spare.add(i);
+            }
+        }
+        for (int i = 0; i < spare.size() && out.size() < n; i++) out.add(spare.get(i));
+        return out;
+    }
+
+    /** Shown at `shownAt` (null: never): still to be kept out of new cards? */
+    static boolean away(Long shownAt, long now, boolean watchlisted) {
+        return shownAt != null && !watchlisted && now - shownAt < AWAY && now >= shownAt;
+    }
+
+    /** May a title be the row's card number `place` (0 = first)? `score` 0 = no votes yet: not held against it. */
+    static boolean good(int place, double score, long releasedAt, long now, boolean likedPerson) {
+        return place < NO_FLOOR || score <= 0 || score >= FLOOR || likedPerson || (releasedAt > 0 && now - releasedAt < NEW);
+    }
+}

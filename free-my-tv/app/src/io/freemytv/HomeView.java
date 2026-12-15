@@ -99,13 +99,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final long TOAST_MS = 6000, FADE_MS = 800;
     /** Blur radii of the shadow and shadowDeep paints (Shadows needs them to draw the same blur on older TVs). */
     private static final float SHADOW_BLUR = 26, DEEP_BLUR = 30;
-    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9;
+    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9, PANEL = 10;
     private static final int Z_STATUS = 0, Z_HERO = 1, Z_SHELF = 2, Z_DRAWER = 3;
     private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
     // The tab bar is a 68 px capsule; the cards sit on the 5-column grid (the wide one spans 3).
     private static final float L_TITLE_BASE = 122, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 262, L_CARD_H = 420;
-    /** Card slots on screen (one wide, the others tall): a window over the hour's Recs.CARDS picks that scrolls and wraps. */
+    /** Card slots on screen (one wide, the others tall): a window over the tab's row, which grows as the focus nears its end. */
     private static final int VISIBLE = 3;
     private static final float L_TALL_W = 320, L_CARD_GAP = 40, L_BUTTON = 68, L_BUTTON_GAP = 20, L_BUTTON_CY = 103;
     private static final float L_PLATTER_TOP = 814, L_TILE_H = 126;
@@ -188,7 +188,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public void hold(int id) { a11yHold(); }
     });
     private final RectF a11yRect = new RectF();
-    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoLayer, toastLayer, watchLayer;
+    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoLayer, panelLayer, toastLayer, watchLayer;
     private int zone = Z_SHELF;
 
     // Night look (like Apple's "Automatic" appearance): darker from sunset to sunrise, with a 2 s transition.
@@ -331,6 +331,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring q = new Spring(0.3f, 0.85f, 0), qFocus = new Spring(0.26f, 0.85f, 0), qScroll = new Spring(0.34f, 1f, 0);
     private final Spring qMenu = new Spring(0.26f, 0.9f, 0), qMenuFocus = new Spring(0.22f, 0.85f, 0);
     private final RectF qPanel = new RectF(), qMenuRect = new RectF();
+    private boolean panelApart;   // one panel (releases, Downloads, the bell) is open alone: its dim and glass are in panelLayer
     private boolean qBusy, qOpen, qOkDown, qMenuOpen, qConfirm, qImporting;
     private Downloads.Item infoQ;   // the Info page's movie in the queue, or null
     private long qExpect;           // a release was just sent: the queue is asked often until it shows (or this passes)
@@ -494,7 +495,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int slowFrames, slowWhat, movingFrames;
     private int drewLayers;         // the layers redrawn since the last frame callback (a bit per Layer kind), for the meter
     private long drewAt;
-    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info");   // frames that came late while something moved, and what moved (logged when the screen rests)
+    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info", "panel");   // frames that came late while something moved, and what moved (logged when the screen rests)
     private long worstFrame;
     private static final long BURST_MS = 1500;
     private int w, h;
@@ -582,6 +583,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
                 case INFO: drawInfo(c); break;
+                case PANEL: drawPanel(c); break;
                 default: drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
             scene.setOffset(0, 0);
@@ -651,13 +653,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         watchLayer = new Layer(a, WATCH);
         sheetLayer = new Layer(a, SHEET);
         infoLayer = new Layer(a, INFO);
+        panelLayer = new Layer(a, PANEL);
         toastLayer = new Layer(a, TOAST);
         // Hardware layers on the GPU: only the one that changed is redrawn; moving, fading and scaling stay cheap.
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
         // frame cost more than drawing straight to the screen (measured: focus on the picks 33 → 12 ms a frame, the
         // drawer 19 → 17 ms).
-        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer}) v.setLayerType(Ui.LEGACY ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
-        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, toastLayer}) {
+        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, panelLayer}) v.setLayerType(Ui.LEGACY ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
+        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, panelLayer, toastLayer}) {
             v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);   // TalkBack reads the items (Spoken)
             addView(v);
         }
@@ -746,6 +749,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         checkNotices();
         if (!again) reload();
         updatePalette();
+        recs.back();   // more than an hour away: new rows
         updatePicks();
         if (restorePending) restoreState();
         if (sheetOpen) closeSheet();
@@ -789,8 +793,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (at >= 0) {   // the same card in the same slot (the hour may have moved the set on: then the first one)
                 zone = Z_CARDS;
                 cardIndex = at;
-                cardStart = n > VISIBLE ? ((at - Math.min(ui.getInt("slot", 0), VISIBLE - 1)) % n + n) % n : 0;
+                cardStart = Math.max(0, Math.min(n - VISIBLE, at - Math.min(ui.getInt("slot", 0), VISIBLE - 1)));
                 heroDirty = true;
+                rowMoved();
             }
         } else if (z == Z_TOP && picksOn()) {
             int top = ui.getInt("top", -1);
@@ -819,6 +824,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             listening = false;
         }
         saveState();
+        recs.left();
         cancelReorder(true);
         handler.removeCallbacks(holdStart);
         handler.removeCallbacks(followCard);
@@ -1005,6 +1011,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         measure(watchLayer, width, Math.round(440 * kk));
         measure(sheetLayer, width, height);
         measure(infoLayer, width, height);
+        measure(panelLayer, width, height);
         measure(toastLayer, width, height);   // full screen: the toasts at the top, the card's menu where its card is
         measure(field, Math.round(S_FIELD_W * kk), Math.round(S_FIELD_H * kk));
         setMeasuredDimension(width, height);
@@ -1028,6 +1035,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sheetLayer.setPivotX(width / 2f);
         sheetLayer.setPivotY(height / 2f);
         infoLayer.layout(0, 0, width, height);
+        panelLayer.layout(0, 0, width, height);
         toastLayer.layout(0, 0, width, height);
         place(field, Math.round((1920 - S_FIELD_W - 20 - L_BUTTON) / 2 * kk), Math.round(S_FIELD_TOP * kk));
     }
@@ -1202,9 +1210,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
                 | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000)
                 | (infoOpen && infoStreamPending);
-        boolean dlMoving = dl.step(dt) | dlFocus.step(dt) | dlScroll.step(dt) | dlFilter.step(dt);
+        boolean panelMoving = dl.step(dt) | q.step(dt) | n.step(dt);   // a panel opens or closes
+        boolean dlMoving = panelMoving | dlFocus.step(dt) | dlScroll.step(dt) | dlFilter.step(dt);
         boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
-        dlMoving |= q.step(dt) | qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt) | n.step(dt) | nFocus.step(dt) | nScroll.step(dt) | nClear.step(dt);
+        dlMoving |= qFocus.step(dt) | qScroll.step(dt) | qMenu.step(dt) | qMenuFocus.step(dt) | nFocus.step(dt) | nScroll.step(dt) | nClear.step(dt);
         dlSweeping |= qOpen && qImporting;   // an import's bar moves
         if (!dlOpen && dl.value <= 0.001f && !dlItems.isEmpty()) {   // faded out: the list goes
             dlRows = new ArrayList<>();
@@ -1217,6 +1226,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // The Info page has its own layer: a panel over it (releases, Downloads, the bell) moves without redrawing the page.
         infoLayer.setVisibility(infoOpen || info.value > 0.001f ? VISIBLE : INVISIBLE);   // closed: no full-screen layer kept on the GPU
         if (infoMoving) infoLayer.invalidate();
+        // So has a panel's dim and glass, while it is the only one open: moving along its list redraws the rows, not
+        // the glass (measured: ~45 ms of GPU a frame, every frame late).
+        boolean apart = (dl.value > 0.001f ? 1 : 0) + (q.value > 0.001f ? 1 : 0) + (n.value > 0.001f ? 1 : 0) == 1;
+        panelLayer.setVisibility(apart ? VISIBLE : INVISIBLE);
+        if (apart != panelApart) {
+            panelApart = apart;
+            toastLayer.invalidate();
+        }
+        if (apart && panelMoving) panelLayer.invalidate();
         if (menuMoving || infoMoving || dlMoving || dlSweeping) toastLayer.invalidate();
         heroMoving |= topMoving | cardsMoving | wideMoving | slideMoving | menuMoving;
         boolean drawerItemsMoving = step(drawerFocus, dt);
@@ -1242,6 +1260,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (drawerItemsMoving || drawerDirty || glassFading) drawerLayer.invalidate();
         if (watchMoving || watchDirty || glassFading) watchLayer.invalidate();
         if (gridMoving || gridDirty || searchDirty) sheetLayer.invalidate();
+        if (glassFading && panelApart) panelLayer.invalidate();
         if (drawerMoving || peekMoving || bgFading) sky.invalidate();
         if (glassFading || (drawerWasMoving && !drawerMoving) || (peekWasMoving && !peekMoving)) platter.invalidate();
         drawerWasMoving = drawerMoving;
@@ -5376,12 +5395,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void drawDownload(Canvas c) {
         float m = Ui.clamp(dl.value);
         if (m <= 0.001f || dlTitle == null) return;
+        if (!panelApart) panelGlass(c, m, dlPanel, 0, 24);
         fill.setShader(null);
-        fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
-        c.drawRect(screen, fill);
-        int save = c.saveLayerAlpha(dlPanel.left - 4, dlPanel.top - 4, dlPanel.right + 4, dlPanel.bottom + 28 * k, Math.round(255 * m));
+        int save = panelSave(c, m, dlPanel.left - 4, dlPanel.top - 4, dlPanel.right + 4, dlPanel.bottom + 28 * k);
         c.translate(0, (1 - m) * 24 * k);
-        scene.glass(c, dlPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
         c.drawText(dlHeader, (D_LEFT + 20) * k, 138 * k, dTitle);
         dMeta.setColor(0xB3FFFFFF);
         c.drawText(dlStatus, (D_LEFT + 20) * k, 180 * k, dMeta);
@@ -5874,15 +5891,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         });
     }
 
-    private void drawQueue(Canvas c) {
-        float m = Ui.clamp(q.value);
-        if (m <= 0.001f || dName == null) return;
+    /** The panel layer: the dim and the glass of the one open panel (two crossing over draw their own, in the toast layer). */
+    private void drawPanel(Canvas c) {
+        if (!panelApart || dName == null) return;
+        float d = Ui.clamp(dl.value);
+        if (d > 0.001f) panelGlass(c, d, dlPanel, 0, 24);
+        else panelGlass(c, Math.max(Ui.clamp(q.value), Ui.clamp(n.value)), qPanel, 80, 0);
+    }
+
+    /** A panel's back: the screen dimmed, then its glass, `m` opaque and (`dx`, `dy`) away from its place as it comes in. */
+    private void panelGlass(Canvas c, float m, RectF r, float dx, float dy) {
         fill.setShader(null);
         fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
         c.drawRect(screen, fill);
-        int save = c.saveLayerAlpha(qPanel.left - 4, 0, w, h, Math.round(255 * m));
+        int save = c.saveLayerAlpha(r.left - 4, r.top - 4, w, r.bottom + 28 * k, Math.round(255 * m));
+        c.translate((1 - m) * dx * k, (1 - m) * dy * k);
+        scene.glass(c, r, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
+        c.restoreToCount(save);
+    }
+
+    /** What a panel holds fades with it (`m`) inside these bounds; fully open, a plain clip: no offscreen copy on every frame. */
+    private int panelSave(Canvas c, float m, float left, float top, float right, float bottom) {
+        if (m < 0.999f) return c.saveLayerAlpha(left, top, right, bottom, Math.round(255 * m));
+        int save = c.save();
+        c.clipRect(left, top, right, bottom);
+        return save;
+    }
+
+    private void drawQueue(Canvas c) {
+        float m = Ui.clamp(q.value);
+        if (m <= 0.001f || dName == null) return;
+        if (!panelApart) panelGlass(c, m, qPanel, 80, 0);
+        fill.setShader(null);
+        int save = panelSave(c, m, qPanel.left - 4, 0, w, h);
         c.translate((1 - m) * 80 * k, 0);
-        scene.glass(c, qPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
         float left = (Q_LEFT + Q_PAD) * k;
         c.drawText(Ui.tr("Downloads"), left, 112 * k, dTitle);
         dMeta.setColor(0xB3FFFFFF);
@@ -6179,12 +6221,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void drawInbox(Canvas c) {
         float m = Ui.clamp(n.value);
         if (m <= 0.001f || dName == null) return;
+        if (!panelApart) panelGlass(c, m, qPanel, 80, 0);
         fill.setShader(null);
-        fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
-        c.drawRect(screen, fill);
-        int save = c.saveLayerAlpha(qPanel.left - 4, 0, w, h, Math.round(255 * m));
+        int save = panelSave(c, m, qPanel.left - 4, 0, w, h);
         c.translate((1 - m) * 80 * k, 0);
-        scene.glass(c, qPanel, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
         float left = (Q_LEFT + Q_PAD) * k;
         c.drawText(Ui.tr("Notifications"), left, 112 * k, dTitle);
         dMeta.setColor(Inbox.unread(inbox) > 0 ? 0xFF64D2FF : 0xB3FFFFFF);   // something new: in blue
@@ -7427,7 +7467,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return Math.min(VISIBLE, cards.size());
     }
 
-    /** The pick shown in a slot (the window starts at cardStart and wraps around the hour's picks). */
+    /** The pick shown in a slot (the window starts at cardStart). */
     private int cardAt(int slot) {
         return cards.isEmpty() ? 0 : (cardStart + slot) % cards.size();
     }
@@ -7464,7 +7504,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
             }
             cards = list;
-            cardStart = start;
+            cardStart = Math.min(start, Math.max(0, list.size() - VISIBLE));   // the window never runs past the row's end
             featuredCard = -1;
             cardIndex = list.isEmpty() ? 0 : cardAt(Math.min(slot, visible() - 1));
             featured = Math.min(featured, Math.max(0, visible() - 1));
@@ -7478,7 +7518,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             retarget(false);   // the wide slot and the focus follow (a rated card left: fewer slots)
         }
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
-        for (Recs.Pick p : cards) recs.backdrop(p);   // this tab's cards first...
+        rowMoved();   // this tab's cards first...
         // ...then the other tabs', so switching shows them at once; not in the TV's first minutes, when the system starts
         // dozens of apps: 20-odd photo decodes (~200 ms each) on top made the whole start-up drag.
         long settle = SETTLE_MS - SystemClock.elapsedRealtime();
@@ -7500,7 +7540,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void preloadOtherTabsNow() {
         if (!running || tabList.isEmpty()) return;   // in another app: the next updateCards does it
         Tabs.Tab current = tabList.get(Math.min(tab, nTabs() - 1));
-        for (Tabs.Tab t : tabList) if (t != current) for (Recs.Pick p : recs.now(t)) recs.backdrop(p);
+        for (Tabs.Tab t : tabList) {   // the cards a tab opens with, and one more
+            if (t == current) continue;
+            List<Recs.Pick> row = recs.now(t);
+            for (int i = 0; i < Math.min(VISIBLE + 1, row.size()); i++) recs.backdrop(row.get(i));
+        }
     }
 
     /** Your photo's background is ready (or new photos came in): draw it. */
@@ -7539,12 +7583,46 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return reloadingTab != null && SystemClock.uptimeMillis() - reloadAt < 20_000 && recs.reloading(reloadingTab);
     }
 
-    /** "Other picks": the open tab's next set of cards, now (OK on the tab's name, or in a card's menu). */
+    /** "Other picks": a new row for the open tab, from its first card (OK on the tab's name, or in a card's menu). */
     private void otherPicks() {
         if (!picksOn() || nTabs() == 0) return;
-        recs.turn(tabList.get(Math.min(tab, nTabs() - 1)));
+        recs.fresh(tabList.get(Math.min(tab, nTabs() - 1)));
         click.move();
+        cards = new ArrayList<>();
+        cardStart = cardIndex = 0;
         updateCards();
+    }
+
+    private boolean endLoading;   // the focus is on the row's last card and the next ones are on their way
+
+    /**
+     * After the row or its window changed: the pictures of the cards on screen and around them are asked for (a long
+     * row's others are let go: Recs keeps a few dozen), the ones in the slots count as shown, and near the row's end
+     * the next cards are asked for.
+     */
+    private void rowMoved() {
+        endLoading = false;
+        if (!picksOn() || nTabs() == 0 || cards.isEmpty()) {
+            if (picksOn() && nTabs() > 0 && running) {   // everything was shown lately: deeper, the row's shape in gray meanwhile
+                recs.more(tabList.get(Math.min(tab, nTabs() - 1)));
+                endLoading = recs.loadingMore(tabList.get(Math.min(tab, nTabs() - 1)));
+            }
+            return;
+        }
+        int n = cards.size();
+        for (int i = Math.max(0, cardStart - 1); i < Math.min(n, cardStart + VISIBLE + 3); i++) recs.backdrop(cards.get(i));
+        if (!running) return;
+        Tabs.Tab t = tabList.get(Math.min(tab, nTabs() - 1));
+        recs.shown(cards.subList(cardStart, Math.min(n, cardStart + VISIBLE)));
+        if (n - 1 - cardIndex < 3 || n < Recs.CARDS) recs.more(t);
+        endLoading = zone == Z_CARDS && cardIndex == n - 1 && recs.loadingMore(t);
+    }
+
+    /** The row ends here (dir 1: its last card, -1: its first): it gives a little and comes back. */
+    private void bump(int dir) {
+        slidePick = -1;
+        slide.snap(-0.12f * dir);
+        slide.target = 0;
     }
 
     /**
@@ -7906,7 +7984,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (p == null) {
             // Nothing yet while the titles are being fetched (a cold start): the row's shape, in gray (the loading
             // light is on it), instead of a blank screen. Fewer picks than slots (a thin tab) draws no empty card.
-            if (cards.isEmpty() && picksOn() && recs.fetching()) drawLightCard(c, null, cardRects[i], 0, cardShare[i], 1);
+            if (cards.isEmpty() && picksOn() && (recs.fetching() || endLoading)) drawLightCard(c, null, cardRects[i], 0, cardShare[i], 1);
             return;
         }
         float t = slide.value;
@@ -7994,7 +8072,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             drawSkeleton(c, cell, r);
         }
-        if (img != null && reloadingCards()) {   // the tab's list is being fetched again: the loading light over the old cards
+        if (img != null && (reloadingCards() || endLoading)) {   // the tab's list is being fetched again: the loading light over the old cards
             sweep(c, cell, r, tone(0.3f, 0.12f));
             cardsLoading = true;
         }
@@ -8285,17 +8363,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case Z_CARDS:
                 if (dx != 0) {
                     int n = cards.size(), slot = slotOf(cardIndex), v = visible();
-                    if (n <= VISIBLE) {   // all picks on screen: after the last comes the first, nothing slides
-                        int next = wrap(cardIndex, dx, n);
-                        if (next == cardIndex) return true;
-                        cardIndex = next;
-                    } else if (dx > 0) {   // past the last slot the window moves on (the row slides), and after the last pick comes the first
-                        if (slot < v - 1) cardIndex = cardAt(slot + 1);
-                        else { slidePick = cardAt(0); cardStart = (cardStart + 1) % n; cardIndex = cardAt(v - 1); startSlide(1); }
+                    if (dx > 0) {   // past the last slot the window moves on (the row slides); the row's end gives a little
+                        if (cardIndex >= n - 1) bump(1);
+                        else if (slot < v - 1) cardIndex++;
+                        else { slidePick = cardStart; cardStart++; cardIndex++; startSlide(1); }
                     } else {
-                        if (slot > 0) cardIndex = cardAt(slot - 1);
-                        else { slidePick = cardAt(v - 1); cardStart = (cardStart - 1 + n) % n; cardIndex = cardAt(0); startSlide(-1); }
+                        if (cardIndex <= 0) bump(-1);
+                        else if (slot > 0) cardIndex--;
+                        else { slidePick = cardStart + v - 1; cardStart--; cardIndex--; startSlide(-1); }
                     }
+                    rowMoved();
                     heroDirty = true;   // the slots may show other picks now
                 } else if (dy < 0) {
                     zone = Z_TOP;

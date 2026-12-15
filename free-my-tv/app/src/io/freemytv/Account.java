@@ -134,6 +134,13 @@ final class Account {
         }
     }
 
+    /** What you rated on TMDB (title key → 0.5 to 10). */
+    static Map<String, Double> rated(Context c) {
+        synchronized (lock) {
+            return new HashMap<>(load(c).rated);
+        }
+    }
+
     static Set<String> watchlist(Context c) {
         synchronized (lock) {
             return new java.util.LinkedHashSet<>(load(c).watchlist);   // in the order added
