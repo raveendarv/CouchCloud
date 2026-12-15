@@ -67,7 +67,7 @@ final class Config {
     static final String TEMPERATURE = "$(prop temperature auto)";
     static final String THEME = "$(prop theme auto)";
     static final String TITLE = "$(prop title '')";
-    static final String TABS = "$(prop tabs 'trending,ta,en-movie,pan,other')";
+    static final String TABS = "$(prop tabs 'trending,ta,en-movie,pan,other,mylist')";
     static final int PAN_MIN_VOTES = $(number pan_min_votes 20);
     static final double PAN_MIN_POPULARITY = $(number pan_min_popularity 2);
     static final String HIDE_SERVICES = "$(prop hide_services '')";

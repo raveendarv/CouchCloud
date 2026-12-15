@@ -1,8 +1,11 @@
 package io.freemytv;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +22,8 @@ public final class OutboxTest {
         backoffDoublesToAnHour();
         offlineWaitsEveryDueOp();
         pullKeepsThePendingOps();
+        pullKeepsMixedWatchlistOrder();
+        restoredAccountIsNotAFreshPull();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -107,6 +112,28 @@ public final class OutboxTest {
         check("landed lately still wins", o.watchedRating("movie:7") == 8 && !o.watchlist.contains("tv:8"));
         o.pulled(rated, wl, fav, NOW + 7 + Outbox.RECENT_MS + 1);
         check("after a while, TMDB's word", o.watchedRating("movie:7") == 0 && o.watchlist.contains("tv:8") && o.recent.isEmpty());
+    }
+
+    static void pullKeepsMixedWatchlistOrder() {
+        Outbox o = new Outbox();
+        String a = "movie:11", b = "tv:12", c = "movie:13";
+        o.pulled(Collections.emptyMap(), new LinkedHashSet<>(Arrays.asList(a, b)), Collections.emptySet(), NOW);
+        o.pulled(Collections.emptyMap(), new LinkedHashSet<>(Arrays.asList(a, c, b)), Collections.emptySet(), NOW + 1);
+        check("mixed-kind pull appends the new movie behind the known series",
+                new ArrayList<>(o.watchlist).equals(Arrays.asList(a, b, c)));
+
+        o.want(b, "B", true, NOW + 2);
+        o.pulled(Collections.emptyMap(), new LinkedHashSet<>(Arrays.asList(c)), Collections.emptySet(), NOW + 3);
+        check("pull removes absent titles but keeps pending adds in order",
+                new ArrayList<>(o.watchlist).equals(Arrays.asList(c, b)));
+    }
+
+    static void restoredAccountIsNotAFreshPull() {
+        Outbox o = new Outbox();
+        o.pulledAt = NOW;   // a timestamp loaded from account.json, which Backup may have restored
+        check("a restored timestamp is not a successful live pull", !o.pulledHere());
+        o.pulled(Collections.emptyMap(), Collections.emptySet(), Collections.emptySet(), NOW + 1);
+        check("a live pull counts even when the account lists are empty", o.pulledHere());
     }
 
     private static void check(String what, boolean ok) {

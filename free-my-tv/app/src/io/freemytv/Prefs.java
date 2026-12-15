@@ -123,8 +123,11 @@ final class Prefs {
 
     /** The home screen's tabs, ids comma separated in display order (Tabs.ALL); config.properties "tabs" until changed. */
     static String tabs() {
-        if (sp().getInt("tabsFormat", 0) != 2) {   // 2026-10-25: Series gone, Other OTT in, the order of config.properties taken once
-            sp().edit().putString("tabs", Config.TABS).putInt("tabsFormat", 2).apply();
+        int format = sp().getInt("tabsFormat", 0);
+        if (format < 3) {
+            String saved = format == 2 ? sp().getString("tabs", null) : null;
+            String migrated = saved == null ? Rows.withTab(Config.TABS, "mylist") : Rows.migrateMyList(saved);
+            sp().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
         }
         return sp().getString("tabs", Config.TABS);
     }

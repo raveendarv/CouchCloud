@@ -48,6 +48,10 @@ final class Outbox {
     /** What landed lately (doneAt within RECENT_MS), still laid over the pulls. */
     final List<Op> recent = new ArrayList<>();
     long pulledAt;
+    private boolean pulledHere;
+
+    /** Process-local: a restored account.json can contain a timestamp without a live pull. */
+    boolean pulledHere() { return pulledHere; }
 
     /** Watched (or 👎 with DOWN_RATING): the title leaves the watchlist too, on TMDB as well. */
     void rate(String key, String title, double value, long now) {
@@ -126,6 +130,7 @@ final class Outbox {
     void pulled(Map<String, Double> newRated, Set<String> newWatchlist, Set<String> newFavorites, long now) {
         rated.clear();
         rated.putAll(newRated);
+        Set<String> ordered = new java.util.LinkedHashSet<>(watchlist);
         watchlist.clear();
         watchlist.addAll(newWatchlist);
         favorites.clear();
@@ -133,7 +138,15 @@ final class Outbox {
         recent.removeIf(o -> now - o.doneAt > RECENT_MS || now < o.doneAt);
         for (Op o : recent) apply(o);
         for (Op o : ops) apply(o);
+        // Keep known positions after applying local changes, then append newly seen titles.
+        // The first pull has only TMDB's per-kind order (movies, then series).
+        // The same per-kind order applies to new titles discovered together in any later pull.
+        ordered.retainAll(watchlist);
+        ordered.addAll(watchlist);
+        watchlist.clear();
+        watchlist.addAll(ordered);
         pulledAt = now;
+        pulledHere = true;
     }
 
     private void apply(Op o) {

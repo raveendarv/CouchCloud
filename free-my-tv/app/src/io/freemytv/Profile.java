@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Your taste, built on the computer by tools/recs (profile.json) and sent to the TV: a weight per feature ("c:12345"
+ * The TV builds your taste daily (profile.json), replacing a pushed profile at the next build: a weight per feature ("c:12345"
  * an actor, "g:18" a genre, "k:9715" a keyword, "l:ta" a language, "d:2010" a decade, "dir:…" a director,
  * "kind:tv"), already scaled by how rare the feature is; the titles you rated or favorited (never shown again); your
  * watchlist (shown first); and per language how much to trust the weights against plain popularity. Plain Java: no

@@ -693,7 +693,7 @@ public class SettingsActivity extends Activity {
             l.add("Ethereum");
             l.add("Solana");
             if (dollar()) l.add(Ui.tr("Dollar"));
-            for (Tabs.Tab t : Tabs.ALL) l.add(Ui.trf("{name} tab", "name", t.label));
+            for (Tabs.Tab t : Tabs.ALL) l.add(Ui.trf("{name} tab", "name", t.watchlist ? t.name() : t.label));
             return l.toArray(new String[0]);
         }
 

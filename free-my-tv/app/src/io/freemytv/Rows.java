@@ -19,6 +19,28 @@ final class Rows {
 
     private Rows() {}
 
+    static String withTab(String csv, String id) {
+        for (String saved : csv.split(",")) if (id.equalsIgnoreCase(saved.trim())) return csv;
+        return csv.trim().isEmpty() ? id : csv + "," + id;
+    }
+
+    static String migrateMyList(String saved) {
+        return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
+    }
+
+    static float tabPad(float textTotal, int n, float room, float pad, float gap, float minPad) {
+        if (n <= 0) return pad;
+        return Math.max(minPad, Math.min(pad, (room - textTotal - (n - 1) * gap) / (2 * n)));
+    }
+
+    static boolean watchlistHasArt(String backdrop) {
+        return backdrop != null && !backdrop.isEmpty() && !"null".equals(backdrop);
+    }
+
+    static boolean showEmptyWatchlist(List<?> fetched, boolean fetchFailed) {
+        return !fetchFailed && fetched != null && fetched.isEmpty();
+    }
+
     /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */
     static int[] quota(int n) {
         int top = n / 3, rec = n / 6;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Your recommendation profile for Free My TV, built on this computer from your TMDB account and sent to the TV.
+The TV builds its recommendation profile daily and replaces a profile pushed by this tool at the next build.
 
     python3 tools/recs/recs.py auth              # once: approve this tool in the browser (TMDB v4 user auth)
     python3 tools/recs/recs.py pull              # your ratings, favorites and watchlist → data/library.json

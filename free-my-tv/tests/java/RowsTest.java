@@ -1,6 +1,7 @@
 package io.freemytv;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 public final class RowsTest {
@@ -9,6 +10,25 @@ public final class RowsTest {
     }
 
     public static void main(String[] args) {
+        eq("trending,ta,en-movie,pan,other,mylist", Rows.withTab("trending,ta,en-movie,pan,other", "mylist"), "append to the saved order");
+        eq("ta,mylist,other", Rows.withTab("ta,mylist,other", "mylist"), "keep an existing tab in place");
+        eq("mylist", Rows.withTab("", "mylist"), "append to an empty setting");
+        eq("", Rows.migrateMyList(""), "keep the saved all-tabs-off setting");
+        eq(" \t", Rows.migrateMyList(" \t"), "keep a blank order verbatim");
+        eq("ta,other,mylist", Rows.migrateMyList("ta,other"), "append to a nonblank saved order");
+        eq(26f, Rows.tabPad(1000, 6, 1500, 26, 4, 10), "plenty of room");
+        eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");
+        eq(10f, Rows.tabPad(1450, 6, 1500, 26, 4, 10), "keep the minimum padding");
+        eq(26f, Rows.tabPad(0, 0, 1500, 26, 4, 10), "no tabs");
+        eq(false, Rows.watchlistHasArt(null), "cached watchlist title without a backdrop");
+        eq(false, Rows.watchlistHasArt(""), "empty TMDB backdrop");
+        eq(false, Rows.watchlistHasArt("null"), "null TMDB backdrop");
+        eq(true, Rows.watchlistHasArt("/image.jpg"), "watchlist title with a backdrop");
+        eq(false, Rows.showEmptyWatchlist(null, false), "no successful watchlist fetch yet");
+        eq(true, Rows.showEmptyWatchlist(Collections.emptyList(), false), "successful empty watchlist");
+        eq(false, Rows.showEmptyWatchlist(Collections.emptyList(), true), "failed refresh of an old empty watchlist");
+        eq(false, Rows.showEmptyWatchlist(Collections.singletonList("movie:1"), false), "cached titles are not an empty watchlist");
+
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");
         eq("[1, 0, 0]", Arrays.toString(Rows.quota(1)), "one left to fill");
