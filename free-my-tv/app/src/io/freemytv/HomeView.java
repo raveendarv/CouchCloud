@@ -928,10 +928,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         statusDirty = true;
     }
 
-    /** The tab names, made again only when the language changes (they are drawn on every frame). */
     /** The tab names; the selected Trending tab says its window, the selected Pan-India tab its language. */
     private String[] tabs() {
-        int state = recs.choices;   // asked on every frame: a counter, not the choices themselves
+        int state = recs.choices;
         if (tabsGeneration != Ui.generation || tabs == null || tabs.length != tabList.size() || state != tabsChoices || tabsSelected != tab) {
             tabs = new String[tabList.size()];
             for (int i = 0; i < tabs.length; i++) {
@@ -7406,7 +7405,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     // MARK: - Light design: title, tabs, cards and icon-only buttons
 
-    private float lastTabRight;
+    private String[] laidOutTabs;
+    private final float[] tabTextWidths = new float[TABS];
+    private float lastTabRight, tabPad, tabChevronWidth;
     private String emptyWatchlist = "";
     private float emptyWatchlistWidth;
 
@@ -7420,18 +7421,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         topRects[SEARCH_SLOT].set(MARGIN * k - pad, tabTop, MARGIN * k - pad + sw + 2 * pad, tabBottom);
         snap(topRects[SEARCH_SLOT]);
         float x = topRects[SEARCH_SLOT].right + 22 * k;   // the first tab's pill grows 5 % when focused: it must clear the capsule
-        String[] names = tabs();
+        String[] names = laidOutTabs = tabs();
         int n = nTabs();
+        tabChevronWidth = 0;
+        if (tab < n && pillsOf(tabList.get(tab)) != NO_PILLS) {
+            Symbols.warm(getContext(), "chevron_down", 20 * k);
+            tabChevronWidth = Symbols.width(getContext(), "chevron_down", 20 * k);
+        }
+        float chevron = tabChevronWidth > 0 ? 6 * k + tabChevronWidth : 0;
         float textTotal = 0;
-        for (int i = 0; i < n; i++) textTotal += Math.max(lTabOn.measureText(names[i]), lTab.measureText(names[i]));
-        pad = Rows.tabPad(textTotal, n, CONTENT_R * k - x, pad, 4 * k, 10 * k);
+        for (int i = 0; i < n; i++) {
+            tabTextWidths[i] = (i == tab ? lTabOn : lTab).measureText(names[i]);
+            textTotal += tabTextWidths[i];
+        }
+        tabPad = Rows.tabPad(textTotal + chevron, n, CONTENT_R * k - x, pad, 4 * k, 10 * k);
         lastTabRight = x;
         for (int i = 0; i < n; i++) {
-            float tw = Math.max(lTabOn.measureText(names[i]), lTab.measureText(names[i]));
-            topRects[i].set(x, tabTop, x + tw + 2 * pad, tabBottom);
+            float width = tabTextWidths[i] + 2 * tabPad + (i == tab ? chevron : 0);
+            topRects[i].set(x, tabTop, x + width, tabBottom);
             snap(topRects[i]);
             lastTabRight = topRects[i].right;
-            x += tw + 2 * pad + 4 * k;
+            x += width + 4 * k;
         }
         float b = L_BUTTON * k, right = CONTENT_R * k, cy = L_BUTTON_CY * k;
         for (int i = lightButtons.size() - 1; i >= 0; i--) {
@@ -7501,6 +7511,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** The three cards of the current tab (Explore, Movies, Shows) and the background taken from the featured one. */
     private void updateCards() {
         Tabs.Tab current = tabList.get(Math.min(tab, nTabs() - 1));
+        if (lTab != null && laidOutTabs != tabs()) layoutLight();
         recs.setCurrent(current);
         List<Recs.Pick> list = recs.now(current);
         if (!samePicks(list, cards)) {
@@ -7757,7 +7768,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
             Paint p = i == tab ? lTabOn : lTab;
             if (i == tab) lTabOn.setColor(blend(tone(L_INK, WHITE), L_INK, focus));   // always dark on the white pill
-            c.drawText(tabs()[i], r.centerX() - p.measureText(tabs()[i]) / 2, r.centerY() + Ui.halfCap(p), p);
+            float x = i == tab ? r.left + tabPad : r.centerX() - tabTextWidths[i] / 2;
+            c.drawText(laidOutTabs[i], x, r.centerY() + Ui.halfCap(p), p);
+            if (i == tab && tabChevronWidth > 0) {
+                Symbols.draw(getContext(), c, "chevron_down", x + tabTextWidths[i] + 6 * k + tabChevronWidth / 2,
+                        r.centerY(), 20 * k, Ui.alpha(p.getColor(), 0.55f + 0.45f * focus));
+            }
         }
         int top = -1;
         for (int i = 0; i < VISIBLE; i++) if (cardFocus[i].value > 0.02f && (top < 0 || cardFocus[i].value > cardFocus[top].value)) top = i;
