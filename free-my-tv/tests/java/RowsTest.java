@@ -12,6 +12,9 @@ public final class RowsTest {
         eq("trending,ta,en-movie,pan,other,mylist", Rows.withTab("trending,ta,en-movie,pan,other", "mylist"), "append to the saved order");
         eq("ta,mylist,other", Rows.withTab("ta,mylist,other", "mylist"), "keep an existing tab in place");
         eq("mylist", Rows.withTab("", "mylist"), "append to an empty setting");
+        eq("", Rows.migrateMyList(""), "keep the saved all-tabs-off setting");
+        eq(" \t", Rows.migrateMyList(" \t"), "keep a blank order verbatim");
+        eq("ta,other,mylist", Rows.migrateMyList("ta,other"), "append to a nonblank saved order");
         eq(26f, Rows.tabPad(1000, 6, 1500, 26, 4, 10), "plenty of room");
         eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");
         eq(10f, Rows.tabPad(1450, 6, 1500, 26, 4, 10), "keep the minimum padding");

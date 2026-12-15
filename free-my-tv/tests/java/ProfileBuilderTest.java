@@ -95,6 +95,16 @@ public final class ProfileBuilderTest {
         }
     }
 
+    private static void unreadableDetailDoesNotStopTheNextTitle() {
+        List<String> warnings = new ArrayList<>();
+        ProfileBuilder.Detail broken = ProfileBuilder.readDetail("{\"genres\":[{\"name\":\"x\"}]}", "movie", warnings::add);
+        eq(true, broken == null, "unreadable detail skipped");
+        eq(1, warnings.size(), "unreadable detail logged once");
+        ProfileBuilder.Detail next = ProfileBuilder.readDetail("{\"original_language\":\"ta\"}", "tv", warnings::add);
+        eq(Arrays.asList("l:ta", "kind:tv"), next.features, "the next title is usable");
+        eq(1, warnings.size(), "valid detail not logged as unreadable");
+    }
+
     public static void main(String[] args) throws Exception {
         Path folder = Paths.get(args[0]);
         List<?> fixtures = (List<?>) read(folder.resolve("taste-fixture.json"));
@@ -103,6 +113,7 @@ public final class ProfileBuilderTest {
         for (int i = 0; i < fixtures.size(); i++) parity((Map<?, ?>) fixtures.get(i), (Map<?, ?>) expected.get(i));
         titleWeights();
         noEvidenceDoesNotPublish();
+        unreadableDetailDoesNotStopTheNextTitle();
         cutoff();
         System.out.println("ProfileBuilderTest: ok");
     }

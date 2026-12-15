@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 
 /** The on-TV port of tools/recs/features.py and model.py. */
 final class ProfileBuilder {
@@ -62,6 +63,15 @@ final class ProfileBuilder {
 
     static Map<String, String> names(Object details, String kind) {
         return detail(details, kind).names;
+    }
+
+    static Detail readDetail(String json, String kind, Consumer<String> warn) {
+        try {
+            return detail(Releases.json(json), kind);
+        } catch (RuntimeException e) {
+            warn.accept(e.toString());
+            return null;
+        }
     }
 
     static Detail detail(Object details, String kind) {

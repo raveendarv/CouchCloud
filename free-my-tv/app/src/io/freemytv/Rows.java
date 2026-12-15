@@ -24,6 +24,10 @@ final class Rows {
         return csv.trim().isEmpty() ? id : csv + "," + id;
     }
 
+    static String migrateMyList(String saved) {
+        return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
+    }
+
     static float tabPad(float textTotal, int n, float room, float pad, float gap, float minPad) {
         if (n <= 0) return pad;
         return Math.max(minPad, Math.min(pad, (room - textTotal - (n - 1) * gap) / (2 * n)));

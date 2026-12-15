@@ -88,7 +88,11 @@ final class ProfileJob {
                 String kind = key.substring(0, colon);
                 try {
                     JSONObject raw = recs.api("/" + kind + "/" + key.substring(colon + 1) + "?language=en-US&append_to_response=credits,keywords");
-                    details.put(key, ProfileBuilder.detail(Releases.json(raw.toString()), kind));
+                    ProfileBuilder.Detail d = ProfileBuilder.readDetail(raw.toString(), kind,
+                            error -> AppLog.w("profile details " + key + ": " + error));
+                    if (d != null) details.put(key, d);
+                } catch (JSONException e) {
+                    AppLog.w("profile details " + key + ": " + e);
                 } catch (Recs.HttpError e) {
                     if (e.code != 404) throw e;
                     AppLog.w("profile details " + key + ": " + e.getMessage());

@@ -42,6 +42,7 @@ final class Ui {
 
     /** Android 8 to 11: older TVs and boxes, whose GPUs need the cheaper drawing paths (Shadows, rounded images). */
     static final boolean LEGACY = Build.VERSION.SDK_INT < 31;
+    /** Set with setprop debug.freemytv.layers all|home|none; read once at class load, so restart the app. */
     static final String LAYERS = layerMode();
 
     private static String layerMode() {

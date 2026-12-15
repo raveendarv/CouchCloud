@@ -15,6 +15,9 @@ public final class LayersTest {
         check(false, "none", false, false);
         check(false, "home", false, true);
         check(true, "home", false, false);
+        check(false, "HOME", false, true);
+        check(true, "HOME", false, false);
+        check(false, " none", false, false);
         check(true, "bogus", false, true);
         check(false, "all", true, false);
         check(false, "", true, true);

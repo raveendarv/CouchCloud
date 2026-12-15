@@ -189,6 +189,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     });
     private final RectF a11yRect = new RectF();
     private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoLayer, panelLayer, toastLayer, watchLayer;
+    private final boolean homeLayers;
     private int zone = Z_SHELF;
 
     // Night look (like Apple's "Automatic" appearance): darker from sunset to sunrise, with a 2 s transition.
@@ -234,7 +235,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming's menu: 4 sides, All and 6 languages; the Info page: its tiles and pills
+    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming's menu: up to 3 sides, All and 6 languages; the Info page: its tiles and pills
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private int featured;
@@ -659,7 +660,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
         // frame cost more than drawing straight to the screen (measured: focus on the picks 33 → 12 ms a frame, the
         // drawer 19 → 17 ms).
-        boolean homeLayers = Layers.on(Ui.LAYERS, Ui.LEGACY, true);
+        homeLayers = Layers.on(Ui.LAYERS, Ui.LEGACY, true);
         boolean overlayLayers = Layers.on(Ui.LAYERS, Ui.LEGACY, false);
         for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer}) {
             v.setLayerType(homeLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
@@ -2287,7 +2288,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Weather for your location: now (large), the next 6 hours, and sunrise and sunset. */
     private void drawWeatherCard(Canvas c, RectF r) {
         drawerCard(c, r);
-        if (!Layers.on(Ui.LAYERS, Ui.LEGACY, true)) weatherSnapshot.draw(c, r, drawerCardsKey(), cc -> drawWeather(cc, r));
+        if (!homeLayers) weatherSnapshot.draw(c, r, drawerCardsKey(), cc -> drawWeather(cc, r));
         else drawWeather(c, r);
     }
 
@@ -2362,7 +2363,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Prices in the configured currency with the 24 h change (green/red, like Apple's Stocks app). */
     private void drawQuotesCard(Canvas c, RectF r) {
         drawerCard(c, r);
-        if (!Layers.on(Ui.LAYERS, Ui.LEGACY, true)) quotesSnapshot.draw(c, r, drawerCardsKey(), cc -> drawPrices(cc, r));
+        if (!homeLayers) quotesSnapshot.draw(c, r, drawerCardsKey(), cc -> drawPrices(cc, r));
         else drawPrices(c, r);
     }
 
@@ -7438,7 +7439,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void layoutLight() {
         if (lTab == null) return;
-        // Text tabs; the focus pill extends 26 px past the text (the first tab's text starts at the margin).
+        // Search keeps its 26 k padding; the tab pills fit the available room with 10 to 26 k per side.
         float pad = 26 * k, tabTop = L_TABBAR_TOP * k, tabBottom = (L_TABBAR_TOP + L_TABBAR_H) * k;
         // Search first, a tab like the others with the magnifier before its name; then the tabs.
         float icon = 26 * k, iw = Symbols.width(getContext(), "search", icon);
