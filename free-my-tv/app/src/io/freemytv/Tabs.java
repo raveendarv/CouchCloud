@@ -15,16 +15,20 @@ final class Tabs {
         final boolean pan;              // several languages with a quota, above the pan_india thresholds
         final boolean trending;         // TMDB's trending or top rated titles (hold OK picks the list and its window), any language
         final boolean other;            // movies just out and coming, per language (Recs.fetchOther; hold OK picks the side and the language)
+        final boolean watchlist;
 
-        Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, String... languages) {
+        Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, boolean watchlist, String... languages) {
             this.id = id;
             this.label = label;
             this.kind = kind;
             this.pan = pan;
             this.trending = trending;
             this.other = other;
+            this.watchlist = watchlist;
             this.languages = languages;
         }
+
+        String name() { return watchlist ? Ui.tr("My list") : Ui.tr(label); }
 
         String[] kinds() {
             return kind == null ? new String[] {"movie", "tv"} : new String[] {kind};
@@ -33,11 +37,12 @@ final class Tabs {
 
     /** Trending, then by language (movies and series; hold OK on the tab filters: Recs.tabKind), then what the TV's apps lack. */
     static final Tab[] ALL = {
-        new Tab("trending", "Trending", null, false, true, false),
-        new Tab("ta", "Tamil", null, false, false, false, "ta"),
-        new Tab("en-movie", "English", null, false, false, false, "en"),
-        new Tab("pan", "Pan-India", "movie", true, false, false, "ml", "te", "hi", "kn"),
-        new Tab("other", "New & upcoming", "movie", false, false, true, "en", "ta", "ml", "te", "hi", "kn"),
+        new Tab("trending", "Trending", null, false, true, false, false),
+        new Tab("ta", "Tamil", null, false, false, false, false, "ta"),
+        new Tab("en-movie", "English", null, false, false, false, false, "en"),
+        new Tab("pan", "Pan-India", "movie", true, false, false, false, "ml", "te", "hi", "kn"),
+        new Tab("other", "New & upcoming", "movie", false, false, true, false, "en", "ta", "ml", "te", "hi", "kn"),
+        new Tab("mylist", "My list", null, false, false, false, true),
     };
 
     private Tabs() {}

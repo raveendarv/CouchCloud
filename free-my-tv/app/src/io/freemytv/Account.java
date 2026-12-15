@@ -35,6 +35,7 @@ final class Account {
     static final long PULL_EVERY = 6 * 3600_000L;
     /** After a failed pull (every page is a request), the next try waits this long. */
     private static final long PULL_RETRY = 10 * 60_000L;
+    private static final long PULL_SOON = 60_000L;
     private static final String API3 = "https://api.themoviedb.org/3", API4 = "https://api.themoviedb.org/4";
     static final String REFUSED = "TMDB refused the token";
 
@@ -54,6 +55,7 @@ final class Account {
     /** The token's stamp when TMDB answered 401/403 to it: no more tries until another token is pushed. */
     private static long refusedStamp;
     private static long pullTriedAt;
+    private static boolean pullSoon;
     private static String lastError = "";
     private static Token token;
     private static long tokenStamp = -1;
@@ -110,6 +112,14 @@ final class Account {
         synchronized (lock) {
             load(c);
             return t != null && refusedStamp == t.stamp;
+        }
+    }
+
+    enum TokenState { MISSING, REFUSED, READY }
+
+    static TokenState tokenState() {
+        synchronized (lock) {
+            return token == null ? TokenState.MISSING : refusedStamp == token.stamp ? TokenState.REFUSED : TokenState.READY;
         }
     }
 
@@ -178,6 +188,23 @@ final class Account {
 
     // MARK: - Talking to TMDB (Recs's io thread)
 
+    /** Opening My list can ask sooner without forgetting the last successful pull or its last try. */
+    static void pullSoon() {
+        synchronized (lock) {
+            if (tokenState() == TokenState.READY && state != null
+                    && elapsed(System.currentTimeMillis(), state.pulledAt, PULL_SOON)) pullSoon = true;
+        }
+    }
+
+    private static boolean elapsed(long now, long at, long wait) {
+        return now - at >= wait || now < at;
+    }
+
+    private static boolean pullDue(Outbox o, long now) {
+        return elapsed(now, o.pulledAt, pullSoon ? PULL_SOON : PULL_EVERY)
+                && elapsed(now, pullTriedAt, pullSoon ? PULL_SOON : PULL_RETRY);
+    }
+
     /** Something to send whose wait is over, or a pull that's due, and a token that may work. */
     static boolean due(Context c, long now) {
         Token t = token(c);
@@ -186,8 +213,7 @@ final class Account {
             Outbox o = load(c);
             if (refusedStamp == t.stamp) return false;
             if (!o.due(now).isEmpty()) return true;
-            boolean pullDue = now - o.pulledAt > PULL_EVERY || now < o.pulledAt;
-            return pullDue && (now - pullTriedAt > PULL_RETRY || now < pullTriedAt);
+            return pullDue(o, now);
         }
     }
 
@@ -244,12 +270,13 @@ final class Account {
         boolean pullDue;
         synchronized (lock) {
             Outbox o = load(c);
-            pullDue = (now - o.pulledAt > PULL_EVERY || now < o.pulledAt) && (now - pullTriedAt > PULL_RETRY || now < pullTriedAt);
+            pullDue = pullDue(o, now);
+            if (pullDue) {
+                pullTriedAt = now;
+                pullSoon = false;
+            }
         }
         if (pullDue) {
-            synchronized (lock) {
-                pullTriedAt = now;
-            }
             try {
                 Map<String, Double> rated = new HashMap<>();
                 Set<String> watchlist = new java.util.LinkedHashSet<>(), favorites = new HashSet<>();

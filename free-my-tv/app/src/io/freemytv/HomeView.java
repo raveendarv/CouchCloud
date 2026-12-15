@@ -801,7 +801,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int top = ui.getInt("top", -1);
             if (top >= 0 && (top < nTabs() || top == SEARCH_SLOT || (top >= TABS && top < TABS + lightButtons.size()))) {
                 zone = Z_TOP;
-                topIndex = top;
+                topIndex = top < nTabs() ? tab : top;
             }
         } else if (z == Z_SHELF) {
             String key = ui.getString("app", "");
@@ -936,7 +936,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             tabs = new String[tabList.size()];
             for (int i = 0; i < tabs.length; i++) {
                 Tabs.Tab t = tabList.get(i);
-                String name = Ui.tr(t.label);
+                String name = t.name();
                 if (t.trending && Recs.rated(recs.trendingWindow())) name = Ui.tr("Top rated");   // the tab is named after the list it shows
                 if (t.other && !recs.otherWhen().isEmpty()) name = menuLabel("when:" + recs.otherWhen());   // one side only: its name
                 if (i == tab && t.trending) name += " · " + menuLabel(recs.trendingWindow());
@@ -1909,6 +1909,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float total = spacing * (n - 1);
         for (int i = 0; i < n; i++) total += q.glyphs[i] + gap + q.widths[i];
         float x = clock ? MARGIN * k : right - total;
+        if (!clock && x < lastTabRight + 24 * k) {
+            text.setColor(textColor);
+            return;
+        }
         int coinColor = clock ? text.getColor() : Ui.alpha(tone(0xB38E8E93, 0x8CFFFFFF), fade);
         for (int i = 0; i < n; i++) {
             Glyphs.coin(getContext(), c, HomeData.COINS[coins[i]], x + q.glyphs[i] / 2, base - cap / 2, cap, coinColor);
@@ -3191,14 +3195,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Hold OK on the Trending tab: pick its window; on the Pan-India tab: its language. */
     private boolean canWindowMenu() {
-        if (covered() || zone != Z_TOP || topIndex >= TABS || topIndex >= nTabs()) return false;
+        if (covered() || zone != Z_TOP || topIndex < 0 || topIndex >= nTabs()) return false;
         Tabs.Tab t = tabList.get(topIndex);
-        return t.trending || t.pan || t.kind == null || t.other;
+        return pillsOf(t) != NO_PILLS;
     }
 
     /** What a tab's hold menu offers and what is chosen now. */
     private int pillsOf(Tabs.Tab t) {
-        return t.trending ? WINDOWS : t.pan ? LANGUAGES : t.other ? OTHERS : t.kind == null ? KINDS : NO_PILLS;
+        return t.watchlist ? NO_PILLS : t.trending ? WINDOWS : t.pan ? LANGUAGES : t.other ? OTHERS : t.kind == null ? KINDS : NO_PILLS;
     }
 
     private String chosenOf(Tabs.Tab t) {
@@ -3236,7 +3240,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (menuPills == OTHERS) {   // New & upcoming: just out and/or coming, then its language
             menuActions.add("when:" + Recs.OUT);
             menuActions.add("when:" + Recs.SOON);
-            menuActions.add("when:" + Recs.WATCH);
             if (radarrOn()) menuActions.add("when:" + Recs.GOT);
             menuActions.add("lang:");
             for (String l : t.languages) menuActions.add("lang:" + l);
@@ -3282,7 +3285,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
         else {
             String pressed = a.substring("when:".length()), now = recs.otherWhen();
-            // The watchlist and the downloads are sides of their own: on, each is alone; New releases or Upcoming from one shows that side.
+            // Downloads are a side of their own: New releases or Upcoming from there shows that side.
             if (Recs.ownSide(pressed)) recs.setOtherWhen(now.equals(pressed) ? "" : pressed);
             else if (Recs.ownSide(now)) recs.setOtherWhen(pressed);
             else recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
@@ -3800,7 +3803,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:10": return Ui.tr("Loved it");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
-            case "when:list": return Ui.tr("Watchlist");
             case "when:got": return Ui.tr("Recently downloaded");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
@@ -7404,6 +7406,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     // MARK: - Light design: title, tabs, cards and icon-only buttons
 
+    private float lastTabRight;
+    private String emptyWatchlist = "";
+    private float emptyWatchlistWidth;
+
     private void layoutLight() {
         if (lTab == null) return;
         // Text tabs; the focus pill extends 26 px past the text (the first tab's text starts at the margin).
@@ -7414,11 +7420,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         topRects[SEARCH_SLOT].set(MARGIN * k - pad, tabTop, MARGIN * k - pad + sw + 2 * pad, tabBottom);
         snap(topRects[SEARCH_SLOT]);
         float x = topRects[SEARCH_SLOT].right + 22 * k;   // the first tab's pill grows 5 % when focused: it must clear the capsule
-        for (int i = 0; i < nTabs(); i++) {
-            float tw = Math.max(lTabOn.measureText(tabs()[i]), lTab.measureText(tabs()[i]));
+        String[] names = tabs();
+        int n = nTabs();
+        float textTotal = 0;
+        for (int i = 0; i < n; i++) textTotal += Math.max(lTabOn.measureText(names[i]), lTab.measureText(names[i]));
+        pad = Rows.tabPad(textTotal, n, CONTENT_R * k - x, pad, 4 * k, 10 * k);
+        lastTabRight = x;
+        for (int i = 0; i < n; i++) {
+            float tw = Math.max(lTabOn.measureText(names[i]), lTab.measureText(names[i]));
             topRects[i].set(x, tabTop, x + tw + 2 * pad, tabBottom);
             snap(topRects[i]);
-            x = topRects[i].right + 4 * k;
+            lastTabRight = topRects[i].right;
+            x += tw + 2 * pad + 4 * k;
         }
         float b = L_BUTTON * k, right = CONTENT_R * k, cy = L_BUTTON_CY * k;
         for (int i = lightButtons.size() - 1; i >= 0; i--) {
@@ -7518,6 +7531,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             retarget(false);   // the wide slot and the focus follow (a rated card left: fewer slots)
         }
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
+        emptyWatchlist = "";
+        if (current.watchlist && cards.isEmpty()) {
+            switch (Account.tokenState()) {
+                case MISSING: emptyWatchlist = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist"); break;
+                case REFUSED: emptyWatchlist = Ui.tr("TMDB refused its token: run recs.py token again"); break;
+                default: emptyWatchlist = Ui.tr("Your watchlist is empty");
+            }
+            if (lCardMeta != null) emptyWatchlistWidth = lCardMeta.measureText(emptyWatchlist);
+        }
         rowMoved();   // this tab's cards first...
         // ...then the other tabs', so switching shows them at once; not in the TV's first minutes, when the system starts
         // dozens of apps: 20-odd photo decodes (~200 ms each) on top made the whole start-up drag.
@@ -7557,7 +7579,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tab = index;
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
-        if (t.other && Recs.ownSide(recs.otherWhen())) reloadTab(30_000);   // the watchlist or downloads as they are now (not on every pass along the tabs)
+        if (t.watchlist || (t.other && Recs.ownSide(recs.otherWhen()))) reloadTab(30_000);
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();
@@ -7742,6 +7764,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawLeavingCard(c);
         for (int i = 0; i < VISIBLE; i++) if (i != top) drawLightCard(c, i);
         if (top >= 0) drawLightCard(c, top);
+        if (!emptyWatchlist.isEmpty() && cards.isEmpty() && !recs.fetching()) {
+            c.drawText(emptyWatchlist, (MARGIN + CONTENT_R) * k / 2 - emptyWatchlistWidth / 2,
+                    cardRects[0].centerY() + Ui.halfCap(lCardMeta), lCardMeta);
+        }
         if (HomeData.coinCount() > 0) drawQuotes(c);
     }
 
