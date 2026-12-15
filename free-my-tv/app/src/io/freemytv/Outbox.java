@@ -126,6 +126,7 @@ final class Outbox {
     void pulled(Map<String, Double> newRated, Set<String> newWatchlist, Set<String> newFavorites, long now) {
         rated.clear();
         rated.putAll(newRated);
+        Set<String> ordered = new java.util.LinkedHashSet<>(watchlist);
         watchlist.clear();
         watchlist.addAll(newWatchlist);
         favorites.clear();
@@ -133,6 +134,12 @@ final class Outbox {
         recent.removeIf(o -> now - o.doneAt > RECENT_MS || now < o.doneAt);
         for (Op o : recent) apply(o);
         for (Op o : ops) apply(o);
+        // Keep known positions after applying local changes, then append newly seen titles.
+        // The first pull has only TMDB's per-kind order (movies, then series).
+        ordered.retainAll(watchlist);
+        ordered.addAll(watchlist);
+        watchlist.clear();
+        watchlist.addAll(ordered);
         pulledAt = now;
     }
 
