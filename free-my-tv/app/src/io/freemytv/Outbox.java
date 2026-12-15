@@ -48,6 +48,10 @@ final class Outbox {
     /** What landed lately (doneAt within RECENT_MS), still laid over the pulls. */
     final List<Op> recent = new ArrayList<>();
     long pulledAt;
+    private boolean pulledHere;
+
+    /** Process-local: a restored account.json can contain a timestamp without a live pull. */
+    boolean pulledHere() { return pulledHere; }
 
     /** Watched (or 👎 with DOWN_RATING): the title leaves the watchlist too, on TMDB as well. */
     void rate(String key, String title, double value, long now) {
@@ -141,6 +145,7 @@ final class Outbox {
         watchlist.clear();
         watchlist.addAll(ordered);
         pulledAt = now;
+        pulledHere = true;
     }
 
     private void apply(Op o) {

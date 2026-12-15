@@ -35,7 +35,7 @@ final class ProfileJob {
         try {
             worker.execute(() -> {
                 try {
-                    if (Account.token(c) == null || Account.tokenRefused(c) || Account.pulledAt(c) == 0) return;
+                    if (Account.token(c) == null || Account.tokenRefused(c) || !Account.pulledHere(c)) return;
                     long now = System.currentTimeMillis(), built = ProfileStore.get(c).builtAt;
                     if (built > 0 && built <= now && now - built <= DAY) return;
                     lastTry = SystemClock.elapsedRealtime();
@@ -103,8 +103,13 @@ final class ProfileJob {
         write(corpusFile, savedCorpus);
 
         ProfileBuilder.Result result = ProfileBuilder.build(library, details, corpus, System.currentTimeMillis());
+        File profileFile = ProfileStore.file(c);
+        if (!result.canPublish()) {
+            AppLog.w(profileFile.exists() ? "profile: 0 rated titles: kept the existing profile" : "profile: 0 rated titles: nothing to write");
+            return;
+        }
         Profile p = result.profile;
-        write(ProfileStore.file(c), new JSONObject().put("version", result.version).put("built", p.builtAt).put("rated", result.rated)
+        write(profileFile, new JSONObject().put("version", result.version).put("built", p.builtAt).put("rated", result.rated)
                 .put("weights", new JSONObject(p.weights)).put("names", new JSONObject(p.names))
                 .put("seen", new JSONArray(p.seen)).put("watchlist", new JSONArray(p.watchlist))
                 .put("confidence", new JSONObject(p.confidence)));

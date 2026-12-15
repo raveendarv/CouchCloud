@@ -163,9 +163,9 @@ final class Account {
         }
     }
 
-    static long pulledAt(Context c) {
+    static boolean pulledHere(Context c) {
         synchronized (lock) {
-            return load(c).pulledAt;
+            return load(c).pulledHere();
         }
     }
 

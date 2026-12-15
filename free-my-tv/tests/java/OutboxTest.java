@@ -23,6 +23,7 @@ public final class OutboxTest {
         offlineWaitsEveryDueOp();
         pullKeepsThePendingOps();
         pullKeepsMixedWatchlistOrder();
+        restoredAccountIsNotAFreshPull();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -125,6 +126,14 @@ public final class OutboxTest {
         o.pulled(Collections.emptyMap(), new LinkedHashSet<>(Arrays.asList(c)), Collections.emptySet(), NOW + 3);
         check("pull removes absent titles but keeps pending adds in order",
                 new ArrayList<>(o.watchlist).equals(Arrays.asList(c, b)));
+    }
+
+    static void restoredAccountIsNotAFreshPull() {
+        Outbox o = new Outbox();
+        o.pulledAt = NOW;   // a timestamp loaded from account.json, which Backup may have restored
+        check("a restored timestamp is not a successful live pull", !o.pulledHere());
+        o.pulled(Collections.emptyMap(), Collections.emptySet(), Collections.emptySet(), NOW + 1);
+        check("a live pull counts even when the account lists are empty", o.pulledHere());
     }
 
     private static void check(String what, boolean ok) {

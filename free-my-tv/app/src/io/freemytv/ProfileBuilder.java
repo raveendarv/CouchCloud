@@ -52,6 +52,8 @@ final class ProfileBuilder {
             this.profile = profile;
             this.rated = rated;
         }
+
+        boolean canPublish() { return rated > 0; }
     }
 
     static List<String> features(Object details, String kind) {

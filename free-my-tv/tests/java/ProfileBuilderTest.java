@@ -50,6 +50,7 @@ public final class ProfileBuilderTest {
         });
         ProfileBuilder.Result built = ProfileBuilder.build(library, details, corpus, ((Number) fixture.get("now")).longValue());
         Profile p = built.profile;
+        eq(true, built.canPublish(), "fixtures have enough evidence to publish");
         eq(((Number) expected.get("version")).intValue(), built.version, "version");
         eq(((Number) expected.get("built")).longValue(), p.builtAt, "built");
         eq(((Number) expected.get("rated")).intValue(), built.rated, "rated");
@@ -76,6 +77,15 @@ public final class ProfileBuilderTest {
         eq("g:2001", p.weights.keySet().iterator().next(), "strongest first");
     }
 
+    private static void noEvidenceDoesNotPublish() {
+        ProfileBuilder.Result empty = ProfileBuilder.build(Collections.emptyList(), Collections.emptyMap(),
+                Collections.emptyMap(), 1L);
+        eq(false, empty.canPublish(), "no account titles: do not publish");
+        ProfileBuilder.Result missing = ProfileBuilder.build(Collections.singletonList(new ProfileBuilder.Entry("movie:1", 10, false, false)),
+                Collections.emptyMap(), Collections.emptyMap(), 1L);
+        eq(false, missing.canPublish(), "a rating without details cannot replace a profile");
+    }
+
     private static void titleWeights() {
         double[] ratings = {10, 8, 7, 6, 4, 2, 0.5, 0, 7, 0, 0};
         List<Double> expected = Arrays.asList(1.0, 0.5, 0.25, 0.0, -0.5, -1.0, -0.5, 1.0, 0.75, 0.5, 0.0);
@@ -92,6 +102,7 @@ public final class ProfileBuilderTest {
         eq(2, fixtures.size(), "both support thresholds");
         for (int i = 0; i < fixtures.size(); i++) parity((Map<?, ?>) fixtures.get(i), (Map<?, ?>) expected.get(i));
         titleWeights();
+        noEvidenceDoesNotPublish();
         cutoff();
         System.out.println("ProfileBuilderTest: ok");
     }
