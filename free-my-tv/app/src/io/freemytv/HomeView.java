@@ -659,7 +659,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
         // frame cost more than drawing straight to the screen (measured: focus on the picks 33 → 12 ms a frame, the
         // drawer 19 → 17 ms).
-        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, panelLayer}) v.setLayerType(Ui.LEGACY ? LAYER_TYPE_NONE : LAYER_TYPE_HARDWARE, null);
+        boolean homeLayers = Layers.on(Ui.LAYERS, Ui.LEGACY, true);
+        boolean overlayLayers = Layers.on(Ui.LAYERS, Ui.LEGACY, false);
+        for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer}) {
+            v.setLayerType(homeLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
+        }
+        for (View v : new View[] {sheetLayer, infoLayer, panelLayer}) {
+            v.setLayerType(overlayLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
+        }
+        AppLog.w("layers: " + (Ui.LEGACY ? "legacy" : homeLayers ? "all" : overlayLayers ? "home" : "none"));
         for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, panelLayer, toastLayer}) {
             v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);   // TalkBack reads the items (Spoken)
             addView(v);
@@ -2279,7 +2287,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Weather for your location: now (large), the next 6 hours, and sunrise and sunset. */
     private void drawWeatherCard(Canvas c, RectF r) {
         drawerCard(c, r);
-        if (Ui.LEGACY) weatherSnapshot.draw(c, r, drawerCardsKey(), cc -> drawWeather(cc, r));
+        if (!Layers.on(Ui.LAYERS, Ui.LEGACY, true)) weatherSnapshot.draw(c, r, drawerCardsKey(), cc -> drawWeather(cc, r));
         else drawWeather(c, r);
     }
 
@@ -2354,7 +2362,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Prices in the configured currency with the 24 h change (green/red, like Apple's Stocks app). */
     private void drawQuotesCard(Canvas c, RectF r) {
         drawerCard(c, r);
-        if (Ui.LEGACY) quotesSnapshot.draw(c, r, drawerCardsKey(), cc -> drawPrices(cc, r));
+        if (!Layers.on(Ui.LAYERS, Ui.LEGACY, true)) quotesSnapshot.draw(c, r, drawerCardsKey(), cc -> drawPrices(cc, r));
         else drawPrices(c, r);
     }
 

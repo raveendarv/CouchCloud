@@ -42,6 +42,17 @@ final class Ui {
 
     /** Android 8 to 11: older TVs and boxes, whose GPUs need the cheaper drawing paths (Shadows, rounded images). */
     static final boolean LEGACY = Build.VERSION.SDK_INT < 31;
+    static final String LAYERS = layerMode();
+
+    private static String layerMode() {
+        try {
+            return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class, String.class)
+                    .invoke(null, "debug.freemytv.layers", "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /**
      * The language in use: "en" or one with a catalogue in assets/i18n (pt, es, de, fr, zh-CN…), picked in the settings
      * or, with "auto", the TV's own (English when there is no catalogue for it).
