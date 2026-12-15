@@ -237,7 +237,8 @@ final class Recs {
     private volatile long rankedStamp = -1;
     private volatile int period = -1;
     private volatile boolean fetching;
-    private volatile boolean watchlistFetchFailed, downloadedFetchFailed;
+    /** A failed personal side keeps its old list and retries independently of the other tabs. */
+    private final Map<String, Long> myListFailedAt = new ConcurrentHashMap<>();
     private volatile String error = "";
     private volatile boolean light;     // light design: builds only the cards (all three tabs' cards fit in memory)
     private volatile long failedAt, keyStamp, linkRetryAt;
@@ -403,8 +404,9 @@ final class Recs {
 
     boolean showEmptyList(Tabs.Tab tab, String side, String language) {
         boolean downloads = GOT.equals(side);
-        List<Pick> fetched = lists.get(downloads ? DOWNLOADED_LIST : tab.id);
-        boolean failed = downloads ? downloadedFetchFailed : watchlistFetchFailed;
+        String id = downloads ? DOWNLOADED_LIST : tab.id;
+        List<Pick> fetched = lists.get(id);
+        boolean failed = myListFailedAt.containsKey(id);
         return language.isEmpty() && !downloads ? Rows.showEmptyWatchlist(fetched, failed) : fetched != null && !failed;
     }
 
@@ -978,6 +980,7 @@ final class Recs {
     boolean reload(Tabs.Tab tab, long olderThan) {
         if (tab == null) return false;
         String id = listKey(tab);
+        if (myListInBackoff(id)) return false;
         if (tab.watchlist && !DOWNLOADED_LIST.equals(id)) Account.pullSoon();
         Long at = fetchedAt.get(id);
         long now = System.currentTimeMillis();
@@ -992,7 +995,13 @@ final class Recs {
 
     /** reload()'s list hasn't come yet. */
     boolean reloading(Tabs.Tab tab) {
-        return tab != null && !listAts.containsKey(listKey(tab));
+        if (tab == null) return false;
+        String id = listKey(tab);
+        return !myListInBackoff(id) && !listAts.containsKey(id);
+    }
+
+    private boolean myListInBackoff(String id) {
+        return Rows.myListInBackoff(myListFailedAt.get(id), android.os.SystemClock.elapsedRealtime());
     }
 
     /** HomeView: the tab on screen, whose cards trim() keeps. */
@@ -1056,6 +1065,7 @@ final class Recs {
         List<Tabs.Tab> stale = new ArrayList<>();
         for (Tabs.Tab t : Tabs.enabled()) {
             String id = listKey(t);
+            if (t.watchlist && myListInBackoff(id)) continue;
             long at = listAts.getOrDefault(id, 0L);
             List<Pick> l = lists.get(id);
             boolean expired = l == null || at == 0 || now - at > LIST_EVERY || now < at;
@@ -1095,7 +1105,11 @@ final class Recs {
                     Tabs.Tab t = order.get(i);
                     long started = System.currentTimeMillis();
                     try {
-                        fetchList(t, p, stale.indexOf(t) * 10 * 60_000L);
+                        if (t.watchlist) {
+                            if (!fetchMyList(t)) continue;
+                        } else {
+                            fetchList(t, p, stale.indexOf(t) * 10 * 60_000L);
+                        }
                     } catch (Exception e) {
                         listFailures++;
                         listError = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -1354,10 +1368,6 @@ final class Recs {
      * in for "trending"; the details (and the app each title is on) come later, as for upstream's new releases.
      */
     private void fetchList(Tabs.Tab tab, int p, long ageOffset) throws Exception {
-        if (tab.watchlist) {
-            fetchMyList(tab);
-            return;
-        }
         if (tab.trending) {
             fetchTrending(tab, p, ageOffset);
             return;
@@ -1648,23 +1658,24 @@ final class Recs {
         fetchedLanguage = Ui.language;
     }
 
-    private void fetchMyList(Tabs.Tab tab) throws IOException {
+    private boolean fetchMyList(Tabs.Tab tab) {
         String id = listKey(tab);
-        boolean downloads = DOWNLOADED_LIST.equals(id);
+        if (myListInBackoff(id)) return false;   // the effective side may have changed since this refresh was queued
         List<Pick> list;
         try {
-            list = downloads ? fetchDownloaded(id) : fetchWatchlist(id);
+            list = DOWNLOADED_LIST.equals(id) ? fetchDownloaded(id) : fetchWatchlist(id);
         } catch (IOException | RuntimeException e) {
-            if (downloads) downloadedFetchFailed = true;
-            else watchlistFetchFailed = true;
-            throw e;
+            myListFailedAt.put(id, android.os.SystemClock.elapsedRealtime());
+            listAts.remove(id);
+            AppLog.w("recommendations: " + id + ": " + e);
+            return false;
         }
         lists.put(id, list);
         long now = System.currentTimeMillis();
         listAts.put(id, now);
         fetchedAt.put(id, now);
-        if (downloads) downloadedFetchFailed = false;
-        else watchlistFetchFailed = false;
+        myListFailedAt.remove(id);
+        return true;
     }
 
     private List<Pick> fetchDownloaded(String listId) throws IOException {

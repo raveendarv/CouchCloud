@@ -142,7 +142,7 @@ final class Radarr {
         return r;
     }
 
-    /** The TMDB ids of the movies Radarr has a file for, the newest first; none when Radarr can't be asked. */
+    /** TMDB ids of the newest files, up to max; throws if the movie list cannot be read. */
     static List<Integer> downloaded(String base, String key, int max) throws IOException {
         try {
             return Releases.downloaded(call(trim(base), key, "GET", "/api/v3/movie", null, READ, null), max);

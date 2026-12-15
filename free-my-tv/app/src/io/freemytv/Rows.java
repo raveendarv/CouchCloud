@@ -72,6 +72,10 @@ final class Rows {
         return !fetchFailed && fetched != null && fetched.isEmpty();
     }
 
+    static boolean myListInBackoff(Long failedAt, long now) {
+        return failedAt != null && now - failedAt < 60_000L;
+    }
+
     /** Of a set of `n`: how many popular, best rated and recommended titles (6 → 3, 2, 1). */
     static int[] quota(int n) {
         int top = n / 3, rec = n / 6;

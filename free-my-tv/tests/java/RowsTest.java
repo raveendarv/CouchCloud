@@ -47,6 +47,11 @@ public final class RowsTest {
         eq(true, Rows.showEmptyWatchlist(Collections.emptyList(), false), "successful empty watchlist");
         eq(false, Rows.showEmptyWatchlist(Collections.emptyList(), true), "failed refresh of an old empty watchlist");
         eq(false, Rows.showEmptyWatchlist(Collections.singletonList("movie:1"), false), "cached titles are not an empty watchlist");
+        long fetchFailedAt = 12_000;
+        eq(true, Rows.myListInBackoff(fetchFailedAt, 12_000), "a failed personal list does not retry immediately");
+        eq(true, Rows.myListInBackoff(fetchFailedAt, 71_999), "OK cannot retry that side before a minute");
+        eq(false, Rows.myListInBackoff(fetchFailedAt, 72_000), "the failed side can retry after a minute");
+        eq(false, Rows.myListInBackoff(null, 12_000), "the other side can still fetch");
 
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");
