@@ -601,6 +601,14 @@ final class HomeApps {
                         if (sony.find()) uri = "sony://asset/" + sony.group(1);
                         intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(it.pkg);
                     }
+                    // Sun NXT (off Jio boxes) opens a title only when the link names a source, else a black screen after its
+                    // intro; Google TV's Continue Watching source opens the title's page.
+                    android.net.Uri d = intent.getData();
+                    if (d != null && "sunnxt".equals(d.getScheme()) && "deeplink".equals(d.getHost()) && d.getQuery() == null
+                            && d.getLastPathSegment() != null) {
+                        intent.setData(d.buildUpon().appendQueryParameter("source", "GTV_CW")
+                                .appendQueryParameter("contentId", d.getLastPathSegment()).build());
+                    }
                     // A fresh task: the app already open (on its profile picker, inside another title) would swallow the link.
                     if (intent != plain) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 }
