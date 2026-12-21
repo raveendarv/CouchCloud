@@ -54,7 +54,7 @@ public class RadarrTest {
                 bodies.add(new String(in.toByteArray(), StandardCharsets.UTF_8));
                 int status;
                 String body;
-                if (!"k".equals(ex.getRequestHeaders().getFirst("X-Api-Key"))) {
+                if (!"k".equals(ex.getRequestHeaders().getFirst("X-Api-Key")) && !ex.getRequestURI().getPath().startsWith("/api/v2/")) {   // qBittorrent takes no key
                     status = 401;
                     body = "{\"error\":\"Unauthorized\"}";
                 } else {
@@ -259,6 +259,31 @@ public class RadarrTest {
         check("not a URL", Radarr.search("garbage", "k", 603, "The Matrix", 1999, null), Radarr.UNREACHABLE, "");
         eq(Radarr.UNREACHABLE, Radarr.grab("http://127.0.0.1:" + port, "k", "g", 1).state, "grab: closed port");
         cancelSearch();
+
+        // A download that left the queue and was imported is stopped in qBittorrent; one that only left it is not.
+        Fake q = new Fake();
+        String hash = "7da52d54ab7da52d54ab7da52d54ab7da52d54ab";
+        Downloads.Item was = new Downloads.Item();
+        was.id = 1;
+        was.tmdbId = 603;
+        was.hash = hash;
+        List<Downloads.Item> before = new ArrayList<>();
+        before.add(was);
+        q.route("GET /api/v3/queue", 200, "{\"records\":[]}");
+        q.route("GET /api/v3/movie", 200, "[{\"id\":42,\"hasFile\":true}]");
+        q.route("GET /api/v3/history/movie", 200, "[{\"eventType\":\"downloadFolderImported\",\"downloadId\":\"" + hash.toUpperCase() + "\"}]");
+        q.route("POST /api/v2/torrents/stop", 200, "");
+        r = Radarr.queue(q.base(), "k", q.base(), before);
+        eq(1, r.ready.size(), "queue: the imported download is ready");
+        eq(1, r.stopped.size(), "queue: its torrent is stopped");
+        eq("POST /api/v2/torrents/stop", q.seen.get(q.seen.size() - 1), "queue: the stop request");
+        eq("hashes=" + hash, q.bodies.get(q.bodies.size() - 1), "queue: the stop request names the torrent");
+        q.seen.clear();
+        q.route("GET /api/v3/history/movie", 200, "[]");
+        r = Radarr.queue(q.base(), "k", q.base(), before);
+        eq(0, r.stopped.size(), "queue: a cancelled download is not stopped");
+        eq(false, q.seen.contains("POST /api/v2/torrents/stop"), "queue: no stop request for it");
+        q.stop();
 
         if (failures > 0) {
             System.out.println(failures + " failed");

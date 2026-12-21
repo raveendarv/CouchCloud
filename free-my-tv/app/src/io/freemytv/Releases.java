@@ -21,9 +21,11 @@ final class Releases {
     static final class Row {
         String guid = "", title = "", size = "", indexer = "", protocol = "unknown", reason = "";
         int indexerId, seeders = -1, ageN;
+        double hours = -1;   // its age; -1 unknown
         int order;   // its place in Radarr's own answer: Radarr lists what it would pick first
         long bytes;
         List<String> chips = new ArrayList<>();   // "1080p", "WEB-DL", "HEVC"…: what the name says, readable
+        List<String> languages = new ArrayList<>();   // its language chips ("Multi" included)
         char ageUnit;
         boolean rejected;
 
@@ -32,9 +34,9 @@ final class Releases {
             return !chips.isEmpty() && isResolution(chips.get(0)) ? chips.get(0) : "";
         }
 
-        /** Radarr would take it, and a torrent has more than a handful of seeders. */
+        /** A torrent with more than a handful of seeders that isn't a cinema recording. Radarr's rejections don't count. */
         boolean healthy() {
-            return !rejected && (!protocol.equals("torrent") || seeders > 10);
+            return protocol.equals("torrent") && seeders > 10 && !chips.contains("CAM");
         }
     }
 
@@ -64,6 +66,7 @@ final class Releases {
             r.order = rows.size();
             r.chips = chips(r.title);
             addLanguages(r.chips, m.get("languages"));
+            for (String chip : r.chips) if (chip.equals("Multi") || isLanguage(chip)) r.languages.add(chip);
             r.bytes = (long) num(m.get("size"), 0);
             r.size = size(r.bytes);
             r.indexer = orEmpty(str(m.get("indexer")));
@@ -89,6 +92,7 @@ final class Releases {
                 double days = num(m.get("age"), -1);
                 if (days >= 0) hours = days * 24;
             }
+            r.hours = hours;
             if (hours >= 0) {
                 if (hours < 48) {
                     r.ageN = Math.max(1, (int) hours);
@@ -114,23 +118,33 @@ final class Releases {
         return rows.size() > max ? new ArrayList<>(rows.subList(0, max)) : rows;
     }
 
-    static final int BEST = 0, SEEDERS = 1, SMALLEST = 2;
+    static final int BEST = 0, SEEDERS = 1, SMALLEST = 2, NEWEST = 3;
 
     /**
-     * The rows to show: only `resolution` and only indexers whose name holds `site` (either "" = all), in the order
-     * asked. BEST is Radarr's own order with what it rejects last; SEEDERS is the order parse() gave; SMALLEST puts
-     * unknown sizes last.
+     * The rows to show: only `resolution`, only indexers whose name holds `site` and only `language` (each "" = all),
+     * in the order asked. "Multi" goes with every language, and a release that names none is in the film's `original`. BEST is best() first, then Radarr's own order with what it rejects last;
+     * SEEDERS is the order parse() gave; SMALLEST puts unknown sizes last, NEWEST unknown ages.
      */
-    static List<Row> view(List<Row> rows, String resolution, String site, int sort) {
+    static List<Row> view(List<Row> rows, String resolution, String site, String language, String original, int sort) {
         List<Row> out = new ArrayList<>();
         String s = site.toLowerCase(Locale.ROOT);
         for (Row r : rows) {
-            if ((resolution.isEmpty() || r.resolution().equals(resolution)) && r.indexer.toLowerCase(Locale.ROOT).contains(s)) out.add(r);
+            if ((resolution.isEmpty() || r.resolution().equals(resolution)) && r.indexer.toLowerCase(Locale.ROOT).contains(s)
+                    && (language.isEmpty() || r.languages.contains(language) || r.languages.contains("Multi")
+                        || (r.languages.isEmpty() && language.equals(original)))) out.add(r);
         }
         if (sort == BEST) {
+            final Row best = best(out);
             Collections.sort(out, new Comparator<Row>() {
                 @Override public int compare(Row a, Row b) {
+                    if (a == best || b == best) return a == best ? (b == best ? 0 : -1) : 1;
                     return a.rejected != b.rejected ? (a.rejected ? 1 : -1) : a.order - b.order;
+                }
+            });
+        } else if (sort == NEWEST) {
+            Collections.sort(out, new Comparator<Row>() {
+                @Override public int compare(Row a, Row b) {
+                    return Double.compare(a.hours >= 0 ? a.hours : Double.MAX_VALUE, b.hours >= 0 ? b.hours : Double.MAX_VALUE);
                 }
             });
         } else if (sort == SMALLEST) {
@@ -143,11 +157,24 @@ final class Releases {
         return out;
     }
 
-    /** The one to suggest: the first that Radarr would take and that is well seeded, in Radarr's order; or null. */
+    /** The one to suggest: the healthy one with the most seeders, the newest of a tie; or null. */
     static Row best(List<Row> rows) {
         Row best = null;
-        for (Row r : rows) if (r.healthy() && (best == null || r.order < best.order)) best = r;
+        for (Row r : rows) {
+            if (!r.healthy()) continue;
+            if (best == null || r.seeders > best.seeders
+                    || (r.seeders == best.seeders && r.hours >= 0 && (best.hours < 0 || r.hours < best.hours))) best = r;
+        }
         return best;
+    }
+
+    /** Not one of the name's other chips: a language, whether from the name or from Radarr. */
+    private static boolean isLanguage(String chip) {
+        for (String[][] table : new String[][][] {RESOLUTION, SOURCE, VISION, HDR, CODEC}) {
+            for (String[] row : table) if (row[0].equals(chip)) return false;
+        }
+        for (String[] row : AUDIO) if (chip.startsWith(row[0])) return false;
+        return !chip.equals("5.1") && !chip.equals("7.1");
     }
 
     private static boolean isResolution(String chip) {
@@ -249,6 +276,16 @@ final class Releases {
         Map<?, ?> m = firstObject(json);
         if (m == null) return null;
         return new int[] {(int) num(m.get("id"), -1), Boolean.TRUE.equals(m.get("hasFile")) ? 1 : 0};
+    }
+
+    /** Radarr's GET /api/v3/history/movie (imports): whether one of them is the download `hash` (any case). */
+    static boolean imported(String json, String hash) {
+        Object root = read(json);
+        if (!(root instanceof List)) throw new IllegalArgumentException("not a list");
+        for (Object o : (List<?>) root) {
+            if (o instanceof Map && hash.equalsIgnoreCase(str(((Map<?, ?>) o).get("downloadId")))) return true;
+        }
+        return false;
     }
 
     /** The id of the movie Radarr just added. */

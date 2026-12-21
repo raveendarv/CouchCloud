@@ -16,7 +16,8 @@ import android.graphics.Shader;
  *  - the frosted version (192×108, heavily blurred) of the same image: the background of the frosted glass and of the
  *    bottom drawer;
  *  - the Liquid Glass version (480×270, lightly blurred): the photo shows through the shelf and the cards;
- *  - with forLight: the cards (the photo without scrims, cropped wide and tall, already at the focused card size) and
+ *  - with forLight: the cards (the wide one cut from the photo, without scrims, with the title's logo over it when
+ *    one is given; the tall one from the title's poster, else cut from the photo; already at the focused card size) and
  *    the frosted and glass versions blended with white (by day) and with near-black (at night).
  * Only what is needed gets built (with forLight, no full photo: the cards are lightweight, so every tab's cards of the
  * hour fit in memory, ready); the other fields stay null. The lightened and darkened versions are made the first time
@@ -178,6 +179,15 @@ final class Backdrop {
      * right, so it still reads as your photo. The glass and the drawer stay as they are.
      */
     static Backdrop make(Bitmap src, boolean forLight, boolean own) {
+        return make(src, forLight, own, null, false, null);
+    }
+
+    /**
+     * `poster`: the title's poster, for the tall card (a tall cut of a wide photo often misses its subject); recycled here.
+     * `titled`: the photo is key art with the title on it: the wide card is cut around its middle (around faces, a
+     * title at the bottom was cut off). `logo`: the title's logo, laid over the wide card's lower left; recycled here.
+     */
+    static Backdrop make(Bitmap src, boolean forLight, boolean own, Bitmap poster, boolean titled, Bitmap logo) {
         // Cropped to 16:9 at the source's resolution first, then filtered down (no step over 2×).
         Bitmap crop = center(src, (float) W / H);
         if (crop != src) src.recycle();
@@ -191,8 +201,9 @@ final class Backdrop {
         Canvas c = new Canvas(out);
         if (forLight) {
             // Light design: everything comes from the photo without scrims (the lightened and darkened versions later).
-            float[] focus = subject(out);   // the faces: the cards are cut around them, not around the middle
-            Bitmap wide = card(out, WIDE_W, WIDE_H, focus), tall = card(out, TALL_W, TALL_H, focus);
+            float[] focus = subject(out);   // the faces: a card cut from a plain photo is cut around them, not around the middle
+            Bitmap wide = wideCard(out, titled ? MIDDLE : focus, logo), tall = poster != null ? card(poster, TALL_W, TALL_H, MIDDLE) : card(out, TALL_W, TALL_H, focus);
+            if (poster != null) poster.recycle();
             int[] frost = reduce(out, FW, FH, 3, 3);
             int[] glass = reduce(out, GW, GH, 2, 2);
             if (own) {
@@ -284,6 +295,38 @@ final class Backdrop {
         return out == full ? gpu(full.copy(Bitmap.Config.ARGB_8888, false)) : gpu(out);
     }
 
+    /** The wide card, with the title's logo over its lower left on a soft shade (dark under a light logo, light under a dark one). */
+    private static Bitmap wideCard(Bitmap full, float[] focus, Bitmap logo) {
+        if (logo == null) return card(full, WIDE_W, WIDE_H, focus);
+        Bitmap b = around(full, (float) WIDE_W / WIDE_H, focus == null ? UPPER : focus);
+        Bitmap small = Ui.downscale(b, WIDE_W, WIDE_H);
+        if (b != full && b != small) b.recycle();
+        Bitmap out = small.copy(Bitmap.Config.ARGB_8888, true);
+        if (small != full) small.recycle();
+        int lw = logo.getWidth(), lh = logo.getHeight();
+        int[] px = new int[lw * lh];
+        logo.getPixels(px, 0, lw, 0, 0, lw, lh);
+        long light = 0, solid = 0;
+        for (int p : px) {
+            int a = p >>> 24;
+            light += a * Math.max((p >> 16) & 255, Math.max((p >> 8) & 255, p & 255));   // its brightest channel: a red logo isn't a dark one
+            solid += a;
+        }
+        if (solid > 255L * lw * lh / 200) {   // not an empty picture
+            boolean dark = light / solid < 80;
+            float u = WIDE_W / 1092f, scale = Math.min(WIDE_W * 0.36f / lw, WIDE_H * 0.32f / lh);
+            float w = lw * scale, h = lh * scale, left = 40 * u, top = WIDE_H - 34 * u - h;
+            Canvas c = new Canvas(out);
+            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            p.setShader(new LinearGradient(0, 0, WIDE_W * 0.6f, 0, dark ? 0x80FFFFFF : 0x99000000, 0, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, WIDE_W * 0.6f, WIDE_H, p);
+            p.setShader(null);
+            c.drawBitmap(logo, null, new android.graphics.RectF(left, top, left + w, top + h), p);
+        }
+        logo.recycle();
+        return gpu(out);
+    }
+
     /** The center of the image at that aspect ratio (the image itself when it already has it). */
     static Bitmap center(Bitmap b, float ratio) {
         int cw = Math.min(b.getWidth(), Math.round(b.getHeight() * ratio));
@@ -292,7 +335,7 @@ final class Backdrop {
     }
 
     /** No face found: the middle across, but a wide card keeps the top (heads sit high in a film's stills). */
-    private static final float[] UPPER = {0.5f, 0.3f};
+    private static final float[] UPPER = {0.5f, 0.3f}, MIDDLE = {0.5f, 0.5f};
 
     /** The part of the image at that aspect ratio centered on (fx, fy) (0 to 1), kept inside the image. */
     static Bitmap around(Bitmap b, float ratio, float[] focus) {

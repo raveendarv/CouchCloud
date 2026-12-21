@@ -39,6 +39,12 @@ public class DownloadsTest {
         return l.isEmpty() ? -1 : l.get(0).state;
     }
 
+    private static List<String> guids(List<Releases.Row> rows) {
+        List<String> g = new ArrayList<>();
+        for (Releases.Row r : rows) g.add(r.guid);
+        return g;
+    }
+
     public static void main(String[] args) throws Exception {
         // Release names as chips.
         eq("[1080p, WEB-DL, H.264, DD+ 5.1]", Releases.chips("The.Matrix.1999.1080p.WEB-DL.DDP5.1.H.264-GRP").toString(), "chips: scene name");
@@ -53,16 +59,30 @@ public class DownloadsTest {
         // Filter, sort and the suggestion.
         List<Releases.Row> rows = Releases.parse(ReleasesTest.SAMPLE, 60);
         Releases.Row best = Releases.best(rows);
-        eq("g-A", best == null ? null : best.guid, "best: Radarr's first that it accepts and that is seeded");
-        eq("g-A", Releases.view(rows, "", "", Releases.BEST).get(0).guid, "view: best first");
-        eq(true, Releases.view(rows, "", "", Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
-        eq(rows.size(), Releases.view(rows, "", "", Releases.SEEDERS).size(), "view: all");
-        for (Releases.Row r : Releases.view(rows, "720p", "", Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
-        List<Releases.Row> yts = Releases.view(rows, "", "yts", Releases.BEST);
+        String magnet = "magnet:?xt=urn:btih:ABC&dn=a\"b";
+        eq(magnet, best == null ? null : best.guid, "best: the most seeders, even what Radarr rejects");
+        eq(magnet, Releases.view(rows, "", "", "", "", Releases.BEST).get(0).guid, "view: best first");
+        List<Releases.Row> godzilla = Releases.parse("["
+            + "{\"guid\":\"cam\",\"title\":\"Godzilla Minus One 2023 1080p HDCAM English\",\"seeders\":900,\"protocol\":\"torrent\",\"ageHours\":10},"
+            + "{\"guid\":\"old\",\"title\":\"Godzilla Minus One 2023 1080p BluRay English\",\"seeders\":170,\"protocol\":\"torrent\",\"ageHours\":9000},"
+            + "{\"guid\":\"new\",\"title\":\"Godzilla Minus One 2023 1080p WEB-DL Dual\",\"seeders\":170,\"protocol\":\"torrent\",\"ageHours\":900,\"rejected\":true},"
+            + "{\"guid\":\"jp\",\"title\":\"Godzilla Minus One 2023 2160p BluRay\",\"seeders\":60,\"protocol\":\"torrent\",\"languages\":[{\"name\":\"Japanese\"}]},"
+            + "{\"guid\":\"bare\",\"title\":\"Godzilla Minus One 2023 1080p BluRay\",\"seeders\":40,\"protocol\":\"torrent\"},"
+            + "{\"guid\":\"ta\",\"title\":\"Godzilla Minus One 2023 720p WEBRip Tamil\",\"seeders\":20,\"protocol\":\"torrent\"}]", 60);
+        eq("new", Releases.best(godzilla).guid, "best: no CAM; a tie goes to the newest");
+        eq("[new, cam, old]", guids(Releases.view(godzilla, "", "", "English", "Japanese", Releases.BEST)).toString(), "view: English and Multi, best first");
+        eq("[new, jp, bare]", guids(Releases.view(godzilla, "", "", "Japanese", "Japanese", Releases.SEEDERS)).toString(), "view: original: Radarr's languages, Multi, and names without a language");
+        eq("[cam, new, old, jp, bare, ta]", guids(Releases.view(godzilla, "", "", "", "", Releases.NEWEST)).toString(), "view: newest first, unknown ages last");
+        eq("[new, ta]", guids(Releases.view(godzilla, "", "", "Tamil", "Japanese", Releases.SEEDERS)).toString(), "view: Tamil and Multi only");
+        eq("[4K, BluRay, Japanese]", Releases.view(godzilla, "4K", "", "", "", Releases.SEEDERS).get(0).chips.toString(), "chips: Radarr's language");
+        eq(true, Releases.view(rows, "", "", "", "", Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
+        eq(rows.size(), Releases.view(rows, "", "", "", "", Releases.SEEDERS).size(), "view: all");
+        for (Releases.Row r : Releases.view(rows, "720p", "", "", "", Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
+        List<Releases.Row> yts = Releases.view(rows, "", "yts", "", "", Releases.BEST);
         eq(1, yts.size(), "view: only YTS (any case)");
         eq("YTS", yts.get(0).indexer, "view: the YTS row");
-        eq(0, Releases.view(rows, "720p", "yts", Releases.BEST).size(), "view: site and resolution together");
-        List<Releases.Row> small = Releases.view(rows, "", "", Releases.SMALLEST);
+        eq(0, Releases.view(rows, "720p", "yts", "", "", Releases.BEST).size(), "view: site and resolution together");
+        List<Releases.Row> small = Releases.view(rows, "", "", "", "", Releases.SMALLEST);
         for (int i = 1; i < small.size(); i++) {
             if (small.get(i).bytes > 0 && small.get(i - 1).bytes > small.get(i).bytes) eq("ascending", "not", "view: smallest first");
         }
@@ -196,11 +216,15 @@ public class DownloadsTest {
         // It left the queue and Radarr has the file: ready. Without the file (removed by hand): not.
         radarr.route("GET /api/v3/queue", 200, queue());
         radarr.route("GET /api/v3/movie", 200, "[{\"id\":5,\"hasFile\":true}]");
+        radarr.route("GET /api/v3/history/movie", 200, "[{\"downloadId\":\"" + A.toUpperCase() + "\"}]");
         radarr.seen.clear();
         r = Radarr.queue(radarr.base(), "k", q, before);
         eq(0, r.items.size(), "ready: queue empty");
         eq(1, r.ready.size(), "ready: one");
         eq("GET /api/v3/movie?tmdbId=77", radarr.seen.get(1), "ready: asks for the movie");
+        eq("GET /api/v3/history/movie?movieId=5&eventType=3", radarr.seen.get(2), "ready: asks for the movie's imports");
+        radarr.route("GET /api/v3/history/movie", 200, "[{\"downloadId\":\"OLDERFILE\"}]");
+        eq(0, Radarr.queue(radarr.base(), "k", q, before).ready.size(), "ready: cancelled, an older file only: not ready");
         radarr.route("GET /api/v3/movie", 200, "[{\"id\":5,\"hasFile\":false}]");
         eq(0, Radarr.queue(radarr.base(), "k", q, before).ready.size(), "ready: no file, not ready");
         eq(true, Radarr.library(radarr.base(), "k", 77).state == Radarr.OK && !Radarr.library(radarr.base(), "k", 77).hasFile, "library: no file");

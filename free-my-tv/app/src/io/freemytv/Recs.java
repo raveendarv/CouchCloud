@@ -99,7 +99,9 @@ final class Recs {
         long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in REGION (TMDB release_dates), 0 = unknown
 
         boolean upcoming() { return other && SOON.equals(window); }
-        String poster;          // search: TMDB's poster, the picture when the title has no backdrop (not saved)
+        boolean art;            // the backdrop is key art with the title on it: the wide card is cut around its middle, not around faces
+        String logo;            // TMDB's title logo, laid over the wide card when the backdrop has no title on it (non-English titles)
+        String poster;          // TMDB's poster: the narrow card's picture (made for that shape); in Search, the picture of a title without a backdrop
 
         void setScore(double value) {
             score = value;
@@ -148,7 +150,7 @@ final class Recs {
     private static final int SERIES_MIN_VOTES = 3;
     private static final long LIST_EVERY = 6 * 3600_000L;
     /** Bump when what is saved for each title changes (the saved list is discarded and fetched again). */
-    private static final int CACHE_VERSION = 20;   // 20: the most voted picture only when clearly the favourite (19: the most voted; 18: TMDB's primary again)
+    private static final int CACHE_VERSION = 23;   // 23: key art is marked, a title without it keeps its logo; 22: the poster is kept, for the narrow card; 21: a non-English title takes its key art with the title on it; 20: the most voted picture only when clearly the favourite (19: the most voted; 18: TMDB's primary again)
     /** Your TMDB account's token (a v4 user access token), in files/recs, put there by tools/recs/recs.py token. */
     static final String TOKEN_FILE = Account.TOKEN_FILE;
     private static final int MANHA = 0, TARDE = 1, NOITE = 2;
@@ -262,7 +264,7 @@ final class Recs {
     private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
 
     /**
-     * The picture chosen for a title (bestBackdrop, once its details came), kept by title: one that comes back in a
+     * The picture chosen for a title (keyArt or bestBackdrop, once its details came), kept by title: one that comes back in a
      * new set or a refetched list starts with it, not with TMDB's default picture it would swap away from later.
      */
     private static final Map<String, String> CHOSEN = new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
@@ -1843,6 +1845,7 @@ final class Recs {
         p.kind = kind;
         p.title = o.optString(kind.equals("movie") ? "title" : "name");
         p.backdrop = backdrop == null ? null : chosen(kind, p.id, backdrop);
+        p.poster = poster(o, null);
         p.lang = o.optString("original_language", language);
         p.popularity = o.optDouble("popularity", 0);
         p.setScore(o.optDouble("vote_average", 0));
@@ -1869,11 +1872,16 @@ final class Recs {
         return false;
     }
 
+    private static String poster(JSONObject o, String or) {
+        String poster = o.optString("poster_path", "");
+        return poster.isEmpty() || "null".equals(poster) ? or : poster;
+    }
+
     /** Genre, runtime (or seasons) and the service it's on, among the ones the TV has. */
     private void fetchDetails(Pick p) throws Exception {
         JSONObject o = get("/" + p.kind + "/" + p.id
                 + "?language=" + lang() + "&append_to_response=watch/providers,images,credits,keywords,videos,external_ids," + (p.kind.equals("movie") ? "release_dates" : "content_ratings")
-                + "&include_image_language=null," + Ui.language.replaceAll("-.*", "") + ",en"
+                + "&include_image_language=null," + Ui.language.replaceAll("-.*", "") + ",en" + (p.lang.isEmpty() ? "" : "," + p.lang)
                 + "&include_video_language=" + p.lang + "," + Ui.language.replaceAll("-.*", "") + ",en,null");   // TMDB answers only the asked languages: a Tamil film's trailer is tagged "ta"
         p.title = title(p, o);
         if (o.has("vote_average")) p.setScore(o.optDouble("vote_average", p.score));
@@ -1883,9 +1891,13 @@ final class Recs {
         p.imdbId = imdb.startsWith("tt") ? imdb : null;
         features(p, o);
         about(p, o);
+        p.poster = poster(o, p.poster);
         String primary = o.optString("backdrop_path", "");
         if ("null".equals(primary)) primary = "";
-        String best = bestBackdrop(o.optJSONObject("images"), primary);
+        String best = keyArt(o.optJSONObject("images"), p.lang);
+        p.art = best != null;
+        p.logo = p.art ? null : logo(o.optJSONObject("images"), p.lang);
+        if (best == null) best = bestBackdrop(o.optJSONObject("images"), primary);
         if (best != null) p.backdrop = best;
         else if (!primary.isEmpty()) p.backdrop = primary;
         choose(p);
@@ -2202,6 +2214,53 @@ final class Recs {
             if (rank > bestRank) {
                 bestRank = rank;
                 best = v.optString("key");
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A non-English title's key art: the most voted backdrop with the title written on it, in the film's language or
+     * English, 1280 wide or more (TMDB's order on a tie). Their pictures without text are mostly stills from the film
+     * (Tamil above all), and the ones with the title are the poster's artwork. Null: English, or none.
+     */
+    static String keyArt(JSONObject images, String lang) {
+        JSONArray list = images == null ? null : images.optJSONArray("backdrops");
+        if (lang == null || lang.isEmpty() || lang.equals("en")) return null;
+        String best = null;
+        int bestVotes = -1;
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject b = list.optJSONObject(i);
+            String on = b == null ? "" : b.optString("iso_639_1", ""), path = b == null ? "" : b.optString("file_path", "");
+            if (path.isEmpty() || b.isNull("iso_639_1") || !(on.equals(lang) || on.equals("en")) || b.optInt("width") < 1280) continue;
+            int votes = b.optInt("vote_count") * 2 + (b.optInt("width") >= 1920 ? 1 : 0);   // equally voted: the sharper one
+            if (votes > bestVotes) {
+                best = path;
+                bestVotes = votes;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A non-English title's logo (a transparent picture of its name), for the wide card of one without key art:
+     * English first, then its own language, then untagged; the most voted of those. Null: English, or none.
+     */
+    static String logo(JSONObject images, String lang) {
+        JSONArray list = images == null ? null : images.optJSONArray("logos");
+        if (lang == null || lang.isEmpty() || lang.equals("en")) return null;
+        String best = null;
+        int bestRank = -1;
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject b = list.optJSONObject(i);
+            String path = b == null ? "" : b.optString("file_path", "");
+            if (path.isEmpty()) continue;
+            String on = b.isNull("iso_639_1") ? "" : b.optString("iso_639_1", "");
+            if (!(on.isEmpty() || on.equals("en") || on.equals(lang))) continue;
+            int rank = (on.equals("en") ? 2000 : on.equals(lang) ? 1000 : 0) + Math.min(999, b.optInt("vote_count"));
+            if (rank > bestRank) {
+                best = path.replace(".svg", ".png");   // TMDB's image server draws an SVG as a PNG when asked so
+                bestRank = rank;
             }
         }
         return best;
@@ -2645,13 +2704,32 @@ final class Recs {
     private static final int IMAGES_ON_DISK = Tabs.ALL.length * LIST_SIZE + ROW_MAX + 8;
 
     /** Synchronized: the fetch job (io) and an image build (imageIo) may want the same file; the second finds it there. */
-    private synchronized void download(Pick p) throws IOException {
-        File f = imageFile(p);
+    private void download(Pick p) throws IOException {
+        download(IMAGES + p.backdrop, imageFile(p));
+    }
+
+    /** The narrow card's poster or the wide card's logo (w500: the card is 336 across), in a folder of its own: the screensaver reads the other. */
+    private Bitmap small(Pick p, String path) {
+        if (path == null) return null;
+        File f = new File(new File(context.getCacheDir(), "recs-posters"), path.replace("/", ""));
+        try {
+            download("https://image.tmdb.org/t/p/w500" + path, f);
+            Bitmap b = BitmapFactory.decodeFile(f.getPath());
+            //noinspection ResultOfMethodCallIgnored
+            if (b == null) f.delete();   // unreadable: fetched again next time
+            return b;
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            AppLog.w("poster or logo \u201c" + p.title + "\u201d: " + e.getMessage());
+            return null;   // the card is cut from the backdrop, as before
+        }
+    }
+
+    private synchronized void download(String url, File f) throws IOException {
         if (f.exists()) return;
         //noinspection ResultOfMethodCallIgnored
         f.getParentFile().mkdirs();
         File part = new File(f.getPath() + ".part");
-        HttpURLConnection c = (HttpURLConnection) new URL(IMAGES + p.backdrop).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(20000);
         try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
@@ -2688,7 +2766,7 @@ final class Recs {
             if (b == null) throw new IOException("unreadable image");
             long started = System.nanoTime();
             boolean forLight = light;
-            Backdrop backdrop = Backdrop.make(b, forLight);
+            Backdrop backdrop = Backdrop.make(b, forLight, false, forLight ? small(p, p.poster) : null, p.art, forLight && !p.art ? small(p, p.logo) : null);
             if (forLight != light) return;   // the design changed midway: this one is stale
             AppLog.w("backdrop \u201c" + p.title + "\u201d: " + bounds.outWidth + "×" + bounds.outHeight + " → " + Backdrop.W + "×" + Backdrop.H
                     + " in " + (System.nanoTime() - started) / 1_000_000 + " ms" + (backdrop.wide != null && backdrop.wide.getConfig() == Bitmap.Config.HARDWARE ? ", cards on the GPU" : ""));
@@ -2742,7 +2820,7 @@ final class Recs {
 
     // MARK: - Search (the Search page): TMDB's multi search, then each result's details and links, as the picks get them
 
-    /** A result's small picture (16:9, the All Apps card's size) and its shader for the rounded corners. */
+    /** A small picture (a poster, 2:3, for Search and the Info page's rows; else 16:9, the All Apps card's size) and its shader for the rounded corners. */
     static final class Thumb {
         final Bitmap bitmap;
         final android.graphics.BitmapShader shader;
@@ -3012,10 +3090,191 @@ final class Recs {
     boolean searching() { return searching; }
     String searchError() { return searchError; }
 
+    // MARK: - The Info page's rows under its tiles: the film's collection, and more like it
+
+    /** `parts`: the collection's films by release date, it included (empty: none, or only one); `more`: Related's row. */
+    static final class InfoRows {
+        final String collection;
+        final List<Pick> parts, more;
+
+        InfoRows(String collection, List<Pick> parts, List<Pick> more) {
+            this.collection = collection;
+            this.parts = parts;
+            this.more = more;
+        }
+
+        boolean any() { return !parts.isEmpty() || !more.isEmpty(); }
+    }
+
+    private static final int RELATED_KEPT = 24;   // titles' rows kept in memory: Back to a page shows them at once
+    private final Map<String, InfoRows> related = new LinkedHashMap<String, InfoRows>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, InfoRows> e) { return size() > RELATED_KEPT; }
+    };
+    private final Set<String> relatedPending = new HashSet<>();
+    private final ExecutorService relatedIo = Ui.background(1);
+
+    /** `p`'s rows if they are in (else null: asked in the background, the listeners hear; a failure waits a minute). */
+    InfoRows related(Pick p) {
+        if (p == null || p.id <= 0 || Config.TMDB_KEY.trim().isEmpty()) return null;
+        final String k = key(p);
+        synchronized (related) {
+            InfoRows r = related.get(k);
+            if (r != null) return r;
+            if (failedLately("r:" + k, IMAGE_WAIT) || !relatedPending.add(k)) return null;
+        }
+        final String kind = p.kind, lang = p.lang == null ? "" : p.lang;
+        final int id = p.id;
+        relatedIo.execute(() -> {
+            try {
+                InfoRows r = fetchRelated(kind, id, lang);
+                synchronized (related) { related.put(k, r); }
+                AppLog.w("related " + k + ": " + r.parts.size() + " in its collection, " + r.more.size() + " more like it");
+                notifyListeners();
+            } catch (Exception e) {
+                failed.put("r:" + k, System.currentTimeMillis());
+                AppLog.w("related " + k + ": " + e.getMessage());
+            } finally {
+                synchronized (related) { relatedPending.remove(k); }
+            }
+        });
+        return null;
+    }
+
+    private InfoRows fetchRelated(String kind, int id, String lang) throws Exception {
+        JSONObject o = get("/" + kind + "/" + id + "?language=" + lang() + "&append_to_response=recommendations");
+        if (lang.isEmpty()) lang = o.optString("original_language", "");
+        Set<Integer> genres = new HashSet<>();
+        JSONArray gs = o.optJSONArray("genres");
+        for (int i = 0; gs != null && i < gs.length(); i++) genres.add(gs.getJSONObject(i).optInt("id"));
+        Set<Integer> exclude = new HashSet<>();
+        exclude.add(id);
+        List<Pick> parts = new ArrayList<>();
+        String name = "";
+        JSONObject in = kind.equals("movie") ? o.optJSONObject("belongs_to_collection") : null;
+        if (in != null && in.optInt("id") > 0) {
+            try {
+                JSONObject c = get("/collection/" + in.optInt("id") + "?language=" + lang());
+                name = c.optString("name", in.optString("name", ""));
+                JSONArray a = c.optJSONArray("parts");
+                for (int i = 0; a != null && i < a.length(); i++) {
+                    Pick part = brief(a.getJSONObject(i), "movie");
+                    if (part != null) parts.add(part);
+                }
+                // by release date; the ones without a date yet (announced) last
+                parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+                if (parts.size() < 2) parts.clear();
+                for (Pick part : parts) exclude.add(part.id);
+            } catch (Exception e) {   // the collection lost: "More like this" still shows
+                AppLog.w("collection " + in.optInt("id") + ": " + e.getMessage());
+            }
+        }
+        Map<Integer, Pick> byId = new HashMap<>();
+        List<Related.Item> recs = items(o.optJSONObject("recommendations"), kind, byId);
+        for (Pick r : byId.values()) if (Feedback.DOWN.equals(Account.verdict(context, key(r)))) exclude.add(r.id);   // you said Not interested
+        List<Related.Item> kept = Related.keep(lang, genres, recs, exclude), discover = new ArrayList<>();
+        if (Related.wantsTopUp(lang, kept) && !genres.isEmpty()) {
+            StringBuilder with = new StringBuilder();
+            int n = 0;
+            for (int g : genres) if (n++ < 3) with.append(with.length() == 0 ? "" : "|").append(g);   // any of its first three
+            try {
+                discover = items(get("/discover/" + kind + "?with_original_language=" + lang + "&with_genres=" + URLEncoder.encode(with.toString(), "UTF-8")
+                        + "&sort_by=vote_count.desc&include_adult=false&language=" + lang()), kind, byId);
+                for (Related.Item it : discover) if (Feedback.DOWN.equals(Account.verdict(context, kind + ":" + it.id))) exclude.add(it.id);
+            } catch (Exception e) {   // TMDB's own list alone, then
+                AppLog.w("related top-up: " + e.getMessage());
+            }
+        }
+        List<Pick> more = new ArrayList<>();
+        for (Related.Item it : Related.merge(lang, genres, kept, discover, exclude)) more.add(byId.get(it.id));
+        return new InfoRows(name, parts, more);
+    }
+
+    /** A results page as Related's items; each one's Pick into `byId`. */
+    private static List<Related.Item> items(JSONObject page, String kind, Map<Integer, Pick> byId) {
+        List<Related.Item> out = new ArrayList<>();
+        JSONArray a = page == null ? null : page.optJSONArray("results");
+        for (int i = 0; a != null && i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            Pick p = o == null ? null : brief(o, kind);
+            if (p == null) continue;
+            Set<Integer> genres = new HashSet<>();
+            JSONArray gs = o.optJSONArray("genre_ids");
+            for (int j = 0; gs != null && j < gs.length(); j++) genres.add(gs.optInt(j));
+            byId.put(p.id, p);
+            out.add(new Related.Item(p.id, p.lang, genres));
+        }
+        return out;
+    }
+
+    /** A title from a TMDB list, as far as a card needs: no picture at all, or animated while those are hidden, = null. */
+    private static Pick brief(JSONObject o, String kind) {
+        if (o.optInt("id") <= 0 || (Config.HIDE_ANIMATION && animated(o))) return null;
+        String backdrop = o.optString("backdrop_path", ""), poster = o.optString("poster_path", "");
+        if ("null".equals(backdrop)) backdrop = "";
+        if ("null".equals(poster)) poster = "";
+        if (backdrop.isEmpty() && poster.isEmpty()) return null;
+        Pick p = new Pick();
+        p.id = o.optInt("id");
+        p.kind = kind;
+        p.title = o.optString(kind.equals("movie") ? "title" : "name");
+        p.backdrop = backdrop.isEmpty() ? null : chosen(kind, p.id, backdrop);
+        p.poster = poster.isEmpty() ? null : poster;
+        p.lang = o.optString("original_language", "");
+        p.popularity = o.optDouble("popularity", 0);
+        p.setScore(o.optDouble("vote_average", 0));
+        String date = o.optString(kind.equals("movie") ? "release_date" : "first_air_date", "");
+        p.releasedAt = date(date);
+        if (date.length() >= 4) {
+            try {
+                p.year = Integer.parseInt(date.substring(0, 4));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return p;
+    }
+
+    /**
+     * A card of those rows, ready for its own Info page: the same title from the tabs when it is there with its details,
+     * else its details (and the services' links, as a search result's) fetched now. `done` runs on the main thread,
+     * with null when they couldn't be had.
+     */
+    void details(Pick p, java.util.function.Consumer<Pick> done) {
+        for (Pick known : all()) {
+            if (known.detailed && known.id == p.id && known.kind.equals(p.kind)) {
+                done.accept(known);
+                return;
+            }
+        }
+        if (p.detailed) {
+            done.accept(p);
+            return;
+        }
+        detailIo.execute(() -> {   // not behind the rows' own fetches
+            Pick out = p;
+            try {
+                fetchDetails(p);
+                p.verdict = Account.verdict(context, key(p));
+                if (p.pkg != null || noService(p)) findLink(p);
+            } catch (Exception e) {
+                AppLog.w("details “" + p.title + "”: " + e.getMessage());
+                out = null;
+            }
+            final Pick ready = out;
+            main.post(() -> done.accept(ready));
+        });
+    }
+
     /** A result's picture if it is ready (else null: it loads in the background and the listeners hear). */
     Thumb thumb(Pick p) {
+        return thumb(p, false);
+    }
+
+    /** `tall`: the poster, whole, for a poster-shaped card (Search, the Info page's rows); the wide picture without one. */
+    Thumb thumb(Pick p, boolean tall) {
         if (p == null || (p.backdrop == null && p.poster == null)) return null;
-        final String key = p.backdrop != null ? p.backdrop : p.poster;   // a poster's middle band, when there is no backdrop
+        final boolean whole = tall && p.poster != null;
+        final String path = whole || p.backdrop == null ? p.poster : p.backdrop;   // a poster's middle band, when there is no backdrop
+        final String key = whole ? "tall" + path : path;
         synchronized (thumbs) {
             Thumb t = thumbs.get(key);
             if (t != null) return t;
@@ -3023,8 +3282,8 @@ final class Recs {
         }
         thumbIo.execute(() -> {
             try {
-                // TMDB's 500-wide copy, brought down to the card's own size (384 × 216; 256 × 144 on a 720p UI).
-                HttpURLConnection c = (HttpURLConnection) new URL("https://image.tmdb.org/t/p/w500" + key).openConnection();
+                // TMDB's small copy, brought down to the card's own size (a poster: 268 × 402; wide: 384 × 216; two thirds of that on a 720p UI).
+                HttpURLConnection c = (HttpURLConnection) new URL("https://image.tmdb.org/t/p/" + (whole ? "w342" : "w500") + path).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(10000);
                 Bitmap b;
@@ -3034,8 +3293,8 @@ final class Recs {
                     c.disconnect();
                 }
                 if (b == null) throw new IOException("unreadable image");
-                int tw = Backdrop.W <= 1280 ? 256 : HomeApps.TILE_W, th = tw * 9 / 16;
-                Thumb t = new Thumb(Ui.downscale(Backdrop.center(b, 16 / 9f), tw, th));
+                int tw = whole ? (Backdrop.W <= 1280 ? 180 : 268) : Backdrop.W <= 1280 ? 256 : HomeApps.TILE_W, th = whole ? tw * 3 / 2 : tw * 9 / 16;   // 268: Search's card, focused
+                Thumb t = new Thumb(Ui.downscale(Backdrop.center(b, whole ? 2 / 3f : 16 / 9f), tw, th));
                 synchronized (thumbs) { thumbs.put(key, t); }
                 notifyListeners();
             } catch (IOException | RuntimeException e) {
@@ -3056,7 +3315,7 @@ final class Recs {
             for (Map.Entry<String, List<Pick>> entry : lists.entrySet()) {
                 JSONArray a = new JSONArray();
                 for (Pick p : entry.getValue()) {
-                    a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop).put("link", p.link == null ? "" : p.link)
+                    a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop).put("poster", p.poster).put("art", p.art).put("logo", p.logo).put("link", p.link == null ? "" : p.link)
                             .put("meta", p.meta).put("app", p.app == null ? "" : p.app).put("pkg", p.pkg == null ? "" : p.pkg)
                             .put("detailed", p.detailed).put("lang", p.lang).put("features", new JSONArray(p.features))
                             .put("genre", p.firstGenre).put("actor", p.leadActor).put("pop", p.popularity).put("released", p.releasedAt)
@@ -3103,6 +3362,9 @@ final class Recs {
             p.kind = o.optString("kind");
             p.title = o.optString("title");
             p.backdrop = o.optString("backdrop").isEmpty() ? null : o.optString("backdrop");   // "" would name the cache folder itself
+            p.poster = o.optString("poster").isEmpty() ? null : o.optString("poster");
+            p.art = o.optBoolean("art");
+            p.logo = o.optString("logo").isEmpty() ? null : o.optString("logo");
             p.link = o.optString("link").isEmpty() ? null : o.optString("link");
             p.meta = o.optString("meta");
             p.app = o.optString("app").isEmpty() ? null : o.optString("app");

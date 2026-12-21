@@ -151,6 +151,9 @@ public class ReleasesTest {
         throwsIae(deep.toString(), "nesting too deep must not overflow the stack");
 
         eq(null, Releases.movie("[]"), "movie: none");
+        eq(true, Releases.imported("[{\"eventType\":\"downloadFolderImported\",\"downloadId\":\"7DA52D54AB\"}]", "7da52d54ab"), "imported: this download");
+        eq(false, Releases.imported("[{\"eventType\":\"downloadFolderImported\",\"downloadId\":\"458380E2\"}]", "7da52d54ab"), "imported: an older file only");
+        eq(false, Releases.imported("[]", "7da52d54ab"), "imported: nothing");
         eq("[42, 1]", java.util.Arrays.toString(Releases.movie("[{\"id\":42,\"hasFile\":true,\"title\":\"x\"}]")), "movie with file");
         eq("[42, 0]", java.util.Arrays.toString(Releases.movie("[{\"id\":42}]")), "movie without file");
         eq(43, Releases.addedId("{\"id\":43,\"title\":\"x\"}"), "addedId");

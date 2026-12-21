@@ -29,6 +29,7 @@ final class Radarr {
         List<Releases.Row> rows = new ArrayList<>();
         List<Downloads.Item> items = new ArrayList<>();   // queue(): what is downloading or waiting to import
         List<Downloads.Item> ready = new ArrayList<>();   // queue(): what left the queue since `before` and is in the library now
+        List<Downloads.Item> stopped = new ArrayList<>(); // queue(): those of `ready` whose torrent was stopped in qBittorrent
     }
 
     static final class Cancel {
@@ -110,7 +111,8 @@ final class Radarr {
     /**
      * The download queue. `qbit` (qBittorrent's address, or "") adds speed and its own state; when it doesn't answer,
      * the queue is Radarr's alone. `before` is the last queue seen: what left it is looked up, and comes back in
-     * `ready` when Radarr has its file.
+     * `ready` when Radarr has its file. A download Radarr imported is stopped in qBittorrent (it doesn't go on seeding;
+     * started again by hand, it stays started: it is only stopped once, as it leaves the queue).
      */
     static Result queue(String base, String key, String qbit, List<Downloads.Item> before) {
         Result r = new Result();
@@ -132,7 +134,19 @@ final class Radarr {
             for (Downloads.Item gone : Downloads.gone(before, r.items)) {
                 if (gone.tmdbId <= 0 || checks++ >= 5) continue;
                 int[] have = Releases.movie(call(b, key, "GET", "/api/v3/movie?tmdbId=" + gone.tmdbId, null, READ, null));
-                if (have != null && have[1] == 1) r.ready.add(gone);
+                if (have == null || have[1] != 1) continue;
+                // a file alone isn't this download: an older file stays when a download is cancelled
+                if (!isHash(gone.hash) || Releases.imported(call(b, key, "GET", "/api/v3/history/movie?movieId=" + have[0] + "&eventType=3", null, READ, null), gone.hash)) {
+                    r.ready.add(gone);
+                    if (isHash(gone.hash) && !trim(qbit).isEmpty()) {
+                        try {
+                            torrents(qbit, "stop", gone.hash, "");
+                            r.stopped.add(gone);
+                        } catch (Failure | RuntimeException e) {
+                            // qBittorrent is an extra: it goes on seeding
+                        }
+                    }
+                }
             }
         } catch (Failure f) {
             fail(r, f);

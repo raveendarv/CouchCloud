@@ -47,8 +47,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -97,9 +99,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int SMOKE = 0xFF111113, INK = 0xFF1C1C1E, WHITE = 0xFFF5F5F7;
     private static final int UP_COLOR = 0xFF30D158, DOWN_COLOR = 0xFFFF453A;
     private static final long TOAST_MS = 6000, FADE_MS = 800;
+    private static final int FADE_STEPS = 5;
+    private int fadeStep = -1;
     /** Blur radii of the shadow and shadowDeep paints (Shadows needs them to draw the same blur on older TVs). */
     private static final float SHADOW_BLUR = 26, DEEP_BLUR = 30;
-    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9, PANEL = 10;
+    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9, PANEL = 10, INFO_BG = 11;
     private static final int Z_STATUS = 0, Z_HERO = 1, Z_SHELF = 2, Z_DRAWER = 3;
     private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
@@ -122,7 +126,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // you stopped. ↓ on the shelf lifts the whole screen by W_LIFT to show it (the top scrolls off, as a page does); ↓
     // again opens the drawer, and the row fades as the drawer comes up.
     private static final int Z_WATCH = 10;
-    private static final float W_LIFT = 400, W_TITLE_BASE = 686, W_TOP = 712, W_W = 390, W_H = 219, W_GAP = 40, W_RADIUS = 20;
+    private static final float W_LIFT = 400, W_TITLE_BASE = 672, W_TOP = 712, W_W = 390, W_H = 219, W_GAP = 40, W_RADIUS = 20;
     private static final int W_VISIBLE = 4;
     private List<Watching.Entry> watchItems = new ArrayList<>();
     private Spring[] watchFocus = new Spring[0];
@@ -150,10 +154,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int S_FIELD = 0, S_MIC = 1, S_RESULTS = 2, S_CLEAR = 3, S_KIND = 4, S_LANG = 5, S_RECENT = 6;   // Clear: right of the mic, while there is something to clear; KIND, LANG: the filters, between the field and the mic
     // The field and the mic span the grid's width, so the drop-downs and the count line up with it.
     private static final float S_FIELD_W = 1580, S_PILL_H = 60, S_FIELD_TOP = 104, S_FIELD_H = 80, S_GRID_TOP = 360;
-    /** Results: 4 cards of 390 × 219 a row (the pictures are 384 × 216: drawn nearly pixel for pixel), the title and a
-     *  second line under each, left aligned like the home cards; two rows fit, the rest scroll. */
-    private static final float S_W = 390, S_H = 219, S_GAP = 40, S_ROW = 345, S_RADIUS = 20;
-    private static final int S_COLS = 4, S_ROWS = 2;
+    /** Results: 6 posters (2:3) of 250 × 375 a row, the title and a second line under each, left aligned like the home
+     *  cards; one row fits whole and the next shows its top, the rest scroll. A name too long runs past (drawName). */
+    private static final float S_W = 250, S_H = 375, S_GAP = 36, S_ROW = 505, S_RADIUS = 20;
+    private static final int S_COLS = 6;
 
     private final Activity activity;
     private final Scene scene = new Scene();
@@ -188,7 +192,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public void hold(int id) { a11yHold(); }
     });
     private final RectF a11yRect = new RectF();
-    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoLayer, panelLayer, toastLayer, watchLayer;
+    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoBgLayer, infoLayer, panelLayer, toastLayer, watchLayer;
     private final boolean homeLayers;
     private int zone = Z_SHELF;
 
@@ -254,6 +258,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private LinearGradient infoScrimLeft, infoScrimBottom;   // the photo fades into black behind the words and the row
     private StaticLayout infoOverviewFull;
     private boolean infoTruncated, infoExpanded, infoOnMore;
+    // The director's and the cast's names take the focus (Up from the pills): OK searches that person's titles.
+    private static final int NAMES_MAX = 12;
+    private final String[] nameText = new String[NAMES_MAX];
+    private final float[] nameX1 = new float[NAMES_MAX], nameX2 = new float[NAMES_MAX];
+    private final int[] nameLine = new int[NAMES_MAX], nameRow = new int[NAMES_MAX];   // its line on the page (the director's first), and in its own layout
+    private final boolean[] nameCast = new boolean[NAMES_MAX];
+    private final Spring[] nameFocus = new Spring[NAMES_MAX];
+    private int nameCount, infoName = -1;   // -1: the focus isn't on a name
+    private Recs.Pick searchFrom;           // the page a name's search was started from: Back in Search returns to it
+    private boolean searchFromInRow;
     private float infoMoreX, infoMoreY;   // where "More" sits, after the folded synopsis's last line
     private final Spring infoMore = new Spring(0.26f, 0.85f, 0);
     private boolean infoOpen;
@@ -276,12 +290,51 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private TextPaint iTitle, iBody;
     private Paint iMeta, iLabel, iPill, iChip, iTile, iPillNote, iLogo, iCredLabel;
     private TextPaint iCredName;
+    // Under the tiles: the film's collection (row 0) and more like it (row 1), as posters. Down from the last row slides the page up to them.
+    private static final int REL_MAX = Related.MAX;
+    private static final float I_HINT_BASE = 1036, I_SCROLL = 864, R_TOP = 1140, R_STEP = 426, R_W = 172, R_H = 258, R_GAP = 28;   // posters (2:3): both rows and their two lines of text fit the screen
+    private Recs.InfoRows infoRel;   // null until they are in
+    private final List<Recs.Pick>[] relPicks = newRows();   // the rows as shown (empty: no row)
+    private final String[][] relTitles = new String[2][REL_MAX], relSubs = new String[2][REL_MAX], relTags = new String[2][REL_MAX];
+    private String relHint = "", relCollection = "", relCrumb = "";
+    private final String[] relHead = new String[2];
+    private final float[] relHeadW = new float[2];
+    private int relRow = -1;   // -1: the focus is above (the pills and tiles)
+    private final int[] relIndex = new int[2];
+    private final Spring infoScroll = new Spring(0.42f, 1f, 0), relIn = new Spring(0.3f, 1f, 0);   // slid up; the rows (and the hint) fade in when they come
+    private final Spring[][] relFocus = new Spring[2][REL_MAX];
+    private final Spring[] relSlide = {new Spring(0.36f, 0.9f, 0), new Spring(0.36f, 0.9f, 0)};   // how many cards each row has moved over
+    private Recs.Pick relOpening;   // OK on a card: its details are loading (the loading light over it)
+    private boolean relShimmer;     // a card's picture is still coming: frames until it does
+    private boolean relRunning, sRunning;   // the focused card's long name is running past (the Info page's rows, Search): frames while it does
+    private String runText;         // that name, its width and when it took the focus
+    private float runWidth;
+    private long runSince;
+    private final RectF relCell = new RectF(), liftRect = new RectF();
+    /** Back on a page reached from those rows: the page before, with the card it was left from. */
+    private static final class InfoBack {
+        final Recs.Pick pick;
+        final int row, index;
+        final boolean inRow;
+        InfoBack(Recs.Pick pick, int row, int index, boolean inRow) { this.pick = pick; this.row = row; this.index = index; this.inRow = inRow; }
+    }
+    private final List<InfoBack> infoBack = new ArrayList<>();
+    private static final int INFO_BACK_MAX = 10;
+    private boolean infoInRow;   // the page's title is one of the home rows' (Not interested takes it out of them)
+    private Paint rHead, rHeadNote, rSub, rTag;
+    private TextPaint rCrumb, rTitle;
+
+    @SuppressWarnings("unchecked")
+    private static List<Recs.Pick>[] newRows() {
+        return new List[] {new ArrayList<Recs.Pick>(), new ArrayList<Recs.Pick>()};
+    }
     // Download picker (the Download pill on a movie's Info page): Radarr's releases over the dimmed page, OK sends one.
     private static final ExecutorService DOWNLOADS = Ui.background(3);
     private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
     private static final float D_TOP = 280, D_STEP = 146, D_ROW_H = 140, D_LEFT = 250, D_W = 1420, D_PAD = 28, D_TEXT_W = 1090;
     private static final String[] D_RES = {"", "4K", "1080p", "720p"};   // the filter chips; after them the sites, then the three orders
     private static final String[] D_SITE = {"yts", "tamilmv"};   // matched in the indexer's name; OK again shows every site
+    private static final int D_LANG = D_RES.length + D_SITE.length, D_SORT = D_LANG + 1;   // the language chip, then the order chip; OK steps each
     /** One release as drawn: its texts and where they sit, made once when the list arrives. */
     private static final class DlRow {
         Releases.Row row;
@@ -299,14 +352,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
     private int dlSession, dlState, dlIndex, dlFailState;
     private int dlMovie, dlYear, dlSort, dlFilterIndex;   // the movie's TMDB id and year; the order; the focused filter chip
-    private String dlTitle, dlRes = "", dlSite = "", dlBestText = "", dlButton = "";
+    private String dlTitle, dlRes = "", dlSite = "", dlLang = "", dlBestText = "", dlButton = "";
+    private String dlOriginal = "";   // the film's original language as Radarr names it ("Japanese"), or "" when unknown
+    private String[] dlLangs = {""};   // the language chip's steps: all, the original, English, Tamil
     private boolean dlOnFilter;
     private Downloads.Item dlReplace;   // "Pick another release": the download the choice takes the place of
     private Releases.Row dlBest;
     private StaticLayout dlHelp;        // what to do next, under an empty or failed search
     private float dlSortX, dlBestW;
-    private final RectF[] dlFilterRects = new RectF[9];
-    private final String[] dlFilterLabels = new String[9];
+    private final RectF[] dlFilterRects = new RectF[D_SORT + 1];
+    private final String[] dlFilterLabels = new String[D_SORT + 1];
     private final Spring dlFilter = new Spring(0.22f, 0.9f, 0);   // 1: the focus is on the filter chips
     private TextPaint dSub;
     private Radarr.Cancel dlSearch;
@@ -497,7 +552,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int slowFrames, slowWhat, movingFrames;
     private int drewLayers;         // the layers redrawn since the last frame callback (a bit per Layer kind), for the meter
     private long drewAt;
-    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info", "panel");   // frames that came late while something moved, and what moved (logged when the screen rests)
+    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info", "panel", "infobg");   // frames that came late while something moved, and what moved (logged when the screen rests)
     private long worstFrame;
     private static final long BURST_MS = 1500;
     private int w, h;
@@ -585,6 +640,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case WATCH: drawWatch(c); break;
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
                 case INFO: drawInfo(c); break;
+                case INFO_BG: drawInfoBg(c); break;
                 case PANEL: drawPanel(c); break;
                 default: drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
@@ -633,6 +689,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // The shelf's logos (~400 ms) load on their own thread while this one reads the picks (~300 ms).
         java.util.concurrent.FutureTask<List<HomeApps.Item>> firstShelf = new java.util.concurrent.FutureTask<>(() -> HomeApps.shelf(a, false));
         new Thread(firstShelf, "first-shelf").start();
+        new Thread(() -> voiceAvailable = android.speech.SpeechRecognizer.isRecognitionAvailable(a), "voice-check").start();   // a PackageManager query: not on a key press
         activity = a;
         data = HomeData.get(a);
         recs = Recs.get(a);
@@ -654,6 +711,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer = new Layer(a, DRAWER);
         watchLayer = new Layer(a, WATCH);
         sheetLayer = new Layer(a, SHEET);
+        infoBgLayer = new Layer(a, INFO_BG);
         infoLayer = new Layer(a, INFO);
         panelLayer = new Layer(a, PANEL);
         toastLayer = new Layer(a, TOAST);
@@ -666,11 +724,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer}) {
             v.setLayerType(homeLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
         }
-        for (View v : new View[] {sheetLayer, infoLayer, panelLayer}) {
+        for (View v : new View[] {sheetLayer, infoBgLayer, infoLayer, panelLayer}) {
             v.setLayerType(overlayLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
         }
         AppLog.w("layers: " + (Ui.LEGACY ? "legacy" : homeLayers ? "all" : overlayLayers ? "home" : "none"));
-        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoLayer, panelLayer, toastLayer}) {
+        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoBgLayer, infoLayer, panelLayer, toastLayer}) {
             v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);   // TalkBack reads the items (Spoken)
             addView(v);
         }
@@ -705,6 +763,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoFocus[i] = new Spring(0.26f, 0.85f, 0);
             infoRects[i] = new RectF();
         }
+        for (Spring[] row : relFocus) for (int i = 0; i < row.length; i++) row[i] = new Spring(0.26f, 0.85f, 0);
+        for (int i = 0; i < nameFocus.length; i++) nameFocus[i] = new Spring(0.26f, 0.85f, 0);
         topRects[SEARCH_SLOT].set(0, 0, 1, 1);
         setLightButtons(HomeApps.topButtons());
         recs.setLight(true);
@@ -1003,6 +1063,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         updatePicks();
         updateResults();
         if (infoOpen && infoPick != null && infoPhoto == null && !infoPhotoComing && infoPhotoWaitSince != 0 && recs.readyImage(infoPick) != null) loadInfoPhoto(infoPick);   // the download finished
+        if (infoOpen && infoRel == null && infoPick != null) {   // its collection and more like it came in
+            infoRel = recs.related(infoPick);
+            if (infoRel != null) {
+                layoutRel();
+                aimRel(true);
+                relIn.target = 1;
+            }
+        }
         if (infoOpen || menuOpen) invalidateOverlays();   // a title's picture or details came in
     }
 
@@ -1025,6 +1093,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         measure(drawerLayer, width, Math.round(600 * kk));
         measure(watchLayer, width, Math.round(440 * kk));
         measure(sheetLayer, width, height);
+        measure(infoBgLayer, width, height);
         measure(infoLayer, width, height);
         measure(panelLayer, width, height);
         measure(toastLayer, width, height);   // full screen: the toasts at the top, the card's menu where its card is
@@ -1049,6 +1118,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sheetLayer.layout(0, 0, width, height);
         sheetLayer.setPivotX(width / 2f);
         sheetLayer.setPivotY(height / 2f);
+        infoBgLayer.layout(0, 0, width, height);
         infoLayer.layout(0, 0, width, height);
         panelLayer.layout(0, 0, width, height);
         toastLayer.layout(0, 0, width, height);
@@ -1163,6 +1233,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         iCredLabel = Ui.text(Ui.semibold, 21 * k, 0x80FFFFFF);
         iCredLabel.setLetterSpacing(0.12f);
         iCredName = new TextPaint(Ui.text(Ui.semibold, 30 * k, 0xFFFFFFFF));
+        rHead = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
+        rHeadNote = Ui.text(Ui.medium, 25 * k, 0x8CFFFFFF);
+        rCrumb = new TextPaint(Ui.text(Ui.displaySemibold, 44 * k, 0xEBFFFFFF));
+        rTitle = new TextPaint(Ui.text(Ui.semibold, 25 * k, 0xE6FFFFFF));
+        rSub = Ui.text(Ui.medium, 21 * k, 0x80FFFFFF);
+        rTag = Ui.text(Ui.semibold, 18 * k, 0xFFFFFFFF);
         tmdbLogo = new LinearGradient(0, 0, logoWidth(0), 0, 0xFF90CEA1, 0xFF01B4E4, Shader.TileMode.CLAMP);
         dTitle = Ui.text(Ui.displaySemibold, 40 * k, 0xFFFFFFFF);
         dName = new TextPaint(Ui.text(Ui.semibold, 26 * k, 0xFFFFFFFF));
@@ -1221,7 +1297,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean shimmering = ((cardsLoading && up - loadingSince < 20_000) || (startupShown && !startupDone)) && !covered() && !infoOpen;
         cardsLoading = false;
         if (shimmering) heroLayer.invalidate();
-        boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt)
+        // The photo's layer: only while the photo fades in, a skeleton stands in for it, or the page slides to its rows.
+        boolean infoBgMoving = infoScroll.step(dt) | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
+                | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000);
+        boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt) | infoBgMoving
+                | step(nameFocus, dt) | relIn.step(dt) | step(relSlide, dt) | step(relFocus[0], dt) | step(relFocus[1], dt) | (infoOpen && (relShimmer || relRunning))
                 | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
                 | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000)
                 | (infoOpen && infoStreamPending);
@@ -1239,7 +1319,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (topMoving) status.invalidate();
         // Only while they move: redrawn every frame while merely open, the Info page cost the TV ~50% of a core.
         // The Info page has its own layer: a panel over it (releases, Downloads, the bell) moves without redrawing the page.
-        infoLayer.setVisibility(infoOpen || info.value > 0.001f ? VISIBLE : INVISIBLE);   // closed: no full-screen layer kept on the GPU
+        int infoShown = infoOpen || info.value > 0.001f ? VISIBLE : INVISIBLE;   // closed: no full-screen layers kept on the GPU
+        infoBgLayer.setVisibility(infoShown);
+        infoLayer.setVisibility(infoShown);
+        infoBgLayer.setAlpha(Ui.clamp(info.value));   // the page fades as two layers: no offscreen copy of it per frame
+        infoLayer.setAlpha(Ui.clamp(info.value));
+        if (infoBgMoving) infoBgLayer.invalidate();
         if (infoMoving) infoLayer.invalidate();
         // So has a panel's dim and glass, while it is the only one open: moving along its list redraws the rows, not
         // the glass (measured: ~45 ms of GPU a frame, every frame late).
@@ -1250,12 +1335,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             toastLayer.invalidate();
         }
         if (apart && panelMoving) panelLayer.invalidate();
-        if (menuMoving || infoMoving || dlMoving || dlSweeping) toastLayer.invalidate();
+        if (menuMoving || dlMoving || dlSweeping) toastLayer.invalidate();   // not for the Info page's own moves: it has its layer
         heroMoving |= topMoving | cardsMoving | wideMoving | slideMoving | menuMoving;
         boolean drawerItemsMoving = step(drawerFocus, dt);
         boolean watchMoving = step(watchFocus, dt) | watchScroll.step(dt);
         boolean peekMoving = peek.step(dt);
-        boolean gridMoving = step(gridFocus, dt) | scroll.step(dt) | step(resultFocus, dt) | fieldFocus.step(dt) | micFocus.step(dt) | clearFocus.step(dt) | kindFocus.step(dt) | langFocus.step(dt) | step(recentFocus, dt) | sScroll.step(dt) | resultsLit.step(dt);
+        boolean gridMoving = step(gridFocus, dt) | scroll.step(dt) | step(resultFocus, dt) | fieldFocus.step(dt) | micFocus.step(dt) | clearFocus.step(dt) | kindFocus.step(dt) | langFocus.step(dt) | step(recentFocus, dt) | sScroll.step(dt) | resultsLit.step(dt) | (searchOpen && sRunning);
         boolean drawerMoving = drawer.step(dt);
         boolean sheetMoving = sheet.step(dt);
         boolean toastFading = tickToast(up);
@@ -1268,10 +1353,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // drop frames (measured: ~50 ms of GPU per frame). The app tiles have no glass; the top buttons fade out as
         // they rise; the drawer is drawn resting in place; the glass shelf is redrawn once the drawer stops, so the
         // glass shows the background where it ended up.
-        boolean glassFading = bgFading;
+        // Only the sky follows a background fade on every frame. The glass over it (top buttons, shelf, drawer, Watching)
+        // and the title's colour follow in FADE_STEPS steps and at its end: all of them redrawn on each frame cost
+        // 67 ms a frame on a TCL Google TV (15 frames a second for the fade's 0.8 s; measured 2026-12-21).
+        boolean glassFading = false;
+        if (bgFading) {
+            int step = bgFadeAt == 0 ? FADE_STEPS : (int) (fadeEase(bgFadeAt, up) * FADE_STEPS);   // bgFadeAt 0: it just ended, the last redraw
+            glassFading = step != fadeStep;
+            fadeStep = step;
+        } else {
+            fadeStep = -1;
+        }
         if (tilesMoving || tilesDirty) tiles.invalidate();
         if (statusMoving || statusDirty || glassFading) status.invalidate();
-        if (heroMoving || heroDirty || heroFading || (bgFading && picksOn())) heroLayer.invalidate();   // the title takes the background's color as it fades in
+        if (heroMoving || heroDirty || heroFading || (glassFading && picksOn())) heroLayer.invalidate();   // the title takes the background's color as it fades in
         if (drawerItemsMoving || drawerDirty || glassFading) drawerLayer.invalidate();
         if (watchMoving || watchDirty || glassFading) watchLayer.invalidate();
         if (gridMoving || gridDirty || searchDirty) sheetLayer.invalidate();
@@ -1324,6 +1419,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The Info page and the layer over it (menu, panels, toasts). A panel's own changes only need `toastLayer`. */
     private void invalidateOverlays() {
+        infoBgLayer.invalidate();
         infoLayer.invalidate();
         toastLayer.invalidate();
     }
@@ -1506,6 +1602,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (bgFadeAt == 0 || fadeEase(bgFadeAt, up) >= 0.5f) bgFrom = bgTo;
         bgTo = b;
         bgFadeAt = up;
+        fadeStep = -1;   // a new fade: the glass and the title start again from its first step
         nightPair = false;
         if (b == null || glassOf(b) == null) return;
         if (bgFrom == null || glassOf(bgFrom) == null) {
@@ -2622,12 +2719,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         cell.set(cx - base.width() * s / 2, cy - base.height() * s / 2, cx + base.width() * s / 2, cy + base.height() * s / 2);
         float r = radius * s;
         float fc = Ui.clamp(f);
-        if (f > 0.01f) {
-            tmp.set(cell);
-            tmp.offset(0, 16 * k * f);
-            shadow.setColor(Ui.alpha(0xFF000000, 0.55f * fc));
-            shadows.draw(c, tmp, r, SHADOW_BLUR * k, shadow);
-        }
+        if (f > 0.01f) liftShadow(c, cell, r, fc, fc, 0.8f);   // only the focused one: All Apps rests flat
         if (tile != null) {
             roundImage(c, tile, tileShader, cell, r);
         } else {
@@ -3381,7 +3473,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (infoIndex > at) infoIndex--;
                 else if (infoIndex == at) infoIndex = at > 0 && infoRow(at - 1) == 1 ? at - 1 : firstOfRow(0);   // the tile before it, or the first pill
                 layoutInfoPills();
-                aim(infoFocus, infoIndex, true);
+                aim(infoFocus, relRow >= 0 || infoName >= 0 ? -1 : infoIndex, true);   // the focus may be down in the rows, or on a name
             }
             invalidateOverlays();
             wake();
@@ -4275,7 +4367,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // MARK: - Info page (OK on a title): synopsis, who made it, ratings, trailer, Watch on and your verdict, over everything
 
     private void openInfo(Recs.Pick p) {
+        infoBack.clear();
+        openInfo(p, !searchOpen);
+    }
+
+    /** `inRow`: the title is one of the home rows' (Remove takes it out of them; a search result or a related title isn't). */
+    private void openInfo(Recs.Pick p, boolean inRow) {
         infoPick = p;
+        infoInRow = inRow;
         infoIndex = 0;   // the first entry: an app of the TV's when it has one, so OK again plays it there
         infoActions.clear();
         infoItems.clear();
@@ -4308,7 +4407,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (dlAt < 0) dlAt = infoActions.size();
             infoActions.add(Feedback.UP);
             infoItems.add(null);
-            if (!searchOpen) {   // Remove: only a title in the picks (a search result isn't in a row)
+            if (inRow) {   // Remove: only a title in the picks (a search result isn't in a row)
                 infoActions.add(Feedback.DOWN);
                 infoItems.add(null);
             }
@@ -4319,6 +4418,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoItems.add(dlAt, null);
         }
         infoExpanded = infoOnMore = false;
+        infoName = -1;
+        aim(nameFocus, -1, true);
         infoMore.snap(0);
         infoQ = queueItem(p);
         if (downloadOn(p)) {
@@ -4327,6 +4428,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         loadInfoPhoto(p);
         layoutInfo();
+        relRow = -1;   // its own rows: at the top of the page, the hint once they are in
+        relOpening = null;
+        relShimmer = false;
+        relIndex[0] = relIndex[1] = 0;
+        infoScroll.snap(0);
+        infoRel = recs.related(p);
+        relIn.snap(infoRel != null ? 1 : 0);
+        layoutRel();
+        aimRel(true);
         infoOpen = true;
         info.target = 1;
         for (Spring sp : infoFocus) sp.snap(0);
@@ -4371,6 +4481,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             boolean has;
             try {
                 has = Radarr.library(base, key, id).hasFile;
+                // Radarr notices a deleted file only at its next disk scan; Jellyfin at once, and Jellyfin is what plays it
+                String jBase = Config.JELLYFIN_URL.trim(), jKey = Config.JELLYFIN_KEY.trim();
+                if (has && !jBase.isEmpty() && !jKey.isEmpty()) has = Radarr.jellyfinItem(jBase, jKey, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null;
             } catch (Throwable t) {
                 has = false;
             }
@@ -4390,7 +4503,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (focused != null && infoIndex > 0) infoIndex = infoActions.indexOf(focused);   // the focus stays on its entry
                 layoutInfoPills();
                 for (Spring sp : infoFocus) sp.snap(0);
-                aim(infoFocus, infoOnMore ? -1 : infoIndex, true);
+                aim(infoFocus, infoOnMore || relRow >= 0 || infoName >= 0 ? -1 : infoIndex, true);
                 invalidateOverlays();
                 wake();
             });
@@ -4441,6 +4554,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void closeInfo() {
         infoQ = null;
+        infoBack.clear();
+        relOpening = null;
         if (dlOpen) closeDownload(true);
         infoOpen = false;
         info.target = 0;
@@ -4448,6 +4563,306 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.move();
         wake();
         spoken.focusMoved();
+    }
+
+    // MARK: - Info page: its collection and more like it, under the tiles
+
+    /** The rows' texts (once, when they come or the page opens: nothing is built per frame). */
+    private void layoutRel() {
+        Recs.InfoRows r = infoRel;
+        Recs.Pick p = infoPick;
+        relPicks[0].clear();
+        relPicks[1].clear();
+        if (r != null && p != null && rTitle != null) {
+            int here = -1;
+            for (int i = 0; i < r.parts.size(); i++) if (r.parts.get(i).id == p.id) here = i;
+            int from = Math.max(0, Math.min(here - REL_MAX / 2, r.parts.size() - REL_MAX));   // a long series: the films around this one
+            for (int i = from; i < r.parts.size() && relPicks[0].size() < REL_MAX; i++) relPicks[0].add(r.parts.get(i));
+            for (int i = 0; i < r.more.size() && i < REL_MAX; i++) relPicks[1].add(r.more.get(i));
+            long now = System.currentTimeMillis();
+            for (int row = 0; row < 2; row++) {
+                List<Recs.Pick> list = relPicks[row];
+                for (int i = 0; i < list.size(); i++) {
+                    Recs.Pick q = list.get(i);
+                    relTitles[row][i] = TextUtils.ellipsize(q.title == null ? "" : q.title, rTitle, R_W * k, TextUtils.TruncateAt.END).toString();
+                    String sub = q.releasedAt > now ? Ui.trf("Coming {date}", "date", shortDate(q.releasedAt))
+                            : q.year > 0 ? String.valueOf(q.year) : "";
+                    if (q.releasedAt <= now && !q.starText.isEmpty()) sub = sub.isEmpty() ? q.starText : sub + " · " + q.starText;
+                    relSubs[row][i] = sub;
+                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : Ui.trf("Part {n}", "n", from + i + 1);
+                    if (i < 9) recs.thumb(q, true);   // the first ones on screen: ready before Down slides them in
+                }
+            }
+        }
+        // the collection's row starts on a film other than this one (OK on "You're here" does nothing)
+        if (relRow < 0) relIndex[0] = relPicks[0].size() > 1 && p != null && relPicks[0].get(0).id == p.id ? 1 : 0;
+        relCollection = r == null || relPicks[0].isEmpty() ? "" : r.collection;
+        relHead[0] = Ui.tr("In this collection");
+        relHead[1] = Ui.tr("More like this");
+        for (int i = 0; i < 2; i++) relHeadW[i] = rHead == null ? 0 : rHead.measureText(relHead[i]);
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < 2; i++) if (!relPicks[i].isEmpty()) names.add(relHead[i]);
+        relHint = String.join(" · ", names);
+        relCrumb = p == null || p.title == null || rCrumb == null ? "" : TextUtils.ellipsize(p.title, rCrumb, (CONTENT_R - MARGIN) * k, TextUtils.TruncateAt.END).toString();
+    }
+
+    private boolean relAny() {
+        return !relPicks[0].isEmpty() || !relPicks[1].isEmpty();
+    }
+
+    /** Where row `row`'s cards start on the page (the second moves up when there is no collection). */
+    private float relTop(int row) {
+        return (R_TOP + (row == 1 && !relPicks[0].isEmpty() ? R_STEP : 0)) * k;
+    }
+
+    /** How many cards a row has moved over: the focused one stays second from the left, the row's end stays at the edge. */
+    private float relShift(int row) {
+        int visible = (int) ((1920 - MARGIN) / (R_W + R_GAP));
+        return Math.max(0, Math.min(relIndex[row] - 1, relPicks[row].size() - visible));
+    }
+
+    private void aimRel(boolean snap) {
+        for (int row = 0; row < 2; row++) {
+            aim(relFocus[row], row == relRow ? relIndex[row] : -1, snap);
+            relSlide[row].target = relShift(row);
+            if (snap) relSlide[row].snap(relSlide[row].target);
+        }
+    }
+
+    private void enterRel(int row) {
+        relRow = row;
+        infoScroll.target = 1;
+        aim(infoFocus, -1, false);
+        aimRel(false);
+        click.move();
+        announceForAccessibility(relHead[row] + ". " + relTitles[row][relIndex[row]]);
+        infoLayer.invalidate();
+        wake();
+    }
+
+    private void leaveRel() {
+        relRow = -1;
+        relOpening = null;
+        infoScroll.target = 0;
+        aimRel(false);
+        aim(infoFocus, infoIndex, false);
+        click.move();
+        announceForAccessibility(infoLabel(infoIndex));
+        infoLayer.invalidate();
+        wake();
+    }
+
+    private boolean relKey(KeyEvent e, boolean down) {
+        switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (down) {
+                    int next = relIndex[relRow] + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                    if (next >= 0 && next < relPicks[relRow].size()) {   // no wrap: the row ends
+                        relIndex[relRow] = next;
+                        relOpening = null;
+                        aimRel(false);
+                        click.move();
+                        announceForAccessibility(relTitles[relRow][next]);
+                        infoLayer.invalidate();
+                        wake();
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    boolean up = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP;
+                    if (up && relRow == 1 && !relPicks[0].isEmpty()) switchRel(0);
+                    else if (!up && relRow == 0 && !relPicks[1].isEmpty()) switchRel(1);
+                    else if (up && e.getRepeatCount() == 0) leaveRel();
+                }
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) leaveRel();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0 && !okDown) menuOkDown = true;
+                } else {
+                    if (okDown) okDown = okHeld = false;
+                    else if (menuOkDown && !e.isCanceled()) relAct();
+                    menuOkDown = false;
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Up or down between the two rows: the card nearest the one left (by its place on the screen). */
+    private void switchRel(int row) {
+        float x = relIndex[relRow] - relShift(relRow);
+        relRow = row;
+        relIndex[row] = Math.max(0, Math.min(relPicks[row].size() - 1, Math.round(relSlide[row].target + x)));   // that row as it was left
+        relOpening = null;
+        aimRel(false);
+        click.move();
+        announceForAccessibility(relHead[row] + ". " + relTitles[row][relIndex[row]]);
+        infoLayer.invalidate();
+        wake();
+    }
+
+    /** OK on a card: that title's page (its details first, when the tabs don't have them); Back comes here again. */
+    private void relAct() {
+        final Recs.Pick p = relPicks[relRow].get(relIndex[relRow]), from = infoPick;
+        if (from != null && p.id == from.id && p.kind.equals(from.kind)) return;   // "You're here"
+        if (relOpening == p) return;
+        relOpening = p;
+        click.open();
+        infoLayer.invalidate();
+        wake();
+        recs.details(p, ready -> {
+            if (!running || !infoOpen || relOpening != p || infoPick != from) return;   // moved on meanwhile
+            relOpening = null;
+            if (ready == null) {
+                showToast(Ui.tr("Couldn't load this title."), NOTE_ERROR);
+                infoLayer.invalidate();
+                return;
+            }
+            infoBack.add(new InfoBack(from, relRow, relIndex[relRow], infoInRow));
+            if (infoBack.size() > INFO_BACK_MAX) infoBack.remove(0);
+            openInfo(ready, ready != p);   // the tabs' own copy: it is in a row
+        });
+    }
+
+    /** Back on a page reached from the rows: the page before, slid up on the card it was left from. */
+    private void infoGoBack() {
+        InfoBack b = infoBack.remove(infoBack.size() - 1);
+        openInfo(b.pick, b.inRow);
+        if (b.row < 0 || b.row > 1 || b.index >= relPicks[b.row].size()) return;   // its rows aren't in (yet): the top of the page
+        relRow = b.row;
+        relIndex[b.row] = b.index;
+        infoScroll.snap(1);
+        aim(infoFocus, -1, true);
+        aimRel(true);
+        invalidateOverlays();
+    }
+
+    /** Under the tiles, while the page is at the top: what Down leads to. */
+    private void drawRelHint(Canvas c) {
+        float a = 0.6f * Ui.clamp(relIn.value);
+        if (relHint.isEmpty() || a <= 0.001f) return;
+        float left = MARGIN * k, cy = I_HINT_BASE * k - Ui.halfCap(rHeadNote);
+        rim.setShader(null);
+        rim.setStrokeWidth(3 * k);
+        rim.setStrokeCap(Paint.Cap.ROUND);
+        rim.setColor(Ui.alpha(0xFFFFFFFF, a));
+        c.drawLine(left + 2 * k, cy - 4 * k, left + 11 * k, cy + 5 * k, rim);   // the tab's arrow: two strokes
+        c.drawLine(left + 11 * k, cy + 5 * k, left + 20 * k, cy - 4 * k, rim);
+        rim.setStrokeCap(Paint.Cap.BUTT);
+        rim.setStrokeWidth(2.5f * k);
+        rHeadNote.setAlpha(Math.round(255 * a));
+        c.drawText(relHint, left + 36 * k, I_HINT_BASE * k, rHeadNote);
+        rHeadNote.setAlpha(0x8C);
+    }
+
+    private void drawRelRows(Canvas c) {
+        relShimmer = relRunning = false;   // set again below by a card still loading or a name running (cleared first: an early return must not leave them on)
+        if (!relAny() || Ui.clamp(infoScroll.value) <= 0.001f) return;   // below the screen until the page slides up
+        float left = MARGIN * k, step = (R_W + R_GAP) * k;
+        for (int row = 0; row < 2; row++) {
+            List<Recs.Pick> list = relPicks[row];
+            if (list.isEmpty()) continue;
+            float top = relTop(row), base = top - 48 * k;   // clear of the focused card: it grows 6 px, rises 12 and its ring adds 9
+            c.drawText(relHead[row], left, base, rHead);
+            if (row == 0 && !relCollection.isEmpty()) c.drawText(relCollection, left + relHeadW[0] + 16 * k, base, rHeadNote);
+            float shift = relSlide[row].value * step;
+            for (int i = 0; i < list.size(); i++) {
+                float x = left + i * step - shift;
+                if (x > w || x + step < 0) continue;
+                relCell.set(x, top, x + R_W * k, top + R_H * k);
+                drawRelCard(c, row, i, list.get(i), relCell);
+            }
+        }
+    }
+
+    private void drawRelCard(Canvas c, int row, int i, Recs.Pick p, RectF base) {
+        float f = Ui.clamp(relFocus[row][i].value), s = 1 + 0.06f * f;
+        float cx = base.centerX(), cy = base.centerY() - 12 * k * f;
+        cell.set(cx - base.width() * s / 2, cy - base.height() * s / 2, cx + base.width() * s / 2, cy + base.height() * s / 2);
+        float cr = 18 * k * s;
+        liftShadow(c, cell, cr, f, 1, 1);
+        Recs.Thumb t = recs.thumb(p, true);
+        if (t != null) {
+            roundImageCover(c, t.bitmap, t.shader, cell, cr);
+        } else {   // its picture still coming (or none): the title on a dark card, as Search does
+            fill.setShader(null);
+            fill.setColor(0xFF2C2C2E);
+            c.drawRoundRect(cell, cr, cr, fill);
+        }
+        border.setColor(0x14FFFFFF);
+        c.drawRoundRect(cell, cr, cr, border);
+        if (p == relOpening) {   // its details are loading
+            sweep(c, cell, cr, 0.14f);
+            relShimmer = true;
+        }
+        drawFocusRing(c, cell, cr, f);
+        String tag = relTags[row][i];
+        if (tag != null) {   // "Part 2", or "You're here" in white
+            boolean here = infoPick != null && p.id == infoPick.id;
+            float th = 32 * k, tw = rTag.measureText(tag) + 24 * k;
+            tmp.set(cell.left + 14 * k, cell.top + 14 * k, cell.left + 14 * k + tw, cell.top + 14 * k + th);
+            fill.setShader(null);
+            fill.setColor(here ? 0xEBFFFFFF : 0xA6000000);
+            c.drawRoundRect(tmp, th / 2, th / 2, fill);
+            rTag.setColor(here ? L_INK : 0xFFFFFFFF);
+            c.drawText(tag, tmp.left + 12 * k, tmp.centerY() + Ui.halfCap(rTag), rTag);
+        }
+        rTitle.setColor(blend(0xD9FFFFFF, 0xFFFFFFFF, f));
+        relRunning |= drawName(c, p.title, relTitles[row][i], base.left, base.bottom + 44 * k, base.width(), rTitle, f);
+        if (!relSubs[row][i].isEmpty()) c.drawText(relSubs[row][i], base.left, base.bottom + 76 * k, rSub);
+    }
+
+    /**
+     * A card's name under it: cut short with "…" at rest; under the focused card a name too long for it runs past,
+     * right to left, again and again (after a second's rest, 60 px a second, a gap before it comes around).
+     * True while it runs: the caller keeps the frames coming.
+     */
+    private boolean drawName(Canvas c, String full, String cut, float x, float base, float width, TextPaint paint, float f) {
+        if (f < 0.99f || full == null || full.equals(cut)) {
+            if (full != null && full.equals(runText)) runText = null;   // it left the focus: the next run starts from the beginning
+            c.drawText(cut, x, base, paint);
+            return false;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (!full.equals(runText)) {
+            runText = full;
+            runWidth = paint.measureText(full);
+            runSince = now;
+        }
+        float loop = runWidth + 64 * k, shift = Math.max(0, now - runSince - 1000) * 0.06f * k % loop;
+        c.save();
+        c.clipRect(x, base - paint.getTextSize() * 1.2f, x + width, base + paint.getTextSize() * 0.5f);
+        c.drawText(full, x - shift, base, paint);
+        c.drawText(full, x - shift + loop, base, paint);
+        c.restore();
+        return true;
+    }
+
+    private static final float CONTACT_BLUR = 10, LIFT_BLUR = 40;
+
+    /**
+     * Shadow "lift": a tight dark one where it meets the page and a wide soft one far below, which drops and darkens as
+     * it rises (`f`). `strength` scales the darkness (lighter by day), `depth` the distances (a pill sits closer than a card).
+     * Both blurs are fixed, so Shadows keeps one mask per corner radius for each.
+     */
+    private void liftShadow(Canvas c, RectF r, float radius, float f, float strength, float depth) {
+        liftRect.set(r);
+        liftRect.offset(0, (3 + 3 * f) * depth * k);
+        shadow.setColor(Ui.alpha(0xFF000000, (0.42f - 0.08f * f) * strength));
+        shadows.draw(c, liftRect, radius, CONTACT_BLUR * k, shadow);
+        liftRect.set(r);
+        liftRect.offset(0, (14 + 22 * f) * depth * k);
+        shadowDeep.setColor(Ui.alpha(0xFF000000, (0.3f + 0.32f * f) * strength));
+        shadows.draw(c, liftRect, radius, LIFT_BLUR * depth * k, shadowDeep);
     }
 
     /** The texts and places of the page (once, when it opens or the screen size changes: nothing is built per frame). */
@@ -4497,7 +4912,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float y = 110 * k + infoTitle.getHeight() + 28 * k + (infoMeta.isEmpty() && p.certification.isEmpty() ? 0 : Ui.cap(iMeta) + 34 * k)
                 + (anyRating ? 38 * k + 34 * k : 0) + infoOverview.getHeight() + 30 * k + (infoDirector == null ? 0 : infoDirector.getHeight() + 16 * k);
         int castLines = I_CHIPS_TOP * k - 44 * k - y >= 2 * iCredName.getFontSpacing() + 4 * k ? 2 : 1;
-        infoCast = credits(p.cast.isEmpty() ? new String[0] : p.cast.split(", "), width - infoCredCol, castLines);
+        String[] cast = p.cast.isEmpty() ? new String[0] : p.cast.split(", ");
+        infoCast = credits(cast, width - infoCredCol, castLines);
+        nameCount = 0;
+        addNames(infoCast, cast, true, addNames(infoDirector, directors, false, 0));
+        if (infoName >= nameCount) infoName = -1;
         infoOverviewFull = foldWords(overview, iBody, wi, I_LINES_MORE, iLabel.measureText(Ui.tr("Less")) + 48 * k);
         // The photo fills the screen; black from the left (the words) and from the bottom (the row) over it.
         infoScrimLeft = new LinearGradient(0, 0, w * 0.68f, 0, new int[] {0xFF000000, 0xF2000000, 0x00000000}, new float[] {0, 0.5f, 1}, Shader.TileMode.CLAMP);
@@ -4705,10 +5124,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private boolean infoKey(KeyEvent e, boolean down) {
+        if (relRow >= 0) return relKey(e, down);
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (down && !infoOnMore) {
+                if (down && infoName >= 0) {   // along the names, the director's first; no wrap
+                    int to = infoName + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                    if (to >= 0 && to < nameCount) focusName(to);
+                } else if (down && !infoOnMore) {
                     int next = infoIndex, dx = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
                     for (int step = 1; step < infoActions.size(); step++) {   // along its own row, wrapping
                         int j = wrap(infoIndex, dx * step, infoActions.size());
@@ -4735,13 +5158,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
                 return true;
             case KeyEvent.KEYCODE_BACK:
-                if (down && e.getRepeatCount() == 0) closeInfo();
+                if (down && e.getRepeatCount() == 0) {
+                    if (infoBack.isEmpty()) closeInfo(); else infoGoBack();   // a page opened from the rows: the one before
+                }
                 return true;
             case KeyEvent.KEYCODE_DPAD_UP:
             case KeyEvent.KEYCODE_DPAD_DOWN:   // up: the synopsis's "More" (when it was cut); down: back to the row
                 if (down && e.getRepeatCount() == 0) {
                     boolean up = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP;
                     int row = infoRow(infoIndex), other = infoNearest(up ? 0 : 1);
+                    if (infoName >= 0) {   // on a name: the line above or below; past them, "More" or the pills
+                        int to = nameOn(nameLine[infoName] + (up ? -1 : 1), infoName);
+                        if (to >= 0) {
+                            focusName(to);
+                        } else if (!up) {
+                            focusName(-1);
+                            aim(infoFocus, infoIndex, false);
+                            announceForAccessibility(infoLabel(infoIndex));
+                        } else if (infoTruncated) {
+                            focusName(-1);
+                            infoOnMore = true;
+                            infoMore.target = 1;
+                            announceForAccessibility(Ui.tr("More"));
+                        }
+                        return true;
+                    }
+                    if (nameCount > 0 && !infoExpanded && (up ? !infoOnMore && (row == 0 || !infoHasRow(0)) : infoOnMore)) {
+                        // up from the pills: the cast's last line; down from "More": the first name
+                        focusName(up ? nameOn(nameLine[nameCount - 1], -1) : 0);
+                        return true;
+                    }
+                    if (!up && !infoOnMore && relAny() && (row == 1 || !infoHasRow(1))) {   // the last row: on to the collection and more like it
+                        enterRel(relPicks[0].isEmpty() ? 1 : 0);
+                        return true;
+                    }
                     if (!infoOnMore && ((up && row == 1) || (!up && row == 0)) && other >= 0) {   // between the pills and the tiles
                         infoIndex = other;
                         aim(infoFocus, infoIndex, false);
@@ -4764,6 +5214,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void infoAct() {
+        if (infoName >= 0) {
+            searchPerson(nameText[infoName]);
+            return;
+        }
         if (infoOnMore) {   // the synopsis in full, or folded again
             infoExpanded = !infoExpanded;
             click.open();
@@ -4849,19 +5303,98 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.restore();
     }
 
-    private void drawCredit(Canvas c, String label, StaticLayout names, float left, float top) {
+    private void drawCredit(Canvas c, String label, StaticLayout names, float left, float top, boolean cast) {
         c.drawText(label, left, top + names.getLineBaseline(0), iCredLabel);
         c.save();
         c.translate(left + infoCredCol, top);
         names.draw(c);
+        for (int i = 0; i < nameCount; i++) {   // the focused name: a white pill, the name dark on it (as "More")
+            float f = Ui.clamp(nameFocus[i].value);
+            if (nameCast[i] != cast || f < 0.01f) continue;
+            // the pill ends just past the dot after the name: the dot is covered whole, not cut in half
+            float base = names.getLineBaseline(nameRow[i]), pad = iCredName.measureText(" · ") - iCredName.measureText(" ") + 3 * k;
+            tmp.set(nameX1[i] - pad, base - Ui.cap(iCredName) - 11 * k, nameX2[i] + pad, base + 11 * k);
+            fill.setShader(null);
+            fill.setColor(Ui.alpha(0xFFFFFFFF, f));
+            c.drawRoundRect(tmp, tmp.height() / 2, tmp.height() / 2, fill);
+            int was = iCredName.getColor();
+            iCredName.setColor(blend(0xFFFFFFFF, L_INK, f));
+            c.drawText(nameText[i], nameX1[i], base, iCredName);
+            iCredName.setColor(was);
+        }
         c.restore();
     }
 
-    private void drawInfo(Canvas c) {
-        float m = Ui.clamp(info.value);
+    /** The names of `layout` shown whole, with where each sits; returns the page line after its last. */
+    private int addNames(StaticLayout layout, String[] names, boolean cast, int firstLine) {
+        if (layout == null) return firstLine;
+        String text = layout.getText().toString();
+        int from = 0;
+        for (String name : names) {
+            int at = name.isEmpty() ? -1 : text.indexOf(name, from);
+            if (at < 0 || nameCount == NAMES_MAX) break;   // the rest is in "and N more"
+            from = at + name.length();
+            int line = layout.getLineForOffset(at);
+            if (layout.getEllipsisCount(line) > 0 && from > layout.getLineStart(line) + layout.getEllipsisStart(line)) break;   // cut short
+            nameText[nameCount] = name;
+            nameX1[nameCount] = layout.getPrimaryHorizontal(at);
+            nameX2[nameCount] = nameX1[nameCount] + iCredName.measureText(name);
+            nameRow[nameCount] = line;
+            nameLine[nameCount] = firstLine + line;
+            nameCast[nameCount++] = cast;
+        }
+        return firstLine + layout.getLineCount();
+    }
+
+    /** The focus onto name `i` (from the pills or "More"), or off the names with -1. */
+    private void focusName(int i) {
+        infoName = i;
+        aim(nameFocus, i, false);
+        if (i >= 0) {
+            infoOnMore = false;
+            infoMore.target = 0;
+            aim(infoFocus, -1, false);
+            announceForAccessibility(nameText[i]);
+        }
+        click.move();
+        wake();
+    }
+
+    /** The name on page line `line` nearest (horizontally) to name `from`, or -1 when that line has none. */
+    private int nameOn(int line, int from) {
+        int best = -1;
+        float cx = from < 0 ? 0 : (nameX1[from] + nameX2[from]) / 2;
+        for (int i = 0; i < nameCount; i++) {
+            if (nameLine[i] != line) continue;
+            if (best < 0 || Math.abs((nameX1[i] + nameX2[i]) / 2 - cx) < Math.abs((nameX1[best] + nameX2[best]) / 2 - cx)) best = i;
+        }
+        return best;
+    }
+
+    /** OK on a name: Search with the name typed (it finds people by name; its Movies/Series and language filters apply). */
+    private void searchPerson(String name) {
+        Recs.Pick from = infoPick;
+        boolean fromRow = infoInRow, wasSearching = searchOpen;
+        click.open();
+        closeInfo();
+        if (!wasSearching) {   // Back in Search comes back to this page
+            openSearch(false);
+            searchFrom = from;
+            searchFromInRow = fromRow;
+        }
+        recs.rememberSearch(name);
+        searchFor(name);
+        layoutSearchPills();
+    }
+
+    /**
+     * The Info page's photo, its fades to black and the title at the top once slid up to the rows: a layer of its own
+     * under the page's words and cards, redrawn only when the photo or the slide changes. Drawn with them, every move
+     * along the pills or the rows redrew four full-screen passes (86-100 ms a frame on a TCL Google TV).
+     */
+    private void drawInfoBg(Canvas c) {
         Recs.Pick p = infoPick;
-        if (m <= 0.001f || p == null || infoTitle == null) return;
-        int save = c.saveLayerAlpha(0, 0, w, h, Math.round(255 * m));
+        if (Ui.clamp(info.value) <= 0.001f || p == null || infoTitle == null) return;
         c.drawColor(0xFF000000);   // opaque: nothing of the home screen shows through
         // The photo, full screen: its own (sharp) once decoded, the card's picture until then.
         if (infoPhoto != null) {
@@ -4884,7 +5417,36 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fill.setShader(infoScrimBottom);
         c.drawRect(screen, fill);
         fill.setShader(null);
+        float sc = Ui.clamp(infoScroll.value);
+        if (sc > 0.001f) {   // slid up to the rows: the photo darker, the title small at the top
+            fill.setColor(Ui.alpha(0xFF000000, 0.55f * sc));
+            c.drawRect(screen, fill);
+            rCrumb.setAlpha(Math.round(235 * sc));
+            c.drawText(relCrumb, MARGIN * k, 150 * k, rCrumb);
+        }
+    }
+
+    /** The page's words, pills, tiles and rows, over drawInfoBg's layer (both fade with the page: the layers' alpha). */
+    private void drawInfo(Canvas c) {
+        float m = Ui.clamp(info.value);
+        Recs.Pick p = infoPick;
+        if (m <= 0.001f || p == null || infoTitle == null) return;
+        int save = c.save();
         c.translate(0, (1 - m) * 24 * k);
+        float sc = Ui.clamp(infoScroll.value);
+        c.translate(0, -sc * I_SCROLL * k);
+        if (sc < 0.999f) {   // the words fade as they go up (an offscreen copy only while sliding)
+            int top = sc > 0.001f ? c.saveLayerAlpha(0, 0, w, (I_HINT_BASE + 30) * k, Math.round(255 * Ui.clamp(1 - sc * 1.6f))) : -1;
+            drawInfoTop(c, p);
+            drawRelHint(c);
+            if (top >= 0) c.restoreToCount(top);
+        }
+        drawRelRows(c);
+        c.restoreToCount(save);
+    }
+
+    /** The page above its rows: title, meta line, ratings, synopsis, credits, the action pills and "Watch on". */
+    private void drawInfoTop(Canvas c, Recs.Pick p) {
         // The words, in the left column.
         float left = MARGIN * k, y = 110 * k;
         c.save();
@@ -4936,10 +5498,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!infoExpanded) {   // in full, the synopsis takes the credits' room
             // Label small and dim, the names bright: what the eye looks for (the same baseline for both)
             if (infoDirector != null) {
-                drawCredit(c, infoDirLabel, infoDirector, left, y);
+                drawCredit(c, infoDirLabel, infoDirector, left, y, false);
                 y += infoDirector.getHeight() + 16 * k;
             }
-            if (infoCast != null) drawCredit(c, infoCastLabel, infoCast, left, y);
+            if (infoCast != null) drawCredit(c, infoCastLabel, infoCast, left, y, true);
         }
         // The action pills: smoked glass as the Search page's, white when focused; the verdict given lit in green.
         for (int i = 0; i < infoActions.size(); i++) {
@@ -4948,10 +5510,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             RectF rr = infoRects[i];
             float f = Ui.clamp(infoFocus[i].value), rad = rr.height() / 2;
             boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watchedRating(getContext(), Recs.key(p)) > 0);
-            tmp.set(rr);
-            tmp.offset(0, (6 + 8 * f) * k);
-            shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.2f * f));
-            shadows.draw(c, tmp, rad, SHADOW_BLUR * k, shadow);
+            liftShadow(c, rr, rad, f, 0.8f, 0.5f);
             scene.glass(c, rr, rad, SMOKE, 0.55f, 0, 0, 0.02f, 1 - f);
             fill.setShader(null);
             if (given && f < 0.99f) {   // a verdict already given: the capsule is tinted green
@@ -4996,10 +5555,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 } else {   // Stremio: its purple, its diamond and its name
                     float s = 1 + 0.1f * f, cx = rr.centerX(), cy = rr.centerY(), rad = 16 * k * s;
                     cell.set(cx - rr.width() * s / 2, cy - rr.height() * s / 2, cx + rr.width() * s / 2, cy + rr.height() * s / 2);
-                    tmp.set(cell);
-                    tmp.offset(0, (6 + 10 * f) * k);
-                    shadow.setColor(Ui.alpha(0xFF000000, 0.3f + 0.3f * f));
-                    shadows.draw(c, tmp, rad, SHADOW_BLUR * k, shadow);
+                    liftShadow(c, cell, rad, f, 1, 0.8f);
                     fill.setShader(null);
                     fill.setColor(0xFF241A52);
                     c.drawRoundRect(cell, rad, rad, fill);
@@ -5022,24 +5578,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 }
             }
         }
-        c.restoreToCount(save);
     }
 
     // MARK: - Download picker: a glass panel with what Radarr's indexers have, each release as readable chips; OK sends one
 
     private void openDownload() {   // the Info page's Download pill; its OK already clicked
         Recs.Pick p = infoPick;
-        if (p != null) openDownload(p.id, p.title == null ? "" : p.title, p.year, null);
+        if (p != null) openDownload(p.id, p.title == null ? "" : p.title, p.year, null, p.lang);
     }
 
     /** `replace`: the download this choice takes the place of (the panel's "Pick another release"), or null. */
-    private void openDownload(int tmdbId, String title, int year, Downloads.Item replace) {
+    private void openDownload(int tmdbId, String title, int year, Downloads.Item replace, String lang) {
         if (dlOpen) return;
+        dlOriginal = lang == null || lang.isEmpty() ? "" : new Locale(lang).getDisplayLanguage(Locale.ENGLISH);   // "ja" → "Japanese", Radarr's names
+        List<String> steps = new ArrayList<>(Arrays.asList("", dlOriginal, "English", "Tamil"));
+        if (dlOriginal.isEmpty() || dlOriginal.equals("English") || dlOriginal.equals("Tamil")) steps.remove(1);   // no second chip for the same language
+        dlLangs = steps.toArray(new String[0]);
         dlMovie = tmdbId;
         dlTitle = title;
         dlYear = year;
         dlReplace = replace;
-        dlRes = dlSite = "";
+        dlRes = dlSite = dlLang = "";
         dlSort = Releases.BEST;
         dlOnFilter = false;
         dlFilterIndex = 0;
@@ -5098,7 +5657,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dlOkDown = false;
         if (r.state == Radarr.OK) {
             dlRows = r.rows;
-            dlBest = Releases.best(dlRows);
             dlHasFile = r.hasFile;
             dlState = dlRows.isEmpty() ? D_EMPTY : D_LIST;
         } else {
@@ -5169,7 +5727,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (down && dlState == D_LIST && dlOnFilter && !dlSending) {
-                    int n = dlFilterRects.length, to = (dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : n - 1)) % n;   // wraps: left of All is Smallest
+                    int n = dlFilterRects.length, to = (dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : n - 1)) % n;   // wraps: left of All is the order
                     if (to != dlFilterIndex) {
                         dlFilterIndex = to;
                         click.move();
@@ -5215,12 +5773,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         toastLayer.invalidate();
     }
 
-    /** OK on a filter chip: only that resolution, or that order. The focus stays on the chips. */
+    /** OK on a filter chip: only that resolution or site, the next language, or the next order. The focus stays on the chips. */
     private void dlApplyFilter() {
         int site = dlFilterIndex - D_RES.length;
         if (site < 0) dlRes = D_RES[dlFilterIndex];
         else if (site < D_SITE.length) dlSite = dlSite.equals(D_SITE[site]) ? "" : D_SITE[site];
-        else dlSort = site - D_SITE.length;
+        else if (dlFilterIndex == D_LANG) dlLang = dlLangs[(Arrays.asList(dlLangs).indexOf(dlLang) + 1) % dlLangs.length];
+        else dlSort = (dlSort + 1) % 4;   // Releases.BEST, SEEDERS, SMALLEST, NEWEST
         dlIndex = 0;
         dlFocus.snap(0);
         dlScroll.snap(0);
@@ -5354,7 +5913,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 dlStatus = dlAsked ? Ui.tr("Asking your indexers… this can take a minute") : Ui.tr("Checking Radarr…");
                 break;
             case D_LIST:
-                List<Releases.Row> shown = Releases.view(dlRows, dlRes, dlSite, dlSort);
+                List<Releases.Row> shown = Releases.view(dlRows, dlRes, dlSite, dlLang, dlOriginal, dlSort);
+                dlBest = Releases.best(shown);
                 dlStatus = (library.isEmpty() ? "" : library + " · ") + Ui.plural("plural|one:{n} release|other:{n} releases", shown.size());
                 for (Releases.Row r : shown) dlItems.add(dlItem(r));
                 layoutFilters();
@@ -5381,13 +5941,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0, 1.25f).setIncludePad(false).build();
     }
 
-    /** The chips over the list: All, 4K, 1080p, 720p, the sites, then the three orders after "Sort". */
+    /** The chips over the list: All, 4K, 1080p, 720p, the sites, the language, then the order after "Sort". */
     private void layoutFilters() {
-        String[] labels = {Ui.tr("All"), "4K", "1080p", "720p", "YTS", "1TamilMV", Ui.tr("Best match"), Ui.tr("Most seeders"), Ui.tr("Smallest")};
+        String[] orders = {Ui.tr("Best match"), Ui.tr("Most seeders"), Ui.tr("Smallest"), Ui.tr("Newest")};
+        String[] labels = {Ui.tr("All"), "4K", "1080p", "720p", "YTS", "1TamilMV", dlLang.isEmpty() ? Ui.tr("All languages") : dlLang.equals(dlOriginal) ? Ui.trf("Original · {language}", "language", dlLang) : dlLang, orders[dlSort]};
         float x = (D_LEFT + 20) * k, top = 204 * k, ph = 52 * k;
         for (int i = 0; i < labels.length; i++) {
-            if (i == D_RES.length) x += 16 * k;   // the sites: a group of their own
-            if (i == D_RES.length + D_SITE.length) {
+            if (i == D_RES.length || i == D_LANG) x += 16 * k;   // the sites, the language: groups of their own
+            if (i == D_SORT) {
                 dlSortX = x + 28 * k;
                 x = dlSortX + dMeta.measureText(Ui.tr("Sort")) + 18 * k;
             }
@@ -5454,7 +6015,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             for (int i = 0; i < dlFilterRects.length; i++) {
                 RectF r = dlFilterRects[i];
                 int site = i - D_RES.length;
-                boolean chosen = site < 0 ? D_RES[i].equals(dlRes) : site < D_SITE.length ? D_SITE[site].equals(dlSite) : dlSort == site - D_SITE.length;
+                boolean chosen = site < 0 ? D_RES[i].equals(dlRes) : site < D_SITE.length ? D_SITE[site].equals(dlSite) : i == D_SORT || !dlLang.isEmpty();
                 float t = i == dlFilterIndex ? onFilter : 0;
                 fill.setColor(blend(chosen ? 0x47FFFFFF : 0x14FFFFFF, 0xFFFFFFFF, t));
                 c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill);
@@ -5609,6 +6170,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         List<Downloads.Item> now = new ArrayList<>();
         for (Downloads.Item it : r.items) if (!qRemoved.contains(it.id)) now.add(it);
         queue = now;   // Radarr didn't answer: nothing is known to be downloading
+        for (Downloads.Item it : r.stopped) AppLog.w("downloads: \u201c" + it.title + "\u201d is imported, its torrent is stopped");
         for (Downloads.Item it : r.ready) {
             showToast(Ui.trf("Ready in Jellyfin: {title}", "title", it.title), NOTE_DONE);
             if (it.tmdbId > 0) note(Inbox.GOT, "movie:" + it.tmdbId, it.year > 0 ? it.title + " (" + it.year + ")" : it.title);
@@ -5916,7 +6478,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (a.equals(Q_CANCEL)) return;
         if (a.equals(Q_ANOTHER)) {
             closeQueue(true);
-            openDownload(it.tmdbId, it.title, it.year, it);
+            openDownload(it.tmdbId, it.title, it.year, it, infoPick != null && infoPick.id == it.tmdbId ? infoPick.lang : "");
             return;
         }
         // What the TV shows at once; the next answer from Radarr confirms it.
@@ -6392,7 +6954,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Where the grid starts: lower under "Popular now", lower still under the recent searches. */
     private float gridTop() {
-        return S_GRID_TOP + (suggesting() ? showRecents() ? 170 : 44 : 0);
+        return S_GRID_TOP + (suggesting() ? showRecents() ? 188 : 44 : 0);
     }
 
     /** Opens the page (over the home screen, like All Apps); `voice` also starts listening at once. */
@@ -6415,10 +6977,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         searchDirty = true;
         click.open();
         spoken.focusMoved();
-        if (voice) startVoice();
+        if (voice) handler.postDelayed(() -> { if (searchOpen && !listening && sZone == S_FIELD) startVoice(); }, VOICE_AFTER_MS);   // Back meanwhile: nothing starts
     }
 
     private void closeSearch() {
+        searchFrom = null;
         hideKeyboard();
         searchOpen = false;
         jumpToResults = false;
@@ -6450,7 +7013,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         resultsLit.target = sZone == S_RESULTS ? 1 : 0.65f;
         if (snap) resultsLit.snap(resultsLit.target);
         int rows = Math.max(1, (results.size() + S_COLS - 1) / S_COLS);
-        int visible = Math.min(rows, gridTop() > S_GRID_TOP + 100 ? S_ROWS - 1 : S_ROWS);   // under the recent searches one row fits whole
+        int visible = 1;   // one row of posters fits whole; the next shows its top
         int r = sZone == S_RESULTS ? sIndex / S_COLS : 0;
         float target = sScroll.target;
         if (r < target) target = r;
@@ -6538,8 +7101,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (e.getRepeatCount() == 0) backDown = true;
                 } else {
                     if (backDown && !e.isCanceled()) {
+                        Recs.Pick back = searchFrom;
                         closeSearch();
                         click.move();
+                        if (back != null) openInfo(back, searchFromInRow);   // the search came from a name on this page
                     }
                     backDown = false;
                 }
@@ -6708,6 +7273,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final String[] RECOGNIZERS = {"com.google.android.tts", "com.google.android.katniss"};
     private android.speech.SpeechRecognizer speech;
     private boolean listening;
+    private volatile Boolean voiceAvailable;   // null until the start-up check answers
+    private static final long VOICE_AFTER_MS = 320;   // the Search page is open by then: a slow speech service can't stall the press
     /** Which recognition service `speech` binds: only the TV's default (Settings: voice_recognition_service). */
     private int speechService;
     private static final android.content.ComponentName[] SPEECH_SERVICES = {null};
@@ -6720,7 +7287,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         Context ctx = getContext();
-        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(ctx)) {
+        long t0 = SystemClock.uptimeMillis();
+        Boolean known = voiceAvailable;
+        boolean available = known != null ? known : android.speech.SpeechRecognizer.isRecognitionAvailable(ctx);
+        slowVoice("recognition available?", t0);
+        if (!available) {
             startVoiceIntent();
             return;
         }
@@ -6752,7 +7323,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         wake();
     }
 
+    /** shortcut: logs which voice call blocks the screen (1.3 s once, 2026-12-21); drop once known. */
+    private static void slowVoice(String what, long since) {
+        long ms = SystemClock.uptimeMillis() - since;
+        if (ms > 100) AppLog.w("voice: " + what + " " + ms + " ms on the main thread");
+    }
+
     private void listen() {
+        long t0 = SystemClock.uptimeMillis();
         if (speech == null) {
             android.content.ComponentName service = SPEECH_SERVICES[speechService];
             speech = service == null ? android.speech.SpeechRecognizer.createSpeechRecognizer(getContext())
@@ -6828,7 +7406,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(Ui.tr("Listening…"));
         wake();
         try {
+            slowVoice("create", t0);
+            long t1 = SystemClock.uptimeMillis();
             speech.startListening(intent);
+            slowVoice("startListening", t1);
         } catch (RuntimeException e) {
             AppLog.w("voice: " + e.getMessage() + "; Google TV's voice input instead");
             startVoiceIntent();
@@ -7066,12 +7647,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (status != null) {   // over the grid's left edge, under the drop-downs
             fitPaint.set(gridLabel);
             fitPaint.setTextAlign(Paint.Align.LEFT);
-            c.drawText(status, (1920 - (S_COLS * S_W + (S_COLS - 1) * S_GAP)) / 2 * k, (S_GRID_TOP - 34) * k, fitPaint);
+            c.drawText(status, (1920 - (S_COLS * S_W + (S_COLS - 1) * S_GAP)) / 2 * k, (S_GRID_TOP - 52) * k, fitPaint);   // clear of a focused card in the first row: it grows 8 px, rises 12 and its ring adds 9
         }
         if (suggesting()) {
             fitPaint.set(gridLabel);
             fitPaint.setTextAlign(Paint.Align.LEFT);
-            c.drawText(Ui.tr("Popular now"), fieldRect.left, (gridTop() - 34) * k, fitPaint);
+            c.drawText(Ui.tr("Popular now"), fieldRect.left, (gridTop() - 52) * k, fitPaint);
         }
         if (showRecents()) {   // the recent searches, under their heading
             fitPaint.set(gridLabel);
@@ -7079,11 +7660,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(Ui.tr("Recent searches"), fieldRect.left, (S_GRID_TOP + 6) * k, fitPaint);
             for (int i = 0; i < recents.size(); i++) drawSearchPill(c, recentRects[i], recents.get(i), Ui.clamp(recentFocus[i].value), false, false);
         }
-        // The results: cards like All Apps, the ones the TV can't play dimmed, the title and its details under each.
+        // The results: poster cards, the title and its details under each.
         int n = results.size();
         if (resultLabels == null || resultLabels.length != n) resultLabels = new String[n];
         if (resultMetas == null || resultMetas.length != n) resultMetas = new String[n];
         // The grid in full once the focus is down among the results; dimmer while it is on the field or the mic.
+        sRunning = false;
         int gridLayer = c.saveLayerAlpha(0, (gridTop() - 40) * k, w, h, Math.round(255 * Ui.clamp(resultsLit.value)));
         float gridWidth = S_COLS * S_W + (S_COLS - 1) * S_GAP, left = (1920 - gridWidth) / 2 * k, r0 = S_RADIUS * k;
         for (int i = 0; i < n; i++) {
@@ -7094,16 +7676,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (y > h || y + S_ROW * k < 0) continue;
             gridCell.set(x, y, x + S_W * k, y + S_H * k);
             float rf = i < resultFocus.length ? Ui.clamp(resultFocus[i].value) : 0, rs = 1 + 0.07f * rf;
-            Recs.Thumb t = recs.thumb(p);
+            Recs.Thumb t = recs.thumb(p, true);
             // The chosen card, as on the home screen: it grows and rises on a deeper shadow, with a thin bright rim
             // (nothing white laid over the picture).
-            float cx = gridCell.centerX(), cy = gridCell.centerY() - 6 * k * rf;
+            float cx = gridCell.centerX(), cy = gridCell.centerY() - 12 * k * rf;
             cell.set(cx - gridCell.width() * rs / 2, cy - gridCell.height() * rs / 2, cx + gridCell.width() * rs / 2, cy + gridCell.height() * rs / 2);
             float cr = r0 * rs;
-            tmp.set(cell);
-            tmp.offset(0, (10 + 14 * rf) * k);
-            shadowDeep.setColor(Ui.alpha(0xFF000000, 0.35f + 0.3f * rf));
-            shadows.draw(c, tmp, cr, DEEP_BLUR * k, shadowDeep);
+            liftShadow(c, cell, cr, rf, 1, 1);
             if (t != null) {
                 roundImageCover(c, t.bitmap, t.shader, cell, cr);
             } else {
@@ -7124,7 +7703,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (resultLabels[i] == null) resultLabels[i] = TextUtils.ellipsize(p.title == null ? "" : p.title, sTitle, S_W * k, TextUtils.TruncateAt.END).toString();
             if (resultMetas[i] == null) resultMetas[i] = p.meta == null ? "" : TextUtils.ellipsize(p.meta, sMeta, S_W * k, TextUtils.TruncateAt.END).toString();
             sTitle.setColor(blend(0xD9FFFFFF, 0xFFFFFFFF, rf));
-            c.drawText(resultLabels[i], gridCell.left, gridCell.bottom + 44 * k, sTitle);
+            sRunning |= drawName(c, p.title, resultLabels[i], gridCell.left, gridCell.bottom + 44 * k, gridCell.width(), sTitle, rf);
             if (!resultMetas[i].isEmpty()) {
                 sMeta.setColor(blend(0x99FFFFFF, 0xE6FFFFFF, rf));
                 c.drawText(resultMetas[i], gridCell.left, gridCell.bottom + 78 * k, sMeta);
@@ -7354,6 +7933,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (group == INFO_ROW) {
             if (!infoOpen || i >= infoActions.size()) return;
+            if (relRow >= 0) leaveRel();
+            if (infoName >= 0) focusName(-1);
             infoIndex = i;
             aim(infoFocus, infoIndex, false);
             click.move();
@@ -8223,18 +8804,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (alpha <= 0.001f) return;
             layer = c.saveLayerAlpha(base.left - 60 * k, base.top - 60 * k, base.right + 60 * k, base.bottom + 150 * k, Math.round(255 * alpha));
         }
-        float f = Ui.clamp(v), s = 1 + 0.05f * v;
+        float f = Ui.clamp(v), s = 1 + 0.06f * v;
         float bw = base.width(), bh = base.height(), r0 = 18 * k;
-        float cx = base.centerX(), cy = base.centerY() - 6 * k * v;
+        float cx = base.centerX(), cy = base.centerY() - 12 * k * v;
         cell.set(cx - bw * s / 2, cy - bh * s / 2, cx + bw * s / 2, cy + bh * s / 2);
         float r = r0 * s;
         c.save();
         c.translate(cx, cy);
         c.scale(s, s);
         tmp.set(-bw / 2, -bh / 2, bw / 2, bh / 2);
-        tmp.offset(0, (10 + 14 * f) * k);
-        shadowDeep.setColor(Ui.alpha(0xFF000000, tone(0.14f, 0.32f) + tone(0.2f, 0.28f) * f));
-        shadows.draw(c, tmp, r0, DEEP_BLUR * k, shadowDeep);
+        liftShadow(c, tmp, r0, f, tone(0.5f, 1), 1);   // lighter by day, as before
         c.restore();
         Backdrop b = p == null ? null : recs.backdrop(p);
         Bitmap img = b == null ? null : (isWide ? b.wide : b.tall);
