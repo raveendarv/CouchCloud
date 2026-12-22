@@ -267,7 +267,7 @@ final class Recs {
         failedAt = linkRetryAt = 0;
         error = "";
         //noinspection ResultOfMethodCallIgnored
-        new File(context.getFilesDir(), "recs-status.json").delete();   // the settings screen: "Fetching titles…", not the old error
+        new File(People.dir(context), "recs-status.json").delete();   // the settings screen: "Fetching titles…", not the old error
         if (service == Services.JELLYFIN) {
             myListFailedAt.remove(LIBRARY);
             listAts.remove(LIBRARY);
@@ -352,8 +352,9 @@ final class Recs {
 
     private Recs(Context c) {
         context = c;
-        cache = c.getSharedPreferences("recs", Context.MODE_PRIVATE);
-        if (cache.getInt("version", 0) != CACHE_VERSION) cache.edit().clear().putInt("version", CACHE_VERSION).apply();
+        cache = c.getSharedPreferences(People.prefs("recs"), Context.MODE_PRIVATE);
+        int kids = Kids.on() ? People.me().stamp().hashCode() | 1 : 0;   // what is saved was chosen for this age and these apps
+        if (cache.getInt("version", 0) != CACHE_VERSION || cache.getInt("kids", 0) != kids) cache.edit().clear().putInt("version", CACHE_VERSION).putInt("kids", kids).apply();
         try {
             JSONObject saved = new JSONObject(cache.getString("chosen", "{}"));
             synchronized (CHOSEN) {
@@ -431,7 +432,7 @@ final class Recs {
 
     /** Last fetch, for the settings screen: {count, error, at}. Written by the home screen (another process). */
     static JSONObject status(Context c) {
-        File f = new File(c.getFilesDir(), "recs-status.json");
+        File f = new File(People.dir(c), "recs-status.json");
         if (!f.exists() || !hasKey(c)) return new JSONObject();
         try (FileInputStream in = new FileInputStream(f)) {
             return new JSONObject(read(in));
@@ -442,7 +443,7 @@ final class Recs {
 
     private void writeStatus() {
         // Written whole, then renamed: the settings screen (another process) may read it at any moment.
-        File f = new File(context.getFilesDir(), "recs-status.json"), part = new File(f.getPath() + ".part");
+        File f = new File(People.dir(context), "recs-status.json"), part = new File(f.getPath() + ".part");
         try {
             Profile profile = ProfileStore.get(context);
             JSONObject perTab = new JSONObject();
@@ -517,7 +518,7 @@ final class Recs {
         List<Pick> out = new ArrayList<>();
         for (Tabs.Tab t : Tabs.all()) {
             List<Pick> l = lists.get(listKey(t));
-            if (l != null) for (Pick p : l) if (p.id > 0) out.add(p);   // a home video stays in its tab: not on the screensaver, nor in the profile
+            if (l != null) for (Pick p : l) if (p.id > 0 && Kids.may(p)) out.add(p);   // a home video stays in its tab: not on the screensaver, nor in the profile
         }
         return out;
     }
@@ -586,6 +587,12 @@ final class Recs {
 
     /** The tab's titles that fit its choices (window, language, kind, side), without the ones you rated or favorited. */
     private List<Pick> candidates(Tabs.Tab tab) {
+        List<Pick> list = fitting(tab);
+        if (Kids.on()) list.removeIf(p -> !Kids.may(p));
+        return list;
+    }
+
+    private List<Pick> fitting(Tabs.Tab tab) {
         List<Pick> list = new ArrayList<>();
         String side = tab.watchlist ? listSide() : "";
         boolean downloads = GOT.equals(side);
@@ -708,7 +715,7 @@ final class Recs {
     }
 
     private File shownFile() {
-        return new File(new File(context.getFilesDir(), "recs"), "shown.json");
+        return new File(ProfileStore.dir(context), "shown.json");
     }
 
     /** The cards in the row's slots right now: they count as shown (HomeView says, as the row moves). */
@@ -1402,7 +1409,7 @@ final class Recs {
      */
     List<Pick> showcase() {
         List<Pick> out = new ArrayList<>();
-        if (!hasKey(context)) return out;
+        if (!hasKey(context) || People.stale(context)) return out;   // stale: somebody else's by now (Android 11's screensaver, in the main process)
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (Pick p : wanted()) if (hasImage(p) && seen.add(franchise(p.title))) out.add(p);
         for (Pick p : all()) if (p.detailed && hasImage(p) && seen.add(franchise(p.title))) out.add(p);
@@ -1673,7 +1680,7 @@ final class Recs {
 
     /** Radarr's address and key are in config.properties. */
     static boolean radarrSetUp() {
-        return !Keys.radarrUrl().isEmpty() && !Keys.radarr().isEmpty();
+        return !Kids.on() && !Keys.radarrUrl().isEmpty() && !Keys.radarr().isEmpty();   // no downloads in a kids' profile
     }
 
     /** Set up and answering: what the Download pill, the Jellyfin tile and "Recently downloaded" need. */
@@ -1898,6 +1905,7 @@ final class Recs {
             p.kind = it.type.equals("Series") ? "tv" : "movie";
             p.id = tmdb ? it.tmdb : -1 - (it.id.hashCode() & 0x3FFFFFFF);
             if (!have.add(key(p))) continue;   // a second copy
+            if (Kids.on() && (!tmdb || !Kids.check(this, key(p)))) continue;
             if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
             if (!tmdb || !p.detailed) {
                 p.title = it.name;
@@ -2838,6 +2846,11 @@ final class Recs {
     }
 
     private JSONObject get(String path) throws IOException, org.json.JSONException {
+        return Kids.on() ? Kids.get(this, path) : ask(path);
+    }
+
+    /** As TMDB answers it, whoever is at the TV: only for get() and Kids. */
+    JSONObject ask(String path) throws IOException, org.json.JSONException {
         // Some evenings this home line's TMDB connections are reset halfway: one more try before giving up.
         try {
             return getOnce(path);
@@ -3040,9 +3053,10 @@ final class Recs {
         }
     }
 
-    private static final int SEARCH_MAX = 15, SEARCH_PAGES = 8, THUMBS = 40;   // a series' page shows 6 episodes and two rows of posters at once
+    private static final int SEARCH_MAX = 15, THUMBS = 40;   // a series' page shows 6 episodes and two rows of posters at once
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
     private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
+    private final int SEARCH_PAGES = Kids.on() ? 2 : 8;   // in a kids' profile each title of them is asked its rating
     private final List<Pick> results = new ArrayList<>();   // guarded by itself
     private final Map<String, Thumb> thumbs = new LinkedHashMap<String, Thumb>(32, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Thumb> eldest) { return size() > THUMBS; }
@@ -3291,7 +3305,11 @@ final class Recs {
 
     /** The results so far (a copy), the best match first. */
     List<Pick> results() {
-        synchronized (results) { return new ArrayList<>(results); }
+        synchronized (results) {
+            List<Pick> out = new ArrayList<>(results);
+            if (Kids.on()) out.removeIf(p -> !Kids.may(p));
+            return out;
+        }
     }
 
     String searchQuery() { return searchQuery; }
@@ -3748,7 +3766,7 @@ final class Recs {
     private final Object watchedSave = new Object();
 
     private File watchedFile() {
-        return new File(new File(context.getFilesDir(), "recs"), "episodes.txt");
+        return new File(ProfileStore.dir(context), "episodes.txt");
     }
 
     /** The episodes you watched (read once, a small file). After changing it: watchedChanged(). */

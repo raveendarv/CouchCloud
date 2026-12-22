@@ -49,7 +49,7 @@ public class SettingsActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (openFireHome(getIntent())) return;
+        if (openFireHome(getIntent()) || closedToKids()) return;
         Watchdog.install(this);
         Ui.init(this);
         boolean first = Prefs.setupPending();
@@ -74,7 +74,7 @@ public class SettingsActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (view == null) return;
+        if (view == null || closedToKids()) return;
         view.resume();
         // From ADB: am start -n io.freemytv/.SettingsActivity --ez screensaver true (straight to the preview).
         if (preview == null && getIntent().getBooleanExtra("screensaver", false)) {
@@ -95,6 +95,19 @@ public class SettingsActivity extends Activity {
         closePreview();     // before pausing the view: closing the preview resumes it (view.resume)
         if (view != null) view.pause();
         super.onPause();
+    }
+
+    /** A kids' profile gets here with the PIN only, and until this screen is left. */
+    private boolean closedToKids() {
+        if (!Kids.on() || People.unlocked) return false;
+        startActivity(new Intent(this, ProfilesActivity.class));
+        finish();
+        return true;
+    }
+
+    @Override protected void onStop() {
+        People.unlocked = false;
+        super.onStop();
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -137,8 +150,7 @@ public class SettingsActivity extends Activity {
         private static final float LIST_ROW_H = 68, LIST_ROW_GAP = 6;
         private static final int PICK_VISIBLE = 9;
         private static final float LIST_X = 1000, LIST_R = 1824, LIST_TOP = 186, ROW_GAP = 8, CHOICE_H = 104;
-        // The main menu: eight rows, then the comparison, the picks (with the Watchmode credit) and two notices, all on
-        // one 1080 px screen.
+        // The main menu: nine rows, then the picks (with the Watchmode credit) and two notices, all on one 1080 px screen.
         private static final float MAIN_TOP = 130, ROW_H = 56, MAIN_GAP = 3;
         private static final int AMBER = 0xFFFFC266, INK = 0xFF1C1C1E;
 
@@ -243,7 +255,8 @@ public class SettingsActivity extends Activity {
                         return Ui.trf("Home Screen, {mode}", "mode", value);
                     }
                     String[] names = {Ui.tr("Screensaver, preview"), Ui.tr("Home Settings"),
-                            Ui.tr("Shelf"), Ui.tr("Top Buttons"), Ui.tr("Remote Buttons"), Ui.tr("Connected Services"), Ui.tr("TV Settings")};
+                            Ui.tr("Shelf"), Ui.tr("Top Buttons"), Ui.tr("Remote Buttons"), Ui.tr("Connected Services"),
+                            Ui.tr("Profiles") + (People.now(getContext()).people.size() > 1 ? ", " + People.name(People.me()) : ""), Ui.tr("TV Settings")};
                     return row - 1 < names.length ? names[row - 1] : "";
                 }
                 case HOME_CHOICE: {
@@ -383,7 +396,7 @@ public class SettingsActivity extends Activity {
 
         private int rowCount() {
             switch (screen) {
-                case MAIN: return 8;
+                case MAIN: return 9;
                 case SERVICES: return Services.COUNT + (guide > 0 ? 1 : 0);   // the setup's Finish
                 case HOME_CHOICE: return 2;
                 case HOME_SETTINGS: return Math.min(SETTINGS_VISIBLE, settingLabels().length);
@@ -438,8 +451,8 @@ public class SettingsActivity extends Activity {
             String mode = freeActive() ? "Free My TV" : Ui.tr("Original");
             String[] labels = {Ui.tr("Home Screen"), Ui.tr("Screensaver"),
                     Ui.tr("Home Settings"), Ui.tr("Shelf"), Ui.tr("Top Buttons"),
-                    Ui.tr("Remote Buttons"), Ui.tr("Connected Services"), Ui.tr("TV Settings")};
-            String[] values = {working ? "" : mode, Ui.tr("Preview"), "", "", "", "", "", ""};
+                    Ui.tr("Remote Buttons"), Ui.tr("Connected Services"), Ui.tr("Profiles"), Ui.tr("TV Settings")};
+            String[] values = {working ? "" : mode, Ui.tr("Preview"), "", "", "", "", "", People.now(getContext()).people.size() > 1 ? People.name(People.me()) : "", ""};
             for (int i = 0; i < labels.length; i++) {
                 float y = (MAIN_TOP + i * (ROW_H + MAIN_GAP)) * k;
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + ROW_H * k);
@@ -461,13 +474,15 @@ public class SettingsActivity extends Activity {
                     float sx = right - rowValue.measureText(shown) - 26 * k;
                     spinner.setColor(blend(0xFFFFFFFF, INK, f));
                     Ui.spinner(c, sx, rowRect.centerY(), 12 * k, seconds * 1.3f, spinner);
-                } else {
+                }
+                if (!values[i].isEmpty()) {
+                    if (i >= 2) right -= Symbols.width(getContext(), "chevron_right", 22 * k) + 14 * k;
                     rowValue.setColor(blend(0x8CFFFFFF, 0x8C1C1C1E, f));
                     c.drawText(values[i], right, base, rowValue);
                 }
             }
 
-            float y = (MAIN_TOP + labels.length * (ROW_H + MAIN_GAP) + 20) * k;
+            float y = (MAIN_TOP + labels.length * (ROW_H + MAIN_GAP) + 50) * k;
             String error = state.optString("error");
             if (working && busyText.equals(Ui.tr("Accept “Allow USB debugging?” on the TV (tick “Always allow”)."))) {
                 c.drawText(Ui.tr("On the TV: tick “Always allow” and press OK."),
@@ -487,9 +502,8 @@ public class SettingsActivity extends Activity {
                 c.restore();
                 y += errorLayout.getLineBaseline(errorLayout.getLineCount() - 1) - errorLayout.getLineBaseline(0) + 46 * k;
             }
-            y = drawComparison(c, y);
-            y = drawRecs(c, y + 26 * k);
-            drawNotices(c, y + 40 * k);
+            y = drawRecs(c, y);
+            drawNotices(c, y + 56 * k);
         }
 
         /** Home screen picks: status, and the credit TMDB asks for. */
@@ -573,6 +587,7 @@ public class SettingsActivity extends Activity {
             for (int i = 0; notices != null && i < notices.length() && shown < 2; i++) {
                 JSONObject o = notices.optJSONObject(i);
                 if (o == null) continue;
+                if (y + (42 + 38 * shown) * k > h - 20 * k) break;   // a long error above took its place
                 String line = ago(o.optLong("at")) + " · " + o.optString("text");
                 c.drawText(TextUtils.ellipsize(line, notice, 790 * k, TextUtils.TruncateAt.END).toString(), x, y + (42 + 38 * shown) * k, notice);
                 shown++;
@@ -603,6 +618,7 @@ public class SettingsActivity extends Activity {
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
             c.drawText(Ui.tr("Switching takes a few seconds; the screen blinks while it measures."), LIST_X * k + 30 * k,
                     (LIST_TOP + 20 + 2 * (CHOICE_H + ROW_GAP) + 40) * k, hint);
+            drawComparison(c, (LIST_TOP + 20 + 2 * (CHOICE_H + ROW_GAP) + 130) * k);
         }
 
         private static int blend(int a, int b, float f) {
@@ -757,7 +773,7 @@ public class SettingsActivity extends Activity {
 
         /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
         private int jellyfinRow() {
-            return JellyfinUser.on() && (jellyfinUsers.size() > 1 || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
+            return JellyfinUser.on() && (jellyfinUsers.size() > (People.first() ? 1 : 0) || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
         }
 
         /** The last rows: the languages you watch, the country, new versions, the setup again. */
@@ -1399,7 +1415,7 @@ public class SettingsActivity extends Activity {
                 // Only the apps the shelf shows: one that was uninstalled would hold a place (and count toward the
                 // limit) without a row to take it off.
                 PackageManager pm = getContext().getPackageManager();
-                for (String pkg : HomeApps.shelfPackages(getContext())) if (HomeApps.launchIntent(pm, pkg) != null) shelfOrder.add(pkg);
+                for (String pkg : HomeApps.shelfPackages(getContext())) if (HomeApps.installed(pm, pkg) != null) shelfOrder.add(pkg);
                 rebuildShelfRows(HomeApps.shelfCandidates(getContext()));
             }
             pickScroll = 0;
@@ -1719,6 +1735,9 @@ public class SettingsActivity extends Activity {
                 focus = 0;
                 readServices();
                 openSetup();
+            } else if (focus == 7) {
+                activity.startActivity(new Intent(activity, ProfilesActivity.class).putExtra(ProfilesActivity.MANAGE, true));
+                return;
             } else {
                 activity.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             }

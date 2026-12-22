@@ -26,11 +26,16 @@ public class RecsInbox extends ContentProvider {
         return true;
     }
 
+    /** The first profile's, whoever is at the TV: recs.py is its owner's (a token pushed while a child watches isn't the child's). */
+    private File recs() {
+        return new File(getContext().getFilesDir(), "recs");
+    }
+
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         int caller = Binder.getCallingUid();
         if (caller != SHELL_UID && caller != 0) throw new SecurityException("only adb");
         String name = uri.getLastPathSegment();
-        File dir = ProfileStore.dir(getContext());
+        File dir = recs();
         // The profile, and your TMDB account's token (Recs.TOKEN_FILE: the ratings given on the TV go to TMDB with it;
         // it stays in the app's private files, never in the log).
         if (("profile.json".equals(name) || Recs.TOKEN_FILE.equals(name)) && mode.contains("w")) {
@@ -62,12 +67,12 @@ public class RecsInbox extends ContentProvider {
             }
         }
         if ("feedback.json".equals(name) && mode.equals("r")) {
-            File f = Feedback.file(getContext());
+            File f = new File(recs(), "feedback.json");
             if (!f.exists()) throw new FileNotFoundException("no feedback yet");
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
         }
         if ("status.json".equals(name) && mode.equals("r")) {   // for recs.py: the token, the outbox, the account's pull (Account.status)
-            String status = Account.status(getContext()).toString() + "\n";
+            String status = Account.status(recs()).toString() + "\n";
             File f = new File(getContext().getCacheDir(), "recs-inbox-status.json");
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                 out.write(status.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -78,7 +83,7 @@ public class RecsInbox extends ContentProvider {
         }
         // Continue Watching's files, to read what the TV recorded: watching-sessions.json, watching-stremio.json, watching-hidden.json
         if (name.startsWith("watching-") && name.endsWith(".json") && mode.equals("r")) {
-            File f = new File(Watching.dir(getContext()), name.substring("watching-".length()));
+            File f = new File(new File(getContext().getFilesDir(), "watching"), name.substring("watching-".length()));
             if (!f.exists()) throw new FileNotFoundException("nothing recorded yet");
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
         }
@@ -88,6 +93,19 @@ public class RecsInbox extends ContentProvider {
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) { return null; }
     @Override public String getType(Uri uri) { return null; }
     @Override public Uri insert(Uri uri, ContentValues values) { return null; }
-    @Override public int delete(Uri uri, String selection, String[] args) { return 0; }
+    /** A forgotten kids' PIN: `adb shell content delete --uri content://io.freemytv.recs/pin`. The profiles stay as they are. */
+    @Override public int delete(Uri uri, String selection, String[] args) {
+        int caller = Binder.getCallingUid();
+        if (caller != SHELL_UID && caller != 0) throw new SecurityException("only adb");
+        if (!"pin".equals(uri.getLastPathSegment())) return 0;
+        try {
+            People.edit(getContext(), true, h -> h.pin = new Pin());
+            AppLog.w("profiles: the PIN was removed over adb");
+            return 1;
+        } catch (IOException e) {
+            AppLog.w("profiles: " + e.getMessage());
+            return 0;
+        }
+    }
     @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { return 0; }
 }

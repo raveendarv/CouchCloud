@@ -74,7 +74,8 @@ final class RemoteKeys {
             Intent intent = pkg.equals(HomeMode.PKG)
                     ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                     : launchIntent(c.getPackageManager(), pkg);
-            AppLog.w("remote key " + e.getKeyCode() + " -> " + pkg + (intent == null ? " (not installed)" : ""));
+            if (!pkg.equals(HomeMode.PKG) && !People.now(c).now().mayOpen(pkg)) intent = null;   // a kids' profile: the button does nothing
+            AppLog.w("remote key " + e.getKeyCode() + " -> " + pkg + (intent == null ? " (not installed, or not for this profile)" : ""));
             if (intent != null) c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
         return true;

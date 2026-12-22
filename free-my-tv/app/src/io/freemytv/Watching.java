@@ -218,7 +218,7 @@ final class Watching {
     // MARK: - Files
 
     static File dir(Context c) {
-        File d = new File(c.getFilesDir(), "watching");
+        File d = new File(People.dir(c), "watching");
         //noinspection ResultOfMethodCallIgnored
         d.mkdirs();
         return d;
@@ -296,7 +296,7 @@ final class Watching {
         File jf = jellyfinFile(context);
         long js = jf.lastModified();
         int source = JellyfinUser.source();
-        if (js == jellyfinStamp && source == jellyfinSource && ss == sessionsStamp && ts == stremioStamp && hs == hiddenStamp && ls == lookupsStamp) return merged;
+        if (!kidsWait && js == jellyfinStamp && source == jellyfinSource && ss == sessionsStamp && ts == stremioStamp && hs == hiddenStamp && ls == lookupsStamp) return merged;
         jellyfinStamp = js;
         jellyfinSource = source;
         sessionsStamp = ss;
@@ -336,7 +336,7 @@ final class Watching {
         all.addAll(own);
         if (account) all.addAll(readEntries(st));
         long now = System.currentTimeMillis();
-        List<Entry> out = new ArrayList<>();
+        List<Entry> out = new ArrayList<>(), ask = new ArrayList<>();
         Map<String, Integer> perApp = new HashMap<>();
         Collections.sort(all, (a, b) -> Long.compare(b.at, a.at));
         for (Entry e : all) {
@@ -344,6 +344,9 @@ final class Watching {
             if (e.title == null && e.pickTitle == null && e.position < 20_000) continue;   // a nameless preview or intro
             Long hiddenAt = hidden.get(e.key);
             if (hiddenAt != null && hiddenAt >= e.at) continue;
+            int suits = Kids.entry(e);
+            if (suits == Kids.WAIT) ask.add(e);
+            if (suits != Kids.YES) continue;
             int n = perApp.containsKey(e.pkg) ? perApp.get(e.pkg) : 0;
             if (n >= PER_APP) continue;
             perApp.put(e.pkg, n + 1);
@@ -361,8 +364,30 @@ final class Watching {
             if (out.size() >= MAX) break;
         }
         merged = out;
+        kidsWait = !ask.isEmpty();
+        long up = android.os.SystemClock.elapsedRealtime();
+        if (kidsWait && !kidsBusy && up - kidsAskedAt > 60_000) {
+            kidsBusy = true;
+            kidsAskedAt = up;
+            io.execute(() -> {
+                try {
+                    for (Entry e : ask) Kids.settle(Recs.get(context), e);
+                    kidsAskedAt = -60_000;   // another title tomorrow needn't wait
+                    notifyListener();
+                } catch (IOException | JSONException | RuntimeException e) {
+                    AppLog.w("continue watching, ratings: " + e.getMessage());
+                } finally {
+                    kidsBusy = false;
+                }
+            });
+        }
         return out;
     }
+
+    /** A kids' profile: cards whose rating is being asked. */
+    private boolean kidsWait;
+    private volatile boolean kidsBusy;
+    private volatile long kidsAskedAt = -60_000;
 
     // MARK: - A picture by name (TMDB): for an app that names what plays but hands no picture (JioHotstar, Stremio's sessions)
 
@@ -370,7 +395,7 @@ final class Watching {
     private static final int LOOKUP_VERSION = 2;
 
     private static boolean needsLookup(Entry e) {
-        return e.jellyfin == 0 && e.art == null && e.artUrl == null && e.pickBackdrop == null && !Titles.queries(e.show, e.title).isEmpty()
+        return !Kids.on() && e.jellyfin == 0 && e.art == null && e.artUrl == null && e.pickBackdrop == null && !Titles.queries(e.show, e.title).isEmpty()
                 && !e.pkg.contains("youtube") && !Keys.tmdb().isEmpty();
     }
 

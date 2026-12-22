@@ -68,7 +68,7 @@ final class Services implements SetupServer.Page {
             case ACCOUNT: return Account.token(c) != null && !Account.tokenRefused(c);
             case STREMIO: return !Keys.stremio().isEmpty();
             case JELLYFIN: return !Keys.jellyfinUrl().isEmpty() && !Keys.jellyfin().isEmpty();
-            case RADARR: return Recs.radarrSetUp();
+            case RADARR: return !Keys.radarrUrl().isEmpty() && !Keys.radarr().isEmpty();
             case SIMKL: return SimklTv.get(c).connected();
             default: return !Keys.watchmode().isEmpty();
         }

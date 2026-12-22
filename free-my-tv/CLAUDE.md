@@ -236,6 +236,12 @@ entries; its system pieces are in `PROTECTED`. USB debugging opens ADB on 5555 t
 - Keys and addresses come from `Keys` (config.properties, then Connected Services on the TV). The manifest allows plain http
   for the computers at home, so a request to any address that isn't a fixed https one goes through `HomeNet.check` or
   `Keys.open`.
+- Profiles: `Household` (plain, tested) has the rules and every path: the first profile's are the ones the app always had, another's
+  are in `files/people/<id>` and `<prefs>-p<id>`. A process keeps the profile it started with (`People.me`); `People.switchTo`
+  writes the next one and restarts :home, then the main process (`ModeJob.PEOPLE`). So: somebody's own file goes through
+  `ProfileStore.dir`, `Watching.dir`, `People.dir` or `Prefs.own()`, never `getFilesDir()`, and into `Backup.FILES` as the first
+  profile's path. Kids mode: titles from TMDB only through `Recs.get` (`Kids.get` takes out what doesn't suit; `Ages` has the
+  ratings, unknown = hidden), apps only through `HomeApps.launchIntent`.
 - Simkl (watched history): `Simkl` is the wire and the sign-in, `SimklState` the merge rules (plain, tested), `SimklSync`
   a run, `SimklTv` the TV's side and its threads. Never send `/sync/history/remove` a film, or a series without
   episodes: it deletes the title from the person's library, with their rating.

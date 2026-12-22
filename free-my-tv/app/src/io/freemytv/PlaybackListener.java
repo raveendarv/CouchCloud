@@ -85,6 +85,7 @@ public class PlaybackListener extends NotificationListenerService {
 
     @Override public void onCreate() {
         super.onCreate();
+        People.listenForSleep(this);
         entries = Watching.readEntries(Watching.sessionsFile(this));
         played = Watching.readEntries(Watching.playedFile(this));
         // Prime Video titles recorded before their name was looked up (or while offline).
@@ -172,6 +173,11 @@ public class PlaybackListener extends NotificationListenerService {
     }
 
     private void update(Tracked t) {
+        // Another profile since this process started: it starts again in a moment (People), and what plays goes to them then.
+        if (People.stale(this)) {
+            flush(true);
+            return;
+        }
         PlaybackState st;
         MediaMetadata md;
         try {

@@ -25,6 +25,7 @@ final class JellyfinUser {
         int source = source();
         long now = android.os.SystemClock.elapsedRealtime();
         if (user != null && userOf == source && now - userAt < CHECK_MS) return user;
+        if (!People.first() && Prefs.jellyfinUser().isEmpty()) return null;   // the only one is likely the first profile's: said in Home Settings, not guessed
         List<String[]> users = Jellyfin.users(Keys.jellyfinUrl(), Keys.jellyfin());
         user = Jellyfin.user(users, Prefs.jellyfinUser());
         userOf = source;

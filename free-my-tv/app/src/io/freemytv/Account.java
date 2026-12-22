@@ -567,9 +567,11 @@ final class Account {
      * For the main process (RecsInbox's status.json, the settings screen), read fresh from disk: {token, refused,
      * pending, pulledAt, rated, watchlist, favorites, error}.
      */
-    static JSONObject status(Context c) {
+    static JSONObject status(Context c) { return status(dir(c)); }
+
+    static JSONObject status(File dir) {
         JSONObject out = new JSONObject();
-        File dir = dir(c), tokenFile = new File(dir, TOKEN_FILE);
+        File tokenFile = new File(dir, TOKEN_FILE);
         JSONObject a = readJson(new File(dir, ACCOUNT_FILE)), ob = readJson(new File(dir, OUTBOX_FILE));
         long stamp = tokenFile.exists() ? tokenFile.lastModified() * 31 + tokenFile.length() : 0;
         try {
