@@ -5762,9 +5762,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (down && infoName >= 0) {   // along the names, the director's first; no wrap
-                    int to = infoName + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
-                    if (to >= 0 && to < nameCount) focusName(to);
+                if (down && infoName >= 0) {   // along the names of its own list (the director's, or the cast)
+                    int lo = infoName, hi = infoName, to = infoName + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                    while (lo > 0 && nameCast[lo - 1] == nameCast[infoName]) lo--;
+                    while (hi < nameCount - 1 && nameCast[hi + 1] == nameCast[infoName]) hi++;
+                    // A new press past an end goes round to the other end; a held key stops there.
+                    if (e.getRepeatCount() == 0) to = to > hi ? lo : to < lo ? hi : to;
+                    if (to >= lo && to <= hi && to != infoName) focusName(to);
                 } else if (down && !infoOnMore) {
                     int next = infoIndex, dx = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
                     for (int step = 1; step < infoActions.size(); step++) {   // along its own row, wrapping
@@ -5801,25 +5805,36 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (down && e.getRepeatCount() == 0) {
                     boolean up = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP;
                     int row = infoRow(infoIndex), other = infoNearest(up ? 0 : 1);
-                    if (infoName >= 0) {   // on a name: the line above or below; past them, "More" or the pills
-                        int to = nameOn(nameLine[infoName] + (up ? -1 : 1), infoName);
+                    if (infoName >= 0) {   // on a name. Up: the cast's first, the director's first, "More", then round to the first pill; down: the line below, then the pills
+                        int cast = firstCast(), to = nameOn(nameLine[infoName] + 1, infoName);
+                        if (up) to = !nameCast[infoName] ? -1 : nameLine[infoName] > nameLine[cast] ? cast : cast > 0 ? 0 : -1;   // the cast's second line: its first line before the director
                         if (to >= 0) {
                             focusName(to);
-                        } else if (!up) {
-                            focusName(-1);
-                            aim(infoFocus, infoIndex, false);
-                            announceForAccessibility(infoLabel(infoIndex));
-                        } else if (infoTruncated) {
+                        } else if (up && infoTruncated) {
                             focusName(-1);
                             infoOnMore = true;
                             infoMore.target = 1;
                             announceForAccessibility(Ui.tr("More"));
+                        } else {
+                            focusName(-1);
+                            if (up) infoIndex = firstOfRow(0);
+                            aim(infoFocus, infoIndex, false);
+                            announceForAccessibility(infoLabel(infoIndex));
                         }
                         return true;
                     }
-                    if (nameCount > 0 && !infoExpanded && (up ? !infoOnMore && (row == 0 || !infoHasRow(0)) : infoOnMore)) {
-                        // up from the pills: the cast's last line; down from "More": the first name
-                        focusName(up ? nameOn(nameLine[nameCount - 1], -1) : 0);
+                    if (up && infoOnMore) {   // the top of the page: round to the first pill
+                        infoOnMore = false;
+                        infoMore.target = 0;
+                        infoIndex = firstOfRow(0);
+                        aim(infoFocus, infoIndex, false);
+                        click.move();
+                        announceForAccessibility(infoLabel(infoIndex));
+                        wake();
+                        return true;
+                    }
+                    if (nameCount > 0 && !infoExpanded && (up ? row == 0 || !infoHasRow(0) : infoOnMore)) {
+                        focusName(up ? firstCast() : 0);   // up from the pills: the cast's first name; down from "More": the first of all
                         return true;
                     }
                     if (!up && !infoOnMore && relAny() && (row == 1 || !infoHasRow(1))) {   // the last row: on to the collection and more like it
@@ -6000,6 +6015,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         click.move();
         wake();
+    }
+
+    /** The cast's first name (the director's come before it), or 0 without a cast. */
+    private int firstCast() {
+        for (int i = 0; i < nameCount; i++) if (nameCast[i]) return i;
+        return 0;
     }
 
     /** The name on page line `line` nearest (horizontally) to name `from`, or -1 when that line has none. */
