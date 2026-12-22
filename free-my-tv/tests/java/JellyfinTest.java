@@ -69,7 +69,7 @@ public class JellyfinTest {
         eq(2, seen.size(), "sign-in: no token is asked for before");
         routes.put("/QuickConnect/Connect", "{\"Authenticated\":true}");
         routes.put("/Users/AuthenticateWithQuickConnect", "{\"User\":{\"Id\":\"u1\",\"Name\":\"Ann\"},\"AccessToken\":\"secret\"}");
-        eq("[secret, u1]", Arrays.toString(Jellyfin.finish(base, "tv-1", "1.1", code)), "sign-in: whoever approved it");
+        eq("[secret, u1, Ann]", Arrays.toString(Jellyfin.finish(base, "tv-1", "1.1", code)), "sign-in: whoever approved it");
         eq("POST {\"Secret\":\"s&1\"}", sent.get(3), "sign-in: the secret for the token");
         routes.put("/Users/AuthenticateWithQuickConnect", "{\"AccessToken\":\"secret\"}");
         fails(Jellyfin.BAD_ANSWER, () -> Jellyfin.finish(base, "tv-1", "1.1", code), "sign-in: nobody in the answer");

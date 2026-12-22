@@ -70,7 +70,7 @@ final class Jellyfin {
         return c;
     }
 
-    /** {token, user id} once somebody approved the code; null: not yet. ERROR: it ran out. */
+    /** {token, user id, name} once somebody approved the code; null: not yet. ERROR: it ran out. */
     static String[] finish(String base, String device, String version, Code c) throws Failure {
         String auth = hello(device, version);
         if (!Boolean.TRUE.equals(map(json(text(call(base, auth, "GET", "/QuickConnect/Connect?secret=" + encode(c.secret), null, "application/json", MAX_JSON)))).get("Authenticated"))) return null;
@@ -79,7 +79,7 @@ final class Jellyfin {
         Map<?, ?> o = map(json(text(call(base, auth, "POST", "/Users/AuthenticateWithQuickConnect", SimklState.json(body), "application/json", MAX_JSON))));
         String token = str(o.get("AccessToken")), user = str(map(o.get("User")).get("Id"));
         if (token.isEmpty() || user.isEmpty()) throw new Failure(BAD_ANSWER, "no token");
-        return new String[] {token, user};
+        return new String[] {token, user, str(map(o.get("User")).get("Name"))};
     }
 
     /** The server forgets this token. */

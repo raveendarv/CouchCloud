@@ -356,6 +356,15 @@ public class SettingsActivity extends Activity {
             title.setTextAlign(Paint.Align.CENTER);
             listTitle = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
             subtitle = Ui.text(Ui.regular, 26 * k, 0x99FFFFFF);
+            bigCode = Ui.text(Ui.displaySemibold, 86 * k, 0xFFFFFFFF);
+            bigCode.setTextAlign(Paint.Align.CENTER);
+            bigCode.setLetterSpacing(0.14f);
+            pill = Ui.text(Ui.medium, 28 * k, INK);
+            pill.setTextAlign(Paint.Align.CENTER);
+            stepNumber = Ui.text(Ui.medium, 22 * k, 0xFFFFFFFF);
+            stepNumber.setTextAlign(Paint.Align.CENTER);
+            stepText = new TextPaint(Ui.text(Ui.regular, 26 * k, 0xE6FFFFFF));
+            stepsFor = "";
             subtitle.setTextAlign(Paint.Align.CENTER);
             version = Ui.text(Ui.regular, 22 * k, 0x66FFFFFF);
             version.setTextAlign(Paint.Align.CENTER);
@@ -429,7 +438,7 @@ public class SettingsActivity extends Activity {
             }
             float cx = 500 * k;
             if (screen == MAIN && updateCode != null) {   // a newer version: its page takes the symbol's place
-                float bottom = drawCode(c, updateCode, 170 * k);
+                float bottom = drawCode(c, updateCode, 170 * k, 440 * k);
                 c.drawText(Ui.trf("Free My TV {version} is out", "version", update), cx, bottom + 76 * k, title);
                 c.drawText(Ui.tr("Scan it to see what's new and get it."), cx, bottom + 124 * k, subtitle);
                 c.drawText(Ui.trf("Installed: {version}", "version", Updates.installed(getContext())), cx, bottom + 168 * k, version);
@@ -703,7 +712,7 @@ public class SettingsActivity extends Activity {
                         if (e.getRepeatCount() == 0) backDown = true;
                     } else {
                         if (backDown && !e.isCanceled()) {
-                            if (screen == SERVICES && simklSignIn != null) {   // back to the phone's page
+                            if (screen == SERVICES && signingIn >= 0) {   // back to the phone's page
                                 openSetup();
                             } else if (guide > 0) {
                                 guideTo(screen == PICKER && pickFor == PICK_CITY ? guide : guide - 1);   // the cities found: to the city's step
@@ -1032,9 +1041,15 @@ public class SettingsActivity extends Activity {
             setupSays(Ui.tr("The page closed after 10 minutes. Press OK to open it again."));
         };
 
-        // Simkl: connected here, with its own code, instead of on the phone's page.
+        // Simkl and Jellyfin: connected here, with a code of their own, instead of on the phone's page.
         private SimklTv.SignIn simklSignIn;
-        private Simkl.Device simklCode;   // on screen now
+        private int signingIn = -1;     // the one whose code is being asked for, is on screen, or just failed
+        private String signInCode = "";   // on screen now
+        private long signInUntil;
+        private final List<StaticLayout> steps = new ArrayList<>();   // what it is for, then the three steps
+        private String stepsFor = "";   // which service, in which language they were made
+        private Paint bigCode, pill, stepNumber;
+        private TextPaint stepText;
 
         private String simklState() {
             SimklSync.Status s = SimklTv.get(getContext()).status();
@@ -1048,44 +1063,66 @@ public class SettingsActivity extends Activity {
             return s.waiting == 0 ? on : on + " · " + Ui.plural("plural|one:{n} to send|other:{n} to send", s.waiting);
         }
 
+        private boolean byCode(int service) {
+            return service == Services.SIMKL || (service == Services.JELLYFIN && !Keys.jellyfinUrl().isEmpty());
+        }
+
         private void startSimkl() {
             closeSetup();
+            signingIn = Services.SIMKL;
             setupSays(Ui.tr("Asking Simkl for a code…"));
-            simklSignIn = SimklTv.get(getContext()).signIn(d -> {
-                simklCode = d;
-                try {
-                    setupCode = qrBitmap(d.link);
-                } catch (IllegalArgumentException e) {   // longer than a code we can draw: typed, then
-                    setupCode = null;
-                }
-                setKeepScreenOn(true);
-                setupSays(Ui.tr("Scan it with your phone's camera and allow the TV, or go to simkl.com/pin and type this code."));
-                announceForAccessibility(d.userCode);
-            }, why -> {
+            simklSignIn = SimklTv.get(getContext()).signIn(d -> showCode(d.userCode, d.link, d.expiresAt), why -> {
                 if (why == null) {
                     serviceConnected();
                     openSetup();
                     return;
                 }
                 closeSetup();
+                signingIn = Services.SIMKL;
                 setupSays(why);
             });
         }
 
-        /** Its address is known: the code comes here, without the phone's page. */
         private void startJellyfin() {
             closeSetup();
+            signingIn = Services.JELLYFIN;
             final int turn = setupTurn;
             final Context c = getContext().getApplicationContext();
             setupSays(Ui.tr("Opening…"));
-            setKeepScreenOn(true);
             new Thread(() -> {
                 String error = Services.signInJellyfin(c, Keys.jellyfinUrl(), () -> handler.post(() -> {
                     serviceConnected();
                     if (turn == setupTurn && running && screen == SERVICES) openSetup();
                 }));
-                handler.post(() -> { if (turn == setupTurn) setupSays(error != null ? error : Services.jellyfinHelp()); });
+                handler.post(() -> {
+                    if (turn != setupTurn) return;
+                    String code = Services.jellyfinCode();
+                    if (error != null || code.isEmpty()) setupSays(error == null ? "" : error);
+                    else showCode(code, Keys.jellyfinUrl() + "/web/#/quickconnect?code=" + code, System.currentTimeMillis() + SETUP_MS);   // Jellyfin's own page, the code filled in
+                });
             }, "jellyfin-sign-in").start();
+        }
+
+        private void showCode(String code, String link, long until) {
+            signInCode = code;
+            signInUntil = until;
+            try {
+                setupCode = qrBitmap(link);
+            } catch (IllegalArgumentException e) {   // longer than a code we can draw: typed, then
+                setupCode = null;
+            }
+            setKeepScreenOn(true);
+            StringBuilder said = new StringBuilder(code);
+            for (String step : stepTexts(signingIn)) said.append(". ").append(step);
+            announceForAccessibility(said);
+            invalidate();
+        }
+
+        private static String[] stepTexts(int service) {
+            boolean simkl = service == Services.SIMKL;
+            return new String[] {Ui.trf("Scan the code with your phone's camera, or open {place} there.", "place", simkl ? "simkl.com/pin" : "Jellyfin → Quick Connect"),
+                    simkl ? Ui.tr("Sign in with your own account. New to Simkl? It's free.") : Ui.tr("Sign in as yourself if it asks: the TV will show your library only."),
+                    Ui.tr("Check that the code is the same, then allow it.")};
         }
 
         private void askSimkl() {
@@ -1105,7 +1142,8 @@ public class SettingsActivity extends Activity {
 
         private String serviceState(int i) {
             if (i == Services.SIMKL) return simklState();
-            return serviceOn[i] ? Ui.tr("Connected") : Ui.tr("Not connected");
+            if (!serviceOn[i]) return Ui.tr("Not connected");
+            return i == Services.JELLYFIN && !Keys.jellyfinName().isEmpty() ? Ui.tr("Connected") + " · " + Keys.jellyfinName() : Ui.tr("Connected");
         }
 
         private void setupSays(String text) {
@@ -1165,7 +1203,8 @@ public class SettingsActivity extends Activity {
             setupTurn++;
             if (simklSignIn != null) simklSignIn.cancel();
             simklSignIn = null;
-            simklCode = null;
+            signingIn = -1;
+            signInCode = "";
             handler.removeCallbacks(setupEnd);
             setKeepScreenOn(false);
             if (setup != null) setup.close();
@@ -1221,27 +1260,102 @@ public class SettingsActivity extends Activity {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();   // one stray OK keeps it
         }
 
+        /** The left column: the sign-in with a code, or what the service in focus needs; for the others the phone's page. */
+        private void drawServiceSide(Canvas c) {
+            float cx = 500 * k;
+            int s = signingIn >= 0 ? signingIn : focus;
+            if (signingIn < 0 && !byCode(s)) {
+                float y = 640 * k;
+                if (setupCode != null) {
+                    float bottom = drawCode(c, setupCode, 170 * k, 440 * k);
+                    c.drawText(setupAddress, cx, bottom + 56 * k, subtitle);
+                    y = bottom + 92 * k;
+                } else {
+                    Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
+                }
+                if (setupText != null) drawText(c, setupText, cx - setupText.getWidth() / 2f, y);
+                return;
+            }
+            makeSteps(s);
+            if (!signInCode.isEmpty()) {   // waiting for the phone
+                c.drawText(Ui.trf("Connect {name}", "name", Services.name(s)), cx, 140 * k, title);
+                float y = 190 * k;
+                if (setupCode != null) y = drawCode(c, setupCode, 180 * k, 360 * k);
+                c.drawText(signInCode, cx, y + 104 * k, bigCode);
+                y = drawSteps(c, y + 150 * k);
+                long left = Math.max(0, signInUntil - System.currentTimeMillis()) / 1000;
+                String line = Ui.trf("It works for {time} more", "time", String.format(Ui.locale(), "%d:%02d", left / 60, left % 60));
+                y = Math.max(y + 40 * k, 990 * k);
+                c.drawText(line, cx, y, subtitle);
+                spinner.setColor(0x99FFFFFF);
+                Ui.spinner(c, cx - subtitle.measureText(line) / 2 - 34 * k, y - Ui.halfCap(subtitle), 11 * k, (System.nanoTime() / 1_000_000 % 100_000) / 1000f * 1.3f, spinner);
+                if (left == 0 && signingIn == Services.JELLYFIN) handler.post(() -> {   // Simkl's sign-in says so itself
+                    if (signInCode.isEmpty()) return;
+                    closeSetup();
+                    signingIn = Services.JELLYFIN;
+                    setupSays(Ui.tr("The code has expired. Press OK for a new one."));
+                });
+                return;
+            }
+            boolean on = serviceOn[s];
+            Symbols.draw(getContext(), c, on ? "check" : s == Services.SIMKL ? "sync" : "play", cx, 220 * k, 110 * k, on ? 0xFF30D158 : 0xEBFFFFFF);
+            c.drawText(on ? Services.name(s) : Ui.trf("Connect {name}", "name", Services.name(s)), cx, 366 * k, title);
+            if (on) {
+                c.drawText(serviceState(s), cx, 416 * k, subtitle);
+                return;
+            }
+            StaticLayout what = steps.get(0);
+            drawText(c, what, cx - what.getWidth() / 2f, 396 * k);
+            float y = (396 + 44) * k + what.getHeight();
+            y = drawSteps(c, y) + 34 * k;
+            if (signingIn >= 0) {   // asking for the code, or why there is none
+                if (setupText != null) drawText(c, setupText, cx - setupText.getWidth() / 2f, y);
+                return;
+            }
+            String press = Ui.tr("Press OK to get a code");
+            float half = pill.measureText(press) / 2 + 40 * k;
+            tmp.set(cx - half, y, cx + half, y + 72 * k);
+            white.setAlpha(255);
+            c.drawRoundRect(tmp, 36 * k, 36 * k, white);
+            c.drawText(press, cx, tmp.centerY() + Ui.halfCap(pill), pill);
+        }
+
+        /** The service's texts as paragraphs, made when the service or the language changes. */
+        private void makeSteps(int service) {
+            String key = service + Ui.language;
+            if (key.equals(stepsFor)) return;
+            stepsFor = key;
+            steps.clear();
+            String what = service == Services.SIMKL ? Ui.tr("Watched history synced with Simkl · simkl.com") : Services.jellyfinWhat();
+            steps.add(StaticLayout.Builder.obtain(what, 0, what.length(), notice, Math.round(760 * k)).setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(4 * k, 1).build());
+            for (String t : stepTexts(service)) steps.add(StaticLayout.Builder.obtain(t, 0, t.length(), stepText, Math.round(660 * k)).setLineSpacing(4 * k, 1).build());
+        }
+
+        /** 1, 2, 3 in circles, each with its text; returns their foot. */
+        private float drawSteps(Canvas c, float y) {
+            for (int i = 1; i < steps.size(); i++) {
+                StaticLayout step = steps.get(i);
+                float r = 19 * k, x = 170 * k, mid = y + step.getLineBaseline(0) - Ui.halfCap(stepText);
+                white.setAlpha(0x2E);
+                c.drawCircle(x, mid, r, white);
+                white.setAlpha(255);
+                c.drawText(String.valueOf(i), x, mid + Ui.halfCap(stepNumber), stepNumber);
+                drawText(c, step, 210 * k, y);
+                y += step.getHeight() + 20 * k;
+            }
+            return y;
+        }
+
+        private static void drawText(Canvas c, StaticLayout t, float x, float y) {
+            c.save();
+            c.translate(x, y);
+            t.draw(c);
+            c.restore();
+        }
+
         private void drawServices(Canvas c) {
-            float cx = 500 * k, y = 640 * k;
-            if (setupCode != null) {
-                float bottom = drawCode(c, setupCode, 170 * k);
-                if (simklCode == null) c.drawText(setupAddress, cx, bottom + 56 * k, subtitle);
-                y = bottom + 92 * k;
-            } else {
-                Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
-            }
-            if (setupText != null) {
-                c.save();
-                c.translate(cx - setupText.getWidth() / 2f, y);
-                setupText.draw(c);
-                c.restore();
-            }
-            if (simklCode != null) {
-                y += setupText.getHeight() + 70 * k;
-                c.drawText(simklCode.userCode, cx, y, title);
-                long left = Math.max(0, simklCode.expiresAt - System.currentTimeMillis()) / 1000;
-                c.drawText(Ui.trf("It works for {time} more", "time", String.format(Ui.locale(), "%d:%02d", left / 60, left % 60)), cx, y + 48 * k, subtitle);
-            }
+            drawServiceSide(c);
             c.drawText(Ui.tr("Connected Services"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, listTitle);
             drawGuideStep(c);
             for (int i = 0; i < Services.COUNT; i++) {
@@ -1252,7 +1366,9 @@ public class SettingsActivity extends Activity {
                 rowValue.setColor(blend(serviceOn[i] ? 0xFFFFFFFF : 0x8CFFFFFF, serviceOn[i] ? INK : 0x8C1C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
                 c.drawText(Services.name(i), rowRect.left + 30 * k, base, rowLabel);
-                c.drawText(serviceState(i), rowRect.right - 30 * k, base, rowValue);
+                String state = serviceState(i);
+                c.drawText(state, rowRect.right - 30 * k, base, rowValue);
+                if (serviceOn[i]) Symbols.draw(getContext(), c, "check", rowRect.right - 30 * k - rowValue.measureText(state) - 24 * k, rowRect.centerY(), 26 * k, 0xFF30D158);
             }
             if (guide > 0) {
                 float top = (LIST_TOP + 20 + Services.COUNT * (LIST_ROW_H + LIST_ROW_GAP)) * k;
@@ -1272,14 +1388,14 @@ public class SettingsActivity extends Activity {
                 c.restore();
             } else {
                 drawHint(c, Ui.tr("Watched history synced with Simkl · simkl.com"), LIST_X * k + 30 * k, hy + 40 * k, rowSubHint());
-                if (focus == Services.SIMKL || (focus == Services.JELLYFIN && !serviceOn[focus] && !Keys.jellyfinUrl().isEmpty())) drawHint(c, serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+                if (byCode(focus) && (focus == Services.SIMKL || !serviceOn[focus])) drawHint(c, serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
                 else if (setup != null) drawHint(c, serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
             }
         }
 
-        /** A QR code in the left column, about 440 px wide; returns its foot. */
-        private float drawCode(Canvas c, android.graphics.Bitmap code, float top) {
-            int side = Math.max(1, Math.round(440 * k) / code.getWidth()) * code.getWidth();   // whole pixels per module
+        /** A QR code in the left column, about `wide` px; returns its foot. */
+        private float drawCode(Canvas c, android.graphics.Bitmap code, float top, float wide) {
+            int side = Math.max(1, Math.round(wide) / code.getWidth()) * code.getWidth();   // whole pixels per module
             tmp.set(Math.round(500 * k - side / 2f), Math.round(top), 0, 0);
             tmp.right = tmp.left + side;
             tmp.bottom = tmp.top + side;
@@ -1664,10 +1780,10 @@ public class SettingsActivity extends Activity {
                 return;
             } else if (screen == SERVICES && focus == Services.SIMKL) {
                 if (serviceOn[focus]) askSimkl();
-                else if (simklSignIn == null) startSimkl();
+                else if (signInCode.isEmpty()) startSimkl();
                 return;
-            } else if (screen == SERVICES && focus == Services.JELLYFIN && !serviceOn[focus] && !Keys.jellyfinUrl().isEmpty()) {
-                startJellyfin();
+            } else if (screen == SERVICES && focus == Services.JELLYFIN && !serviceOn[focus] && byCode(focus)) {
+                if (signInCode.isEmpty()) startJellyfin();
                 return;
             } else if (screen == SERVICES) {
                 if (setup == null) openSetup();

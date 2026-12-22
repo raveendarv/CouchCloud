@@ -22,7 +22,7 @@ final class Keys {
 
     /** The home's keys, and those that are the profile's own (OWN): the first one's are in the home's file, as ever. */
     private static final Store HOME = new Store(), MINE = new Store();
-    private static final java.util.List<String> OWN = java.util.Arrays.asList("stremio_auth_key", "jellyfin_url", "jellyfin_token", "jellyfin_user");
+    private static final java.util.List<String> OWN = java.util.Arrays.asList("stremio_auth_key", "jellyfin_url", "jellyfin_token", "jellyfin_user", "jellyfin_name");
     private static final long CHECK_MS = 2000;
 
     private Keys() {}
@@ -34,9 +34,10 @@ final class Keys {
     static String radarr() { return get("radarr_key", Config.RADARR_KEY); }
     static String qbittorrentUrl() { return get("qbittorrent_url", Config.QBITTORRENT_URL); }
     static String jellyfinUrl() { return get("jellyfin_url", Config.JELLYFIN_URL); }
-    /** The signed-in user's token and id: from Jellyfin itself, never typed. */
+    /** The signed-in user's token, id and name: from Jellyfin itself, never typed. */
     static String jellyfin() { return get("jellyfin_token", ""); }
     static String jellyfinUser() { return get("jellyfin_user", ""); }
+    static String jellyfinName() { return get("jellyfin_name", ""); }
 
     private static Store store(String name) { return OWN.contains(name) && !People.first() ? MINE : HOME; }
 

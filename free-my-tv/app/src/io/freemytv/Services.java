@@ -32,7 +32,7 @@ import java.util.Map;
 final class Services implements SetupServer.Page {
     static final int TMDB = 0, ACCOUNT = 1, STREMIO = 2, JELLYFIN = 3, RADARR = 4, WATCHMODE = 5, SIMKL = 6, COUNT = 7;
     private static final String[] IDS = {"tmdb", "account", "stremio", "jellyfin", "radarr", "watchmode", "simkl"};
-    private static final String[][] NAMES = {{"tmdb_key"}, {}, {"stremio_auth_key"}, {"jellyfin_token", "jellyfin_user"},
+    private static final String[][] NAMES = {{"tmdb_key"}, {}, {"stremio_auth_key"}, {"jellyfin_token", "jellyfin_user", "jellyfin_name"},
             {"radarr_url", "radarr_key", "qbittorrent_url"}, {"watchmode_key"}, {}};
     private static final String TMDB_V3 = "https://api.themoviedb.org/3", TMDB_V4 = "https://api.themoviedb.org/4";
 
@@ -175,7 +175,7 @@ final class Services implements SetupServer.Page {
                 s.field("email", Ui.tr("E-mail"), "email").field("password", Ui.tr("Password"), "password");
                 break;
             case JELLYFIN:
-                s.help = Ui.tr("Your own library on the home screen: what is new, and what you haven't finished. No password here: Jellyfin gives a code that you approve where you are signed in.");
+                s.help = jellyfinWhat();
                 s.field("jellyfin_url", Ui.trf("Address, like {example}", "example", "192.168.1.50:8096"), "text", Keys.jellyfinUrl());
                 break;
             case RADARR:
@@ -290,6 +290,12 @@ final class Services implements SetupServer.Page {
     private static volatile String jellyfinCode = "";   // waiting to be approved
     private static final java.util.concurrent.atomic.AtomicInteger jellyfinTurn = new java.util.concurrent.atomic.AtomicInteger();   // a newer code takes over
 
+    static String jellyfinWhat() {
+        return Ui.tr("Your own library on the home screen: what is new, and what you haven't finished. No password here: Jellyfin gives a code that you approve where you are signed in.");
+    }
+
+    static String jellyfinCode() { return jellyfinCode; }
+
     static String jellyfinHelp() {
         return jellyfinCode.isEmpty() ? "" : Ui.trf("Your code: {code}. In Jellyfin on your phone or computer, signed in as yourself, open your profile → Quick Connect and enter it. The TV shows when it is connected.", "code", jellyfinCode);
     }
@@ -325,6 +331,7 @@ final class Services implements SetupServer.Page {
                     save.put("jellyfin_url", url);
                     save.put("jellyfin_token", got[0]);
                     save.put("jellyfin_user", got[1]);
+                    save.put("jellyfin_name", got[2]);
                     Keys.save(save);
                     jellyfinCode = "";
                     applied(c, JELLYFIN);
