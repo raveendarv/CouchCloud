@@ -14,7 +14,7 @@
 Trending picks from your own apps, the weather at a glance, and a look that follows the sunset.<br>
 Open source. Built with Claude Code. One button to undo.
 
-[**freemytv.io**](https://freemytv.io) · [Install](#install) · [LG TVs](#lg-tvs-webos) · [Samsung TVs](#samsung-tvs-tizen) · [Any TV](#any-tv) · [Make it yours](#make-it-yours)
+[**freemytv.io**](https://freemytv.io) · [Install](#install-without-building) · [LG TVs](#lg-tvs-webos) · [Samsung TVs](#samsung-tvs-tizen) · [Any TV](#any-tv) · [Make it yours](#make-it-yours)
 
 <img src=".github/preview.webp" width="880" alt="The Free My TV home screen: a glass shelf of apps, trending picks, and a drawer with the weather and crypto prices">
 
@@ -32,6 +32,22 @@ Open source. Built with Claude Code. One button to undo.
 - **Fast.** 60 fps, every frame in 16.6 ms, on the TV's own chip. The home screen uses 96 MB of memory instead of 242 MB (−60%).<br><sub>Measured on a 98″ TCL Google TV running Android 14.</sub>
 - **Set up on the TV.** Language, your city, temperature, theme, the weather and prices cards, which coins, and the apps on the shelf, in Free My TV's own settings.
 - **Safe.** No root. Nothing is uninstalled. One button brings back the factory home screen.
+
+## Install without building
+
+For Google TV and Android TV (Android 8 or newer), with no computer and no build:
+
+1. **Get the APK.** Download `FreeMyTV-generic.apk` from this repo's [latest release](https://github.com/raveendarv/CouchCloud/releases/latest) (if that page is empty, there is no release yet: [build it](#install)). On the TV, a browser or a "downloader" app can open that address; or download it on your phone and send it over with a file-sharing app. The `.sha256` file beside it is its checksum.
+2. **Install it.** Open the file on the TV. Android asks you to let the app you opened it with install unknown apps: allow it, then open the file again. If Google Play Protect stops it (*Risky app blocked*), choose *More details* → *Install anyway*.
+3. **Turn on USB debugging** on the TV: Settings → System → About → press *Android TV OS build* 7 times, then Settings → System → Developer options → **USB debugging**. Free My TV makes the switch through the TV's own ADB (see [How it works](#how-it-works)), so it needs this.
+4. **Open Free My TV.** The first time, it asks for your language, your city (it guesses it from the TV's time zone), your country and the languages you watch, then shows a QR code to connect services from your phone. Every step can be skipped. A free [TMDB key](#the-tmdb-key) brings the picks; without one, the home screen has your apps and the weather.
+5. **Switch:** *Home Screen* → *Free My TV*, then tick *Always allow* on *Allow USB debugging?* and accept.
+
+Some TVs still need a computer once: TCL's (they block background work: the `appops` line [below](#the-manual-way)) and Chromecast with Google TV on Android 14 (it keeps port 5555 closed).
+
+**Updates.** Once a day it asks GitHub if there is a newer version, and says so in its settings and in the bell, with a QR code to the release page. It never downloads or installs anything. *Home Settings* → *Tell me about new versions* turns it off. Install the new APK over the old one: your settings stay.
+
+**One signing key.** Android only updates an app with one signed by the same key. The release's key isn't the one on your computer, so a TV with your own build refuses the release (and the other way round) until you switch to *Original* and uninstall Free My TV, which clears its settings.
 
 ## Install
 
@@ -123,8 +139,12 @@ The first values come from `config.properties`, created by the first build (Goog
 | Key | What it does | Default |
 |---|---|---|
 | `tmdb_key` | Your free TMDB key, for the picks | empty |
-| `tmdb_region` | Your country (two letters): which titles are on which app | `US` |
+| `tmdb_region` | Your country (two letters): which titles are on which app. *Home Settings* → *Country for streaming* changes it | `US` |
 | `watchmode_key` | Optional, free [Watchmode](https://api.watchmode.com/) key: a pick opens the title's page in its app | empty |
+| `stremio_auth_key` | Optional: your Stremio session key, for Continue Watching. `python3 tools/stremio_login.py` writes it | empty |
+| `radarr_url`, `radarr_key` | Optional: your Radarr's address (`http://192.168.1.50:7878`) and API key, for Download on a movie's page | empty |
+| `qbittorrent_url` | Optional, with Radarr: qBittorrent's Web UI address, for a download's speed and to pause and resume it. Its Web UI must let your home network in without a password | empty |
+| `jellyfin_url`, `jellyfin_key` | Optional: your Jellyfin's address (`http://192.168.1.50:8096`) and API key, for the My library tab, Continue Watching and playing what you have | empty |
 | `latitude`, `longitude` | Your city, for the weather and the sunset | New York |
 | `city` | The name on the weather card | `Weather` |
 | `hide_animation` | Leave cartoons and anime out of the picks | `false` |
@@ -133,14 +153,18 @@ The first values come from `config.properties`, created by the first build (Goog
 | `currency` | Crypto prices in `USD`, `EUR`, `BRL`… | `USD` |
 | `temperature` | `C`, `F` or `auto` | `auto` |
 | `title` | The home screen's title (empty = "For You", translated) | empty |
-| `tabs` | The home screen's tabs, in order: `trending` (TMDB's trending titles on your apps), `ta` (Tamil movies and series), `en-movie` (English movies and series), `pan` (Pan-India movies: Malayalam, Telugu, Hindi, Kannada), `other` (Other OTT: popular English and Tamil movies your apps don't have, streaming elsewhere or not out yet); Home Settings on the TV can change it later | `trending,ta,en-movie,pan,other` |
+| `tabs` | The home screen's tabs, in order: `trending` (TMDB's trending and top rated titles), `ta` (Tamil movies and series), `en-movie` (English movies and series), `pan` (Pan-India movies: Malayalam, Telugu, Hindi, Kannada), `other` (New & upcoming movies), `mylist` (your TMDB watchlist) and `library` (your Jellyfin's newest, once it is connected). *Home Settings* → *Languages you watch* gives a tab to each language you choose there, up to 8 (4 on TVs with little memory) | `trending,ta,en-movie,pan,other,mylist` |
 | `pan_min_votes`, `pan_min_popularity` | Pan-India: the TMDB votes and popularity a Telugu, Hindi or Kannada movie needs (TMDB's popularity runs low for Indian titles: a current hit scores 5 to 12) | `20`, `2` |
 | `theme` | `auto` (dark from sunset to sunrise), `light` or `dark`; Home Settings on the TV can change it later | `auto` |
 | `disable_assistant` | Also turn off Google Assistant | `false` |
 | `hide_services` | Streaming services to leave out of the picks even when their app is on the TV (`netflix`, `prime`, `disney`, `hotstar`, `zee5`, `sonyliv`, `sunnxt`, `aha`…), comma separated; for apps the TV ships that you don't subscribe to. Google TV only | empty |
 | `hide_apps` | Apps to leave out of the shelf, All Apps and the picks, by id or name (part of it), comma separated; for apps the TV ships that can't be uninstalled, like Samsung's built-in Netflix. LG and Samsung only | empty |
 
+The keys and addresses can also be connected on the TV, from your phone: *Free My TV* → *Connected Services*. Plain `http://` works only for addresses on your home network.
+
 Changed something? Run `./build.sh` and install again. Keep `freemytv.keystore`: updates are signed with it.
+
+`./build.sh --generic` makes `FreeMyTV-generic.apk`, the one to share: it reads nothing from `config.properties` (no keys; the city, the country and the languages come from the TV, and its first setup asks) and stops if one of your keys or addresses is inside. It is signed with the same `freemytv.keystore`. If you publish it, that key signs for everyone who installs it: keep it private, back it up, and use it for every release, since without it they'd all have to uninstall to update.
 
 ### The TMDB key
 
@@ -261,7 +285,7 @@ reference (fix them by hand); the others were machine-made, and corrections from
 
 ## Privacy
 
-No accounts, no analytics, no tracking. The app talks to TMDB, Open-Meteo (with the coordinates you set, or your time zone's main city), and Binance only when `show_crypto=true`, and Watchmode only when you set a `watchmode_key`. Your settings stay on your computer and your TV.
+No accounts, no analytics, no tracking. The app talks to TMDB, Open-Meteo (with the coordinates you set, or your time zone's main city), and Binance only when `show_crypto=true`, Watchmode only when you set a `watchmode_key`, and GitHub once a day for the newest version number (the shared build; off in *Home Settings*). The services you connect get what they need to answer. Your settings stay on your computer and your TV.
 
 ## Credits
 

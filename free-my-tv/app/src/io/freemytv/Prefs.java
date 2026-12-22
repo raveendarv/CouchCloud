@@ -83,16 +83,24 @@ final class Prefs {
         if (!language().equals(before)) Ui.applyLanguage();
     }
 
+    /**
+     * A setting changed: the backup follows. Not during the first setup: it goes through the TV's ADB, whose "Allow USB
+     * debugging?" would come up in the middle of it (the switch to Free My TV asks, says why, and backs up).
+     */
+    static void changed() {
+        if (!FirstRun.OPEN.equals(sp().getString("setup", ""))) Backup.changed(app);
+    }
+
     private static void put(String key, String value) {
         sp().edit().putString(key, value).apply();
         version++;
-        Backup.changed(app);
+        changed();
     }
 
     private static void put(String key, boolean value) {
         sp().edit().putBoolean(key, value).apply();
         version++;
-        Backup.changed(app);
+        changed();
     }
 
     // MARK: - Language and units
@@ -122,12 +130,12 @@ final class Prefs {
 
     static void setTheme(String v) { put("theme", v); }
 
-    /** The home screen's tabs, ids comma separated in display order (Tabs.ALL); config.properties "tabs" until changed. */
+    /** The home screen's tabs, ids comma separated in display order (Tabs.all); config.properties "tabs" until changed. */
     static String tabs() {
         int format = sp().getInt("tabsFormat", 0);
         if (format < 3) {
             String saved = format == 2 ? sp().getString("tabs", null) : null;
-            String migrated = saved == null ? Rows.withTab(Config.TABS, "mylist") : Rows.migrateMyList(saved);
+            String migrated = saved == null ? firstTabs() : Rows.migrateMyList(saved);
             sp().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
         }
         // My library joins at the end once Jellyfin is connected; after the tabs were changed with it there, the list says it all.
@@ -137,6 +145,36 @@ final class Prefs {
     static void setTabs(String csv) {
         if (JellyfinUser.on()) sp().edit().putBoolean("tabsLibrary", true).apply();
         put("tabs", csv);
+    }
+
+    private static String firstTabs() {
+        if (!Config.GENERIC) return Rows.withTab(Config.TABS, "mylist");
+        List<String> guess = contentLanguages();
+        sp().edit().putString("contentLanguages", String.join(",", guess)).apply();   // with the tabs made from them
+        return Languages.tabs(Config.TABS, new ArrayList<>(), guess);
+    }
+
+    private static volatile String languagesCsv;   // what languagesList was read from: asked for on every tick and redraw
+    private static volatile List<String> languagesList;
+
+    /** The languages of the films and series you watch, in order; null until they are chosen (then the built-in tabs apply). */
+    static List<String> contentLanguages() {
+        String csv = app == null ? null : sp().getString("contentLanguages", null);
+        if (csv == null) return Config.GENERIC ? Languages.guess(Ui.language, Locale.getDefault().getLanguage()) : null;
+        List<String> list = languagesList;
+        if (list != null && csv.equals(languagesCsv)) return list;
+        list = java.util.Collections.unmodifiableList(Languages.parse(csv));
+        if (list.isEmpty()) return null;
+        languagesList = list;
+        languagesCsv = csv;
+        return list;
+    }
+
+    /** Never empty. The tabs follow (Languages.tabs). */
+    static void setContentLanguages(List<String> languages) {
+        String tabs = Languages.tabs(tabs(), Tabs.editable(), languages);
+        sp().edit().putString("contentLanguages", String.join(",", languages)).apply();
+        setTabs(tabs);
     }
 
     /** The Jellyfin user picked in Home Settings (its id, or its name), "" when none was. */
@@ -150,13 +188,51 @@ final class Prefs {
 
     // MARK: - City
 
-    static String city() { return sp().getString("city", Config.CITY).trim(); }
-    static String latitude() { return sp().getString("latitude", Config.LATITUDE); }
-    static String longitude() { return sp().getString("longitude", Config.LONGITUDE); }
+    // A build without a city (--generic) starts from the TV's time zone: its main city, and that city's country.
+    static String city() { return sp().getString("city", zone() == null ? Config.CITY : zone()[3]).trim(); }
+    static String latitude() { return sp().getString("latitude", zone() == null ? Config.LATITUDE : zone()[1]); }
+    static String longitude() { return sp().getString("longitude", zone() == null ? Config.LONGITUDE : zone()[2]); }
+
+    private static volatile String zoneId;
+    private static volatile String[] zoneFound;
+
+    /** The time zone's {country, latitude, longitude, city}; null in a build that has a city, or without a place's zone. */
+    private static String[] zone() {
+        if (!Config.GENERIC) return null;
+        String id = java.util.TimeZone.getDefault().getID();
+        if (!id.equals(zoneId)) {
+            zoneFound = Zones.find(id);
+            zoneId = id;
+        }
+        return zoneFound;
+    }
+
+    /** Two letters: the country of the TV's time zone (its language's, without one). */
+    static String country() {
+        String c = zone() == null ? Locale.getDefault().getCountry() : zone()[0];
+        return c.matches("[A-Z]{2}") ? c : "US";
+    }
+
+    /** The country for "what streams where": TMDB's and JustWatch's region. */
+    static String region() {
+        String v = sp().getString("region", Config.TMDB_REGION).trim().toUpperCase(Locale.ROOT);
+        return v.isEmpty() ? country() : v;
+    }
+
+    static void setRegion(String v) { put("region", v); }
+
+    private static final String EURO = "AT BE BG CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK";
+
+    /** config.properties "currency", else the region's: reais, euros, or dollars (the ones Binance has pairs in). */
+    static String currency() {
+        if (!Config.CURRENCY.trim().isEmpty()) return Config.CURRENCY.trim().toUpperCase(Locale.ROOT);
+        String c = region();
+        return c.equals("BR") ? "BRL" : EURO.contains(c) ? "EUR" : "USD";
+    }
 
     static void setCity(String name, String latitude, String longitude) {
         sp().edit().putString("city", name).putString("latitude", latitude).putString("longitude", longitude).apply();
-        Backup.changed(app);
+        changed();
         version++;
     }
 
@@ -167,6 +243,24 @@ final class Prefs {
     /** A notice when a new episode of a series you follow has aired (NewEpisodes). */
     static boolean newEpisodes() { return sp().getBoolean("newEpisodes", true); }
     static void setNewEpisodes(boolean on) { put("newEpisodes", on); }
+
+    /** Asks GitHub once a day whether there is a newer version (Updates). A build of your own: only if you turn it on. */
+    static boolean updates() { return sp().getBoolean("updates", Config.GENERIC); }
+    static void setUpdates(boolean on) { put("updates", on); }
+
+    /** The first setup (SettingsActivity) is still to be done. Decided once, before anything else is written here. */
+    static boolean setupPending() {
+        String saved = sp().getString("setup", null);
+        File files = app.getFilesDir();
+        boolean used = new File(files, Keys.FILE).exists() || new File(files, "recs").exists() || new File(files, "watching").exists()
+                || HomeMode.state(app).has("error");   // only a finished switch writes it
+        boolean pending = FirstRun.pending(saved, !sp().getAll().isEmpty(), used, !Keys.tmdb().isEmpty());
+        String now = pending ? FirstRun.OPEN : FirstRun.DONE;
+        if (!now.equals(saved)) sp().edit().putString("setup", now).apply();
+        return pending;
+    }
+
+    static void setupDone() { sp().edit().putString("setup", FirstRun.DONE).apply(); }
 
     // MARK: - Widgets and coins
 
@@ -311,7 +405,7 @@ final class Prefs {
         for (int key : KEYS) sb.append(key).append('=').append(key == keyCode ? pkg : keyApp(key)).append('\n');
         if (writeKeys(sb.toString())) {
             version++;
-            Backup.changed(app);
+            changed();
         }
     }
 }

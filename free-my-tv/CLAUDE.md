@@ -139,6 +139,12 @@ screen stays. Two ways:
 
 ## Releases
 
+This fork's Google TV release: `./build.sh --generic` (no config.properties; `Config.GENERIC`; `tools/LeakCheck.java` refuses
+an APK with a key or address of config.properties in it). `.github/workflows/release.yml` at the repo's root builds it
+with the owner's `freemytv.keystore` (secret `FREEMYTV_KEYSTORE_BASE64`) into a draft release `v<versionName>`; raise
+`versionName` and `versionCode` in `AndroidManifest.xml` first. `Updates` compares that tag with the installed version.
+The rest of this section is upstream's.
+
 TizenBrew Installer takes the first `.wgt` of the latest GitHub release, so every release carries
 `FreeMyTV-tizen.wgt`: built with `--generic` (no config.properties: no key, the city from the time zone) and signed
 with a Tizen certificate (`--sign`), which 2017-2022 TVs install as it is; on 2023+ TVs the installer signs it again
@@ -222,6 +228,11 @@ entries; its system pieces are in `PROTECTED`. USB debugging opens ADB on 5555 t
   Comments in English, short, only where the why isn't obvious.
 - Settings come from `config.properties` through the generated `out/gen/io/freemytv/Config.java` (never edit that).
   What the person changes on the TV (`Prefs`: Home Settings, Shelf, Remote Buttons) wins over those first values.
+- The tabs: `Tabs.all()`, never a fixed list. Until someone chooses "Languages you watch" (`Prefs.contentLanguages()` is null)
+  they are Tamil, English and Pan-India with the ids they always had; then one per language (`Languages.tab`). Lists,
+  rows and filters are saved by tab id, so an id never changes meaning. The region is `Prefs.region()`, asked each time.
+- The first setup shows once, on a TV with no settings, no use and no TMDB key (`FirstRun`, `Prefs.setupPending`: asked
+  before anything else writes a setting).
 - Keys and addresses come from `Keys` (config.properties, then Connected Services on the TV). The manifest allows plain http
   for the computers at home, so a request to any address that isn't a fixed https one goes through `HomeNet.check` or
   `Keys.open`.

@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Builds FreeMyTV.apk without Gradle: aapt2 -> javac -> d8 -> zipalign -> apksigner.
+# ./build.sh --generic builds FreeMyTV-generic.apk, for anyone: nothing of config.properties is read or built in.
 # Needs a JDK (17+) and the Android SDK command-line tools (build-tools 34+, platform android-34). See README.md.
 set -euo pipefail
 cd "$(dirname "$0")"
+GENERIC=false; APK=FreeMyTV.apk; CONFIG=config.properties
+case "${1:-}" in
+  "") ;;
+  --generic) GENERIC=true; APK=FreeMyTV-generic.apk; CONFIG=/dev/null ;;
+  *) echo "Usage: ./build.sh [--generic]" >&2; exit 2 ;;
+esac
 
 # --- Tools
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -21,13 +28,13 @@ KEYTOOL="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
 command -v "$JAVAC" >/dev/null 2>&1 || { echo "JDK not found. Install JDK 17 and set JAVA_HOME."; exit 1; }
 
 # --- Settings: config.properties -> Config.java
-if [ ! -f config.properties ]; then
+if ! $GENERIC && [ ! -f config.properties ]; then
   cp config.example.properties config.properties
   echo "Created config.properties: add your TMDB key and your city there (optional), then build again."
 fi
 prop() {
   local v
-  v="$(grep -E "^[[:space:]]*$1[[:space:]]*=" config.properties | tail -1 | cut -d= -f2- || true)"
+  v="$(grep -E "^[[:space:]]*$1[[:space:]]*=" "$CONFIG" | tail -1 | cut -d= -f2- || true)"
   v="$(printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr -d '"\\')"
   printf '%s' "${v:-$2}"
 }
@@ -40,6 +47,9 @@ LAT="$(number latitude 40.7128)"
 LON="$(number longitude -74.0060)"
 ASSIST=false; [ "$(prop disable_assistant false)" = "true" ] && ASSIST=true
 CRYPTO=false; [ "$(prop show_crypto true)" = "true" ] && CRYPTO=true
+# Empty = from the TV's time zone and language (Prefs); the tabs get one per language watched (Languages).
+REGION=US; CURRENCY=USD; TABS=trending,ta,en-movie,pan,other,mylist
+$GENERIC && { CRYPTO=false; REGION=; CURRENCY=; TABS=trending,other,mylist; }
 ANIMATION=false; [ "$(prop hide_animation false)" = "true" ] && ANIMATION=true
 
 rm -rf out && mkdir -p out/gen/io/freemytv out/classes
@@ -50,6 +60,7 @@ package io.freemytv;
 final class Config {
     private Config() {}
 
+    static final boolean GENERIC = $GENERIC;
     static final String TMDB_KEY = "$(prop tmdb_key '')";
     static final String WATCHMODE_KEY = "$(prop watchmode_key '')";
     static final String STREMIO_AUTH_KEY = "$(prop stremio_auth_key '')";
@@ -58,16 +69,16 @@ final class Config {
     static final String QBITTORRENT_URL = "$(prop qbittorrent_url '')";
     static final String JELLYFIN_URL = "$(prop jellyfin_url '')";
     static final String JELLYFIN_KEY = "$(prop jellyfin_key '')";
-    static final String TMDB_REGION = "$(prop tmdb_region US)";
+    static final String TMDB_REGION = "$(prop tmdb_region "$REGION")";
     static final String LATITUDE = "$LAT";
     static final String LONGITUDE = "$LON";
     static final String CITY = "$(prop city '')";
     static final String LANGUAGE = "$(prop language auto)";
-    static final String CURRENCY = "$(prop currency USD)";
+    static final String CURRENCY = "$(prop currency "$CURRENCY")";
     static final String TEMPERATURE = "$(prop temperature auto)";
     static final String THEME = "$(prop theme auto)";
     static final String TITLE = "$(prop title '')";
-    static final String TABS = "$(prop tabs 'trending,ta,en-movie,pan,other,mylist')";
+    static final String TABS = "$(prop tabs "$TABS")";
     static final int PAN_MIN_VOTES = $(number pan_min_votes 20);
     static final double PAN_MIN_POPULARITY = $(number pan_min_popularity 2);
     static final String HIDE_SERVICES = "$(prop hide_services '')";
@@ -138,5 +149,9 @@ if [ ! -f freemytv.keystore ]; then
   "$KEYTOOL" -genkeypair -keystore freemytv.keystore -alias freemytv -keyalg RSA -keysize 2048 -validity 20000 \
     -storepass freemytv -keypass freemytv -dname "CN=Free My TV" >/dev/null 2>&1
 fi
-"$BT/apksigner$BAT" sign --ks freemytv.keystore --ks-pass pass:freemytv --key-pass pass:freemytv --out FreeMyTV.apk out/aligned.apk
-echo "Built FreeMyTV.apk ($(du -h FreeMyTV.apk | cut -f1)). Install: adb install -r FreeMyTV.apk"
+"$BT/apksigner$BAT" sign --ks freemytv.keystore --ks-pass pass:freemytv --key-pass pass:freemytv --out "out/$APK" out/aligned.apk
+if $GENERIC; then   # meant to be shared: refused if anything of your own keys or addresses got in
+  "${JAVA_HOME:+$JAVA_HOME/bin/}java" tools/LeakCheck.java "out/$APK" config.properties
+fi
+mv -f "out/$APK" "$APK"
+echo "Built $APK ($(du -h "$APK" | cut -f1)). Install: adb install -r $APK"

@@ -17,6 +17,7 @@ import android.widget.TextView;
  */
 public class HomeActivity extends Activity {
     private HomeView home;
+    private static boolean setupShown;   // once per start: Home leaves it, and the app's icon goes on with it
     private int prefsVersion = Prefs.version;   // settings changed while we were away: start over
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -35,6 +36,10 @@ public class HomeActivity extends Activity {
             return;
         }
         long started = android.os.SystemClock.elapsedRealtime();
+        if (Prefs.setupPending() && !setupShown) {   // before HomeView, which writes settings of its own
+            setupShown = true;
+            startActivity(new Intent(this, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
         Ui.init(this);
         home = new HomeView(this);
         setContentView(home);

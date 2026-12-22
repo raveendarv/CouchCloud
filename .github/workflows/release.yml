@@ -1,0 +1,103 @@
+# Builds the Free My TV APK anyone can install (free-my-tv/build.sh --generic) and attaches it, with its SHA-256, to a
+# DRAFT release: nobody sees it, and no TV hears of it, until the owner publishes it on GitHub.
+#
+# Start it by hand (Actions > Release > Run workflow, on main) or by pushing a tag like v1.2. The tag is the version in
+# free-my-tv/app/AndroidManifest.xml: raise versionName and versionCode there first.
+#
+# It needs one repository secret, FREEMYTV_KEYSTORE_BASE64: the signing key, free-my-tv/freemytv.keystore, in base64
+# (macOS: base64 -i freemytv.keystore | pbcopy). TVs only take updates signed with the same key, so every release has to
+# use the same one, and without the secret this stops instead of making a new key.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: free-my-tv
+
+jobs:
+  apk:
+    name: APK for a draft release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # the draft release; only the last step gets the token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        run: |
+          version="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml)"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::No usable versionName in AndroidManifest.xml."; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but AndroidManifest.xml says $version: they have to match."
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961   # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK (build-tools 34, android-34)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$RUNNER_TEMP/sdk" \
+            "build-tools;34.0.0" "platforms;android-34" > /dev/null
+          echo "ANDROID_HOME=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - run: tools/test.sh
+
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.FREEMYTV_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::The secret FREEMYTV_KEYSTORE_BASE64 is missing. Add your freemytv.keystore, in base64, under Settings > Secrets and variables > Actions. Nothing was built: a release signed with another key could never update."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 -d > freemytv.keystore || { echo "::error::FREEMYTV_KEYSTORE_BASE64 isn't base64."; exit 1; }
+          "$JAVA_HOME/bin/keytool" -list -keystore freemytv.keystore -storepass freemytv -alias freemytv > /dev/null \
+            || { echo "::error::FREEMYTV_KEYSTORE_BASE64 isn't the keystore build.sh made (alias and password freemytv)."; exit 1; }
+
+      - name: Build and sign
+        run: |
+          ./build.sh --generic
+          sha256sum FreeMyTV-generic.apk > FreeMyTV-generic.apk.sha256
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs FreeMyTV-generic.apk | grep 'SHA-256' >> "$GITHUB_STEP_SUMMARY"
+          cat FreeMyTV-generic.apk.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f freemytv.keystore
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::There is a $TAG release (or draft) already. Raise the version, or delete the draft."
+            exit 1
+          fi
+          {
+            echo "Free My TV for Google TV and Android TV (Android 8 or newer)."
+            echo "How to install it: https://github.com/$GH_REPO/blob/main/free-my-tv/README.md#install-without-building"
+            echo
+            echo "SHA-256: \`$(cut -d' ' -f1 FreeMyTV-generic.apk.sha256)\`"
+          } > notes.md
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Free My TV ${TAG#v}" --notes-file notes.md \
+            FreeMyTV-generic.apk FreeMyTV-generic.apk.sha256

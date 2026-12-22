@@ -159,15 +159,5 @@ final class Scorer {
     }
 
     /** "ta" → "Tamil" (the languages the tabs use; others as the code). */
-    static String languageName(String code) {
-        switch (code) {
-            case "ta": return "Tamil";
-            case "ml": return "Malayalam";
-            case "te": return "Telugu";
-            case "hi": return "Hindi";
-            case "kn": return "Kannada";
-            case "en": return "English";
-            default: return code;
-        }
-    }
+    static String languageName(String code) { return Languages.name(code); }
 }
