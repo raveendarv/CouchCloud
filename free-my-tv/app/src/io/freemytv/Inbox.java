@@ -9,7 +9,7 @@ import java.util.List;
  * Plain Java (tools/test.sh).
  */
 final class Inbox {
-    static final String GOT = "got", OUT = "out", NEW = "new";
+    static final String GOT = "got", OUT = "out", NEW = "new", UPDATE = "update";   // UPDATE: a newer Free My TV, key "update:1.2"
     static final long KEEP_READ_MS = 7 * 24 * 3600_000L;
     static final int MAX = 50;
 
@@ -86,6 +86,13 @@ final class Inbox {
         out.get(0).count = count;
         out.removeIf(o -> o.kind.equals(OUT) && o.key.equals(key));
         return out;
+    }
+
+    /** Without the notices about versions that are installed by now (or older). The same list when there are none. */
+    static List<Note> withoutOldUpdates(List<Note> notes, String installed) {
+        List<Note> out = new ArrayList<>();
+        for (Note o : notes) if (!o.kind.equals(UPDATE) || Version.newer(o.key.substring(o.key.indexOf(':') + 1), installed)) out.add(o);
+        return out.size() == notes.size() ? notes : out;
     }
 
     static int unread(List<Note> notes) {

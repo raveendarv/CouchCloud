@@ -117,8 +117,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int L_INK = 0xFF1D1D1F, L_DIM = 0xFF6E6E73, L_FAINT = 0xFF8E8E93;
     private static String[] tabs;
     private static int tabsGeneration = -1;
-    /** Slots for the tabs in topFocus/topRects (the round buttons come after): Tabs.ALL at most; tabList is what shows. */
-    private static final int TABS = Tabs.ALL.length;
+    /** Slots for the tabs in topFocus/topRects (the round buttons come after): Tabs.MAX at most; tabList is what shows. */
+    private static final int TABS = Tabs.MAX;
     private List<Tabs.Tab> tabList = Tabs.enabled();
     private int tabsVersion = Prefs.version;
     private boolean tabsJellyfin = JellyfinUser.on();
@@ -245,7 +245,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 11, INFO_MAX = 10;   // New & upcoming and My list: up to 9; Trending: lists, kinds and windows; Info: tiles and pills
+    private static final int MENU_MAX = 3 + Languages.MAX, INFO_MAX = 10;   // New & upcoming and My list: two sides, all languages and each; Trending: lists, kinds and windows; Info: tiles and pills
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private final String[] menuLabels = new String[MENU_MAX];
@@ -733,9 +733,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         data = HomeData.get(a);
         recs = Recs.get(a);
         click = new Click(a);
+        tabs = null;   // static: the names of the view before, whose tabs may have been others
         shelfVisible = HomeApps.shelfVisible(a);
         ui = a.getSharedPreferences("home-ui", Context.MODE_PRIVATE);
-        inbox = Inbox.parse(ui.getString("inbox", ""), System.currentTimeMillis());   // read a week ago: gone
+        inbox = Inbox.withoutOldUpdates(Inbox.parse(ui.getString("inbox", ""), System.currentTimeMillis()), Updates.installed(a));   // read a week ago: gone
         nCount = countText();
         qSeen = Downloads.load(ui.getString("queueSeen", ""));
         tvInputs = (TvInputManager) a.getSystemService(Context.TV_INPUT_SERVICE);
@@ -1064,7 +1065,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (t.trending && Recs.rated(recs.trendingWindow())) name = Ui.tr("Top rated");   // the tab is named after the list it shows
                 if (t.other && !recs.otherWhen().isEmpty()) name = menuLabel("when:" + recs.otherWhen());   // one side only: its name
                 if (i == tab && t.trending) name += " · " + menuLabel(recs.trendingWindow());
-                if (i == tab && t.pan && !recs.panLanguage().isEmpty()) name += " · " + Ui.tr(Scorer.languageName(recs.panLanguage()));
+                if (i == tab && t.pan && !recs.panLanguage().isEmpty()) name += " · " + Ui.contentLanguage(recs.panLanguage());
                 if (i == tab && t.kind == null && !recs.tabKind(t).isEmpty()) name += " · " + menuLabel("kind:" + recs.tabKind(t));
                 if (i == tab && t.other && !recs.otherLanguage().isEmpty()) name += " · " + menuLabel("lang:" + recs.otherLanguage());
                 if (t.watchlist) {
@@ -2970,6 +2971,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 final List<String> fresh = new ArrayList<>();
                 final List<String[]> due = dueReminders();
                 final List<NewEpisodes.Notice> aired = series.notices();
+                Updates.check(c);
+                final String update = Updates.untold(c);
+                if (!update.isEmpty()) fresh.add(Ui.trf("Free My TV {version} is out", "version", update));
                 for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
                 for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
                     JSONObject o = list.optJSONObject(i);
@@ -2993,6 +2997,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     try {
                         noteEpisodes(aired);
                         for (String[] d : due) note(Inbox.OUT, d[0], d[1]);
+                        if (!update.isEmpty()) note(Inbox.UPDATE, "update:" + update, "Free My TV " + update);
                         for (String t : fresh) showToast(t, NOTE_INFO);
                     } catch (Exception e) {
                         AppLog.w("show notices: " + e);
@@ -3731,12 +3736,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * The row of a tab menu's entry: the Trending tab's lists above, movies and series under them, their windows below;
-     * the New & upcoming and My list tabs' sides above their languages; every other menu is one row.
+     * the New & upcoming and My list tabs' sides above their languages (a second row past seven); every other menu is one row.
      */
     private int menuRow(int i) {
         String a = menuActions.get(i);
         if (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG) return i;   // a drop-down: one per row
-        if (menuPills == OTHERS || menuPills == MY_LIST) return a.startsWith("lang:") ? 1 : 0;
+        if (menuPills == OTHERS || menuPills == MY_LIST) return !a.startsWith("lang:") ? 0 : i - menuActions.indexOf("lang:") < 7 ? 1 : 2;
         if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
     }
@@ -4033,7 +4038,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static String menuLabel(String action) {
-        if (action.startsWith("lang:") && action.length() > "lang:".length() && !action.equals("lang:en")) return Ui.tr(Scorer.languageName(action.substring("lang:".length())));
+        if (action.startsWith("lang:") && action.length() > "lang:".length() && !action.equals("lang:en")) return Ui.contentLanguage(action.substring("lang:".length()));
+        if (Languages.known(action)) return Ui.contentLanguage(action);   // the Pan-India tab's and Search's
         switch (action) {
             case "": return Ui.tr("All languages");
             case "all": case "r-all": return Ui.tr("All time");
@@ -4052,7 +4058,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "side:" + Recs.GOT: return Ui.tr("Recently downloaded");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
-            case "te": case "hi": case "kn": case "ml": case "ta": case "en": return Ui.tr(Scorer.languageName(action));
             case "day": return Ui.tr("Today");
             case "week": return Ui.tr("Week");
             case "month": return Ui.tr("Month");
@@ -7481,6 +7486,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Inbox.Note o = inbox.get(i);
             titles[i] = cut(o.title, dName, inner);
             String what = Inbox.GOT.equals(o.kind) ? Ui.tr("Downloaded · ready in Jellyfin")
+                    : Inbox.UPDATE.equals(o.kind) ? Ui.tr("New version · OK shows where to get it")
                     : o.episode > 0 ? newEpisodes(o.count) + " · " + Ui.trf("S{s} E{e}", "s", o.episode / 10000, "e", o.episode % 10000) : Ui.tr("Out now");
             lines[i] = cut(what + " · " + agoText(now - o.at), dMeta, inner);
         }
@@ -7632,6 +7638,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         o.readAt = System.currentTimeMillis();   // read: it goes by itself a week from now
         saveInbox();
         closeInbox(true);
+        if (Inbox.UPDATE.equals(o.kind)) {   // its QR code
+            activity.startActivity(new Intent(activity, SettingsActivity.class).putExtra("update", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return;
+        }
         final String key = o.key, title = o.title;
         final int episode = o.episode;
         LOADER.execute(() -> {
@@ -7971,11 +7981,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.move();
     }
 
-    /** "" (all), then the tabs' languages in their order. */
+    /** "" (all), then the languages this home watches. */
     private static String[] searchLanguages() {
-        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
-        out.add("");
-        for (Tabs.Tab t : Tabs.enabled()) java.util.Collections.addAll(out, t.languages);
+        List<String> out = new ArrayList<>(Tabs.languages());
+        out.add(0, "");
         return out.toArray(new String[0]);
     }
 
@@ -7992,7 +8001,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private String langLabel() {
-        return recs.searchLang.isEmpty() ? Ui.tr("All languages") : Ui.tr(Scorer.languageName(recs.searchLang));
+        return recs.searchLang.isEmpty() ? Ui.tr("All languages") : Ui.contentLanguage(recs.searchLang);
     }
 
     /** Something to clear: words in the field or results under it. */
@@ -8644,7 +8653,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 break;
             }
             case Z_TOP:
-                if (i != SEARCH_SLOT && (i >= TABS + lightButtons.size() || (i >= nTabs() && i < TABS))) return false;
+                if (i != SEARCH_SLOT && (i >= TABS + lightButtons.size() || (i >= nTabs() && i < TABS) || topRects[i].isEmpty())) return false;
                 a11yRect.set(topRects[i]);
                 dy = (i < TABS || i == SEARCH_SLOT ? heroLayer : status).getTranslationY();
                 break;
@@ -8917,6 +8926,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String[] laidOutTabs;
     private final float[] tabTextWidths = new float[TABS];
     private float lastTabRight, tabPad, tabChevronWidth;
+    private int firstTab;   // more tabs than fit: the first one in view (the others' rects are empty)
     private String emptyList = "";
     private float emptyListWidth;
     private String cardsListKey = "";
@@ -8944,9 +8954,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             textTotal += tabTextWidths[i];
         }
         tabPad = Rows.tabPad(textTotal + chevron, n, CONTENT_R * k - x, pad, 4 * k, 10 * k);
+        firstTab = Rows.firstTab(tabTextWidths, n, tab, firstTab, chevron, 2 * tabPad, 4 * k, CONTENT_R * k - x);
         lastTabRight = x;
         for (int i = 0; i < n; i++) {
             float width = tabTextWidths[i] + 2 * tabPad + (i == tab ? chevron : 0);
+            if (i < firstTab || x + width > CONTENT_R * k + 1) {   // out of view: the tab before or after it brings it in
+                topRects[i].setEmpty();
+                if (i >= firstTab) x = Float.MAX_VALUE;   // nor any after it
+                continue;
+            }
             topRects[i].set(x, tabTop, x + width, tabBottom);
             snap(topRects[i]);
             lastTabRight = topRects[i].right;
@@ -9310,6 +9326,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Bitmap skyMix;
     private int[] skyMixPx;
 
+    /** A small chevron at the end of the tabs in view: there are more that way. */
+    private void drawMoreTabs(Canvas c, float x, int dir) {
+        float d = 6 * k, cx = x + dir * 8 * k, cy = (L_TABBAR_TOP + L_TABBAR_H / 2) * k;
+        fill.setShader(null);
+        fill.setColor(tone(L_DIM, 0x99FFFFFF));
+        fill.setStrokeWidth(3 * k);
+        fill.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(cx - dir * d / 2, cy - d, cx + dir * d / 2, cy, fill);
+        c.drawLine(cx + dir * d / 2, cy, cx - dir * d / 2, cy + d, fill);
+        fill.setStrokeWidth(0);
+    }
+
     private void drawLightImage(Canvas c, Backdrop b, float alpha) {
         if (night < 0.999f || b.nightImage() == null) drawImage(c, b.lightImage(), alpha);
         if (night > 0.001f) drawImage(c, b.nightImage(), alpha * night);
@@ -9331,6 +9359,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float focus = Ui.clamp(topFocus[tab].value);
         for (int i = 0; i < nTabs(); i++) {
             RectF r = topRects[i];
+            if (r.isEmpty()) {   // more tabs than fit: the ones beside it say so
+                if (i == firstTab - 1) drawMoreTabs(c, topRects[firstTab].left, -1);
+                else if (i > firstTab && !topRects[i - 1].isEmpty()) drawMoreTabs(c, topRects[i - 1].right, 1);
+                continue;
+            }
             if (i == tab && focus < 0.99f) {   // focus elsewhere: a soft glass pill still says which tab's picks these are
                 float rr = r.height() / 2, rest = 1 - focus;
                 fill.setShader(null);

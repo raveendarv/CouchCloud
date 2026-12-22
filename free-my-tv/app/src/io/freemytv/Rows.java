@@ -33,6 +33,15 @@ final class Rows {
         ids.add(ids.indexOf(shown.get(at - 1)), id);
     }
 
+    /** The keys of `order` that `keys` has, put in that order in the slots they held; the other keys stay put. */
+    static void reorder(List<String> keys, List<String> order) {
+        List<Integer> slots = new ArrayList<>();
+        List<String> present = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) if (order.contains(keys.get(i))) slots.add(i);
+        for (String key : order) if (keys.contains(key)) present.add(key);
+        for (int i = 0; i < slots.size(); i++) keys.set(slots.get(i), present.get(i));
+    }
+
     static String migrateMyList(String saved) {
         return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
     }
@@ -70,6 +79,23 @@ final class Rows {
     static float tabPad(float textTotal, int n, float room, float pad, float gap, float minPad) {
         if (n <= 0) return pad;
         return Math.max(minPad, Math.min(pad, (room - textTotal - (n - 1) * gap) / (2 * n)));
+    }
+
+    /**
+     * The first tab in view when the tabs don't all fit in `room`: it moves only as far as it takes to show `tab` whole.
+     * `widths`: the names'; `extra`: what the selected one has more (its arrow); `around`: each one's padding; `gap`: between two.
+     */
+    static int firstTab(float[] widths, int n, int tab, int first, float extra, float around, float gap, float room) {
+        if (tabsWidth(widths, 0, n, extra, around, gap) <= room + 1) return 0;
+        first = Math.max(0, Math.min(first, tab));
+        while (first < tab && tabsWidth(widths, first, tab + 1, extra, around, gap) > room + 1) first++;
+        return first;
+    }
+
+    private static float tabsWidth(float[] widths, int from, int to, float extra, float around, float gap) {
+        float sum = extra + (to - from - 1) * gap;
+        for (int i = from; i < to; i++) sum += widths[i] + around;
+        return sum;
     }
 
     static boolean watchlistHasArt(String backdrop) {

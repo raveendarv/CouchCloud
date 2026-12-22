@@ -269,21 +269,12 @@ final class HomeApps {
                 else keys.add(Math.min(1, keys.size()), TOP_WIFI);
             }
             if (format < 3) {   // the TV-care buttons first: Turn off, Free up memory, Wi-Fi, Settings (in the slots they had)
-                reorder(keys, java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
+                Rows.reorder(keys, java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
             }
             if (format < 4) keys.remove(TOP_LIVE);   // Live TV is no longer a default (the drawer has it; Top Buttons can add it back)
             Prefs.setTopButtons(keys);
         }
         return keys;
-    }
-
-    /** The keys of `order` that `keys` has, put in that order in the slots they held; the other keys stay put. */
-    static void reorder(List<String> keys, List<String> order) {
-        List<Integer> slots = new ArrayList<>();
-        List<String> present = new ArrayList<>();
-        for (int i = 0; i < keys.size(); i++) if (order.contains(keys.get(i))) slots.add(i);
-        for (String key : order) if (keys.contains(key)) present.add(key);
-        for (int i = 0; i < slots.size(); i++) keys.set(slots.get(i), present.get(i));
     }
 
     /** The top buttons, ready to draw (0 to 3 of them). */

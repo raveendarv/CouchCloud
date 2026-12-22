@@ -92,6 +92,6 @@ final class Keys {
         checked = false;
         readAt = -1;
         Prefs.version++;
-        Backup.changed(Prefs.context());
+        Prefs.changed();
     }
 }

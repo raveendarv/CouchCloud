@@ -16,6 +16,7 @@ case "$what" in
 esac
 
 if [ "$what" = all ] || [ "$what" = android ]; then
+  ./build.sh --generic
   ./build.sh
 fi
 

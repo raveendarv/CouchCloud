@@ -15,7 +15,8 @@ python3 -I tools/recs/tests/parity.py "$out"
     app/src/io/freemytv/HomeNet.java app/src/io/freemytv/Qr.java app/src/io/freemytv/SetupServer.java app/src/io/freemytv/SetupPage.java \
     tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/JellyfinTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
     tests/java/ProfileBuilderTest.java tests/java/LayersTest.java tests/java/ProfileProcessTest.java tests/java/ProfileBuildPolicyTest.java tests/java/RelatedTest.java tests/java/EpisodesTest.java \
-    tests/java/HomeNetTest.java tests/java/QrTest.java tests/java/SetupServerTest.java
+    tests/java/HomeNetTest.java tests/java/QrTest.java tests/java/SetupServerTest.java \
+    app/src/io/freemytv/FirstRun.java app/src/io/freemytv/Zones.java app/src/io/freemytv/Languages.java app/src/io/freemytv/Version.java tests/java/FirstRunTest.java
 "$JAVA" -cp "$out" io.freemytv.ScorerTest
 "$JAVA" -cp "$out" io.freemytv.OutboxTest
 "$JAVA" -cp "$out" io.freemytv.TitlesTest
@@ -36,4 +37,5 @@ python3 -I tools/recs/tests/parity.py "$out"
 "$JAVA" -cp "$out" io.freemytv.HomeNetTest
 "$JAVA" -cp "$out" io.freemytv.QrTest
 "$JAVA" -cp "$out" io.freemytv.SetupServerTest
+"$JAVA" -cp "$out" io.freemytv.FirstRunTest
 python3 -I -m unittest discover -s tools/recs/tests -t tools/recs -p 'test_*.py'

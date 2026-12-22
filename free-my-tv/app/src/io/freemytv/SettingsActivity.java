@@ -52,8 +52,10 @@ public class SettingsActivity extends Activity {
         if (openFireHome(getIntent())) return;
         Watchdog.install(this);
         Ui.init(this);
+        boolean first = Prefs.setupPending();
         view = new SettingsView(this);
         setContentView(view);
+        if (first && !getIntent().getBooleanExtra("screensaver", false)) view.guideTo(1);
     }
 
     /**
@@ -86,6 +88,7 @@ public class SettingsActivity extends Activity {
         super.onNewIntent(intent);
         if (openFireHome(intent)) return;
         setIntent(intent);
+        if (intent.getBooleanExtra("update", false) && view != null) view.showUpdate();   // the bell's notice
     }
 
     @Override protected void onPause() {
@@ -150,9 +153,14 @@ public class SettingsActivity extends Activity {
         // order) and the selection.
         private final List<String[]> shelfRows = new ArrayList<>();
         private final List<String> shelfOrder = new ArrayList<>();
-        private boolean editingTop;
+        private boolean editingTop, editingLanguages;
         private int pickFor, pickCurrent, pickScroll;   // pickFor: the remote button (index + 1)
-        private static final int PICK_CITY = 0, PICK_LANGUAGE = -1;
+        private static final int PICK_CITY = 0, PICK_LANGUAGE = -1, PICK_REGION = -2, PICK_PLACE = -3;   // PICK_PLACE: the setup's city, right or not
+        /** The first setup's step: language, city, region, languages watched, services; 0 when it isn't running. */
+        private int guide;
+        private static final int GUIDE_STEPS = 5;
+        private String update = "";   // a newer version of the app, "" without one
+        private android.graphics.Bitmap updateCode;
         private final List<String[]> cities = new ArrayList<>();
         private String cityStatus = "";
         private final RectF tmp = new RectF(), rowRect = new RectF(), focusBox = new RectF();
@@ -177,6 +185,7 @@ public class SettingsActivity extends Activity {
                 hasWatchmode = !Keys.watchmode().isEmpty();
                 if (screen == SERVICES) readServices();
                 recs = Recs.status(getContext());
+                readUpdate();
                 boolean nowBusy = !busyText().isEmpty();
                 if (nowBusy) pendingAt = 0;
                 // A switch just ended: TalkBack reads how it went (the newest notice).
@@ -251,7 +260,7 @@ public class SettingsActivity extends Activity {
                     return at < labels.length ? labels[at] + ", " + values[at] : "";
                 }
                 case SERVICES:
-                    return Services.name(row) + ", " + serviceState(row);
+                    return row == Services.COUNT ? Ui.tr("Finish") : Services.name(row) + ", " + serviceState(row);
                 case PICKER: {
                     int at = pickScroll + row;
                     if (at >= pickLabels.size()) return "";
@@ -263,6 +272,10 @@ public class SettingsActivity extends Activity {
                     if (at >= shelfRows.size()) return "";
                     String[] app = shelfRows.get(at);
                     int place = shelfOrder.indexOf(app[0]);
+                    if (app[0].isEmpty()) return app[1];
+                    if (editingLanguages) {
+                        return app[1] + ", " + (place >= 0 ? Ui.trf("chosen, place {n}", "n", place + 1) : Ui.tr("not chosen"));
+                    }
                     if (editingTop) {
                         return app[1] + ", " + (place >= 0 ? Ui.trf("in the top buttons, place {n}", "n", place + 1)
                                 : Ui.tr("not in the top buttons"));
@@ -371,7 +384,7 @@ public class SettingsActivity extends Activity {
         private int rowCount() {
             switch (screen) {
                 case MAIN: return 8;
-                case SERVICES: return Services.COUNT;
+                case SERVICES: return Services.COUNT + (guide > 0 ? 1 : 0);   // the setup's Finish
                 case HOME_CHOICE: return 2;
                 case HOME_SETTINGS: return Math.min(SETTINGS_VISIBLE, settingLabels().length);
                 case PICKER: return Math.min(PICK_VISIBLE, pickLabels.size());
@@ -401,8 +414,16 @@ public class SettingsActivity extends Activity {
                 drawServices(c);
                 return;
             }
-            // On the left: big symbol, title, description.
             float cx = 500 * k;
+            if (screen == MAIN && updateCode != null) {   // a newer version: its page takes the symbol's place
+                float bottom = drawCode(c, updateCode, 170 * k);
+                c.drawText(Ui.trf("Free My TV {version} is out", "version", update), cx, bottom + 76 * k, title);
+                c.drawText(Ui.tr("Scan it to see what's new and get it."), cx, bottom + 124 * k, subtitle);
+                c.drawText(Ui.trf("Installed: {version}", "version", Updates.installed(getContext())), cx, bottom + 168 * k, version);
+                drawMain(c, seconds);
+                return;
+            }
+            // On the left: big symbol, title, description.
             Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
             c.drawText("Free My TV", cx, 612 * k, title);
             c.drawText(Ui.tr("Your TV's home screen and screensaver"), cx, 660 * k, subtitle);
@@ -480,7 +501,7 @@ public class SettingsActivity extends Activity {
             int count = recs.optInt("count");
             if (!hasKey) line = Ui.tr("No TMDB key yet: add it in Connected Services.");
             else if (error.equals(Recs.NO_KNOWN_APPS)) line = Ui.tr("None of the TV's streaming apps can give picks.");
-            else if (error.equals(Recs.NO_APPS)) line = Ui.trf("TMDB has none of the TV's apps for tmdb_region={region}.", "region", Recs.REGION);
+            else if (error.equals(Recs.NO_APPS)) line = Ui.trf("TMDB has none of the TV's apps for tmdb_region={region}.", "region", Prefs.region());
             else if (!error.isEmpty()) line = Ui.trf("Error: {error}.", "error", error);
             else if (count > 0) line = Ui.trf("On · {n} titles ready.", "n", count);
             else line = Ui.tr("Fetching titles…");
@@ -632,7 +653,9 @@ public class SettingsActivity extends Activity {
                     return true;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    if (down && screen == SHELF_EDIT) {
+                    if (down && guide > 0 && screen != SHELF_EDIT) {   // the languages' step has Continue: → moves one there
+                        if (e.getRepeatCount() == 0 && e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT) guideTo(guide + 1);
+                    } else if (down && screen == SHELF_EDIT) {
                         moveShelfApp(e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
                         invalidate();
                     } else if (down && (screen == HOME_SETTINGS || screen == REMOTE_KEYS)) {
@@ -656,7 +679,11 @@ public class SettingsActivity extends Activity {
                         if (e.getRepeatCount() == 0) backDown = true;
                     } else {
                         if (backDown && !e.isCanceled()) {
-                            if (screen == PICKER && (pickFor == PICK_CITY || pickFor == PICK_LANGUAGE)) {
+                            if (guide > 0) {
+                                guideTo(screen == PICKER && pickFor == PICK_CITY ? guide : guide - 1);   // the cities found: to the city's step
+                            } else if (screen == SHELF_EDIT && editingLanguages || screen == PICKER && pickFor == PICK_REGION) {
+                                backToSetting(moreRow0() + (editingLanguages ? 0 : 1));
+                            } else if (screen == PICKER && (pickFor == PICK_CITY || pickFor == PICK_LANGUAGE)) {
                                 focus = pickFor == PICK_CITY ? CITY_ROW : 0;
                                 pickScroll = 0;   // both rows are on the list's first screen
                                 screen = HOME_SETTINGS;
@@ -709,6 +736,10 @@ public class SettingsActivity extends Activity {
             for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.own() ? t.name() : t.label));
             if (alertsRow() >= 0) l.add(Ui.tr("New episode alerts"));
             if (jellyfinRow() >= 0) l.add(Ui.tr("Jellyfin user"));
+            l.add(Ui.tr("Languages you watch"));
+            l.add(Ui.tr("Country for streaming"));
+            l.add(Ui.tr("Tell me about new versions"));
+            l.add(Ui.tr("Go through the setup again"));
             return l.toArray(new String[0]);
         }
 
@@ -725,6 +756,19 @@ public class SettingsActivity extends Activity {
         /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
         private int jellyfinRow() {
             return JellyfinUser.on() && (jellyfinUsers.size() > 1 || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
+        }
+
+        /** The last rows: the languages you watch, the country, new versions, the setup again. */
+        private int moreRow0() {
+            return tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) + (jellyfinRow() >= 0 ? 1 : 0);
+        }
+
+        /** Home Settings with the focus on this row. */
+        private void backToSetting(int row) {
+            editingLanguages = false;
+            screen = HOME_SETTINGS;
+            pickScroll = Math.max(0, row - rowCount() + 1);
+            focus = row - pickScroll;
         }
 
         private final List<String[]> jellyfinUsers = new ArrayList<>();   // {id, name}
@@ -788,6 +832,10 @@ public class SettingsActivity extends Activity {
             List<String> ids = Tabs.shown(Tabs.ids(Prefs.tabs()));
             List<Tabs.Tab> offered = Tabs.offered();
             if (alertsRow() >= 0) v[alertsRow()] = onOff(Prefs.newEpisodes());
+            v[moreRow0()] = Ui.plural("plural|one:{n} language|other:{n} languages", Tabs.editable().size());
+            v[moreRow0() + 1] = countryName(Prefs.region());
+            v[moreRow0() + 2] = onOff(Prefs.updates());
+            v[moreRow0() + 3] = "";
             if (jellyfinRow() >= 0) v[jellyfinRow()] = Prefs.jellyfinUser().isEmpty() ? Ui.tr("Choose") : Prefs.jellyfinUserName();
             for (int i = tabRow0(); i < tabRow0() + offered.size(); i++) {
                 int at = ids.indexOf(offered.get(i - tabRow0()).id);
@@ -893,6 +941,13 @@ public class SettingsActivity extends Activity {
                         turnJellyfinUser(dir);
                         return;
                     }
+                    if (row >= moreRow0()) {   // OK opens the others
+                        if (row == moreRow0() + 2) {
+                            Prefs.setUpdates(!Prefs.updates());
+                            readUpdate();
+                        }
+                        return;
+                    }
                     if (row >= tabRow0()) {
                         toggleTab(row - tabRow0());
                         break;
@@ -961,7 +1016,8 @@ public class SettingsActivity extends Activity {
                 String message = error;
                 handler.post(() -> {
                     cityStatus = message;
-                    if (!result.isEmpty() && screen == HOME_SETTINGS) {
+                    if (guide == 2 && !message.isEmpty()) announceForAccessibility(message);
+                    if (!result.isEmpty() && (screen == HOME_SETTINGS || guide == 2)) {
                         cities.clear();
                         cities.addAll(result);
                         openPicker(PICK_CITY);
@@ -1109,13 +1165,9 @@ public class SettingsActivity extends Activity {
         private void drawServices(Canvas c) {
             float cx = 500 * k, y = 640 * k;
             if (setupCode != null) {
-                int side = Math.max(1, Math.round(440 * k) / setupCode.getWidth()) * setupCode.getWidth();   // whole pixels per module
-                tmp.set(Math.round(cx - side / 2f), Math.round(170 * k), 0, 0);
-                tmp.right = tmp.left + side;
-                tmp.bottom = tmp.top + side;
-                c.drawBitmap(setupCode, null, tmp, pixels);
-                c.drawText(setupAddress, cx, tmp.bottom + 56 * k, subtitle);
-                y = tmp.bottom + 92 * k;
+                float bottom = drawCode(c, setupCode, 170 * k);
+                c.drawText(setupAddress, cx, bottom + 56 * k, subtitle);
+                y = bottom + 92 * k;
             } else {
                 Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
             }
@@ -1126,6 +1178,7 @@ public class SettingsActivity extends Activity {
                 c.restore();
             }
             c.drawText(Ui.tr("Connected Services"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, listTitle);
+            drawGuideStep(c);
             for (int i = 0; i < Services.COUNT; i++) {
                 float top = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
                 rowRect.set(LIST_X * k, top, LIST_R * k, top + LIST_ROW_H * k);
@@ -1136,8 +1189,121 @@ public class SettingsActivity extends Activity {
                 c.drawText(Services.name(i), rowRect.left + 30 * k, base, rowLabel);
                 c.drawText(serviceState(i), rowRect.right - 30 * k, base, rowValue);
             }
-            float hy = (LIST_TOP + 20 + Services.COUNT * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
-            if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+            if (guide > 0) {
+                float top = (LIST_TOP + 20 + Services.COUNT * (LIST_ROW_H + LIST_ROW_GAP)) * k;
+                rowRect.set(LIST_X * k, top, LIST_R * k, top + LIST_ROW_H * k);
+                rowLabel.setColor(blend(0xF2FFFFFF, INK, drawRowBackground(c, Services.COUNT)));
+                c.drawText(Ui.tr("Finish"), rowRect.left + 30 * k, rowRect.centerY() + Ui.halfCap(rowLabel), rowLabel);
+            }
+            float hy = (LIST_TOP + 20 + rowCount() * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            if (guide > 0) {
+                if (guideText == null) {
+                    String text = Ui.tr("TMDB is a free film database: your own key from it brings the picks, their pictures and search. Everything else is optional, and Connected Services has it all later.");
+                    guideText = StaticLayout.Builder.obtain(text, 0, text.length(), notice, Math.round(780 * k)).setLineSpacing(4 * k, 1).build();
+                }
+                c.save();
+                c.translate(LIST_X * k + 30 * k, hy - 22 * k);
+                guideText.draw(c);
+                c.restore();
+            } else if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+        }
+
+        /** A QR code in the left column, about 440 px wide; returns its foot. */
+        private float drawCode(Canvas c, android.graphics.Bitmap code, float top) {
+            int side = Math.max(1, Math.round(440 * k) / code.getWidth()) * code.getWidth();   // whole pixels per module
+            tmp.set(Math.round(500 * k - side / 2f), Math.round(top), 0, 0);
+            tmp.right = tmp.left + side;
+            tmp.bottom = tmp.top + side;
+            c.drawBitmap(code, null, tmp, pixels);
+            return tmp.bottom;
+        }
+
+        // MARK: - The first setup, and a newer version
+
+        private StaticLayout guideText;   // what TMDB is, under the last step's list
+
+        /** Opens a step of the setup; before the first and past the last it is over, for good (Home Settings starts it again). */
+        void guideTo(int step) {
+            closeSetup();
+            editingLanguages = editingTop = false;
+            guide = step;
+            guideText = null;   // in the language just picked
+            pickScroll = focus = 0;
+            if (step < 1 || step > GUIDE_STEPS) {
+                guide = 0;
+                Prefs.setupDone();
+                screen = MAIN;   // on Home Screen: the switch is what comes next
+            } else if (step == 4) {
+                openLanguages();
+            } else if (step == 5) {
+                screen = SERVICES;
+                readServices();
+                if (running) openSetup();
+            } else {
+                openPicker(step == 1 ? PICK_LANGUAGE : step == 2 ? PICK_PLACE : PICK_REGION);
+            }
+            for (Spring s : pop) s.snap(0);
+            invalidate();
+            if (guide > 0) announceForAccessibility(guideStep());
+            spoken.focusMoved();
+        }
+
+        private String guideStep() {
+            return Ui.trf("Setup, step {n} of {total}", "n", guide, "total", GUIDE_STEPS);
+        }
+
+        private void drawGuideStep(Canvas c) {
+            if (guide > 0) c.drawText(guideStep(), LIST_X * k + 30 * k, (LIST_TOP - 74) * k, rowSubHint());
+        }
+
+        /** The main menu, where the newer version's code is; a setup under way stays. */
+        void showUpdate() {
+            if (guide > 0) return;
+            closeSetup();
+            editingLanguages = false;
+            screen = MAIN;
+            focus = 0;
+            invalidate();
+        }
+
+        /** Every poll: asks for the newest version when it is time, and makes its code once. */
+        private void readUpdate() {
+            final Context c = getContext().getApplicationContext();
+            Updates.check(c);
+            String now = Updates.available(c);
+            if (now.equals(update)) return;
+            update = now;
+            updateCode = now.isEmpty() ? null : qrBitmap(Updates.PAGE);
+            if (!now.isEmpty()) announceForAccessibility(Ui.trf("Free My TV {version} is out", "version", now));
+        }
+
+        /** The countries TMDB knows streaming services for. */
+        private static final String[] COUNTRIES = ("AD AE AG AL AO AR AT AU AZ BA BB BE BF BG BH BM BO BR BS BY BZ CA CD CH CI CL CM CO CR CU CV CY CZ DE DK DO DZ"
+                + " EC EE EG ES FI FJ FR GB GF GG GH GI GQ GR GT GY HK HN HR HU ID IE IL IN IQ IS IT JM JO JP KE KR KW LB LC LI LT LU LV LY MA MC MD ME MG"
+                + " MK ML MT MU MW MX MY MZ NE NG NI NL NO NZ OM PA PE PF PG PH PK PL PS PT PY QA RO RS RU SA SC SE SG SI SK SM SN SV TC TD TH TN TR TT TW"
+                + " TZ UA UG US UY VA VE XK YE ZA ZM ZW").split(" ");
+        private final List<String> countries = new ArrayList<>();   // the picker's, by name
+
+        private static String countryName(String code) {
+            return new Locale("", code).getDisplayCountry(Ui.locale());
+        }
+
+        private void openLanguages() {
+            editingLanguages = true;
+            shelfOrder.clear();
+            shelfOrder.addAll(Tabs.editable());
+            List<String[]> all = new ArrayList<>();
+            for (String code : Languages.codes()) all.add(new String[] {code, Ui.contentLanguage(code)});
+            java.text.Collator names = java.text.Collator.getInstance(Ui.locale());
+            Collections.sort(all, (a, b) -> names.compare(a[1], b[1]));
+            rebuildShelfRows(all);
+            pickScroll = 0;
+            focus = guide > 0 ? 1 : 0;   // under Continue
+            screen = SHELF_EDIT;
+        }
+
+        private int maxLanguages() {
+            return HomeApps.lowRam(getContext()) ? Languages.MAX_LOW_RAM : Languages.MAX;
         }
 
         private Paint rowSubHint() {
@@ -1157,6 +1323,7 @@ public class SettingsActivity extends Activity {
 
         private void openShelfEditor(boolean top) {
             editingTop = top;
+            editingLanguages = false;
             shelfOrder.clear();
             if (top) {
                 shelfOrder.addAll(HomeApps.topButtonKeys());
@@ -1176,10 +1343,11 @@ public class SettingsActivity extends Activity {
         /** Selected apps first, in shelf order, then the rest in the order they came. */
         private void rebuildShelfRows(List<String[]> candidates) {
             shelfRows.clear();
+            if (editingLanguages && guide > 0) shelfRows.add(new String[] {"", Ui.tr("Continue")});
             for (String pkg : shelfOrder) {
                 for (String[] cand : candidates) if (cand[0].equals(pkg)) { shelfRows.add(cand); break; }
             }
-            for (String[] cand : candidates) if (!shelfOrder.contains(cand[0])) shelfRows.add(cand);
+            for (String[] cand : candidates) if (!cand[0].isEmpty() && !shelfOrder.contains(cand[0])) shelfRows.add(cand);
         }
 
         /** Same rows after a change: keeps the focus on the app that was focused. */
@@ -1194,13 +1362,20 @@ public class SettingsActivity extends Activity {
                 focus = i - pickScroll;
                 break;
             }
-            if (editingTop) Prefs.setTopButtons(shelfOrder); else Prefs.setShelf(shelfOrder);
+            if (editingLanguages) Prefs.setContentLanguages(new ArrayList<>(shelfOrder));
+            else if (editingTop) Prefs.setTopButtons(shelfOrder); else Prefs.setShelf(shelfOrder);
         }
 
         /** OK: puts the app on the shelf (at the end) or takes it off. */
         private void toggleShelfApp() {
             String pkg = shelfRows.get(pickScroll + focus)[0];
+            if (pkg.isEmpty()) {
+                guideTo(guide + 1);
+                return;
+            }
+            if (editingLanguages && (shelfOrder.contains(pkg) ? shelfOrder.size() == 1 : shelfOrder.size() >= maxLanguages())) return;   // one stays
             if (shelfOrder.contains(pkg)) shelfOrder.remove(pkg);
+            else if (editingLanguages) shelfOrder.add(pkg);
             else if (editingTop || shelfOrder.size() < HomeApps.maxShelf(getContext())) shelfOrder.add(pkg);   // three buttons: no limit to reach
             else return;
             refreshShelfRows(pkg);
@@ -1218,15 +1393,16 @@ public class SettingsActivity extends Activity {
 
         private void drawShelfEditor(Canvas c) {
             Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
-            c.drawText(editingTop ? Ui.tr("Top Buttons") : Ui.tr("Shelf"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
+            c.drawText(editingLanguages ? Ui.tr("Languages you watch") : editingTop ? Ui.tr("Top Buttons") : Ui.tr("Shelf"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
             int rows = rowCount();
             for (int i = 0; i < rows; i++) {
                 String[] app = shelfRows.get(pickScroll + i);
+                boolean go = app[0].isEmpty();   // the setup's Continue
                 int place = shelfOrder.indexOf(app[0]);
                 float y = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
                 float f = drawRowBackground(c, i);
-                rowLabel.setColor(blend(place >= 0 ? 0xF2FFFFFF : 0x80FFFFFF, place >= 0 ? INK : 0x801C1C1E, f));
+                rowLabel.setColor(blend(place >= 0 || go ? 0xF2FFFFFF : 0x80FFFFFF, place >= 0 || go ? INK : 0x801C1C1E, f));
                 rowValue.setColor(blend(0xB3FFFFFF, 0xB31C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
                 c.drawText(TextUtils.ellipsize(app[1], new TextPaint(rowLabel), 520 * k, TextUtils.TruncateAt.END).toString(), rowRect.left + 30 * k, base, rowLabel);
@@ -1237,10 +1413,16 @@ public class SettingsActivity extends Activity {
                     Symbols.draw(getContext(), c, "check", right - cw / 2, rowRect.centerY(), 26 * k, blend(0xFFFFFFFF, INK, f));
                     right -= cw + 16 * k;
                 }
-                c.drawText(place >= 0 ? "#" + (place + 1) : Ui.tr("shelf|Off"), right, base, rowValue);
+                if (!go) c.drawText(place >= 0 ? "#" + (place + 1) : Ui.tr("shelf|Off"), right, base, rowValue);
             }
+            drawGuideStep(c);
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
             float hy = (LIST_TOP + 20 + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            if (editingLanguages) {
+                c.drawText(Ui.trf("OK adds or removes a language (up to {n}). ← → change the order.", "n", maxLanguages()), LIST_X * k + 30 * k, hy, hint);
+                c.drawText(Ui.tr("Each gets a tab, once TMDB is connected."), LIST_X * k + 30 * k, hy + 38 * k, hint);
+                return;
+            }
             if (!editingTop && HomeApps.lowRam(getContext())) {
                 c.drawText(Ui.tr("This TV has little memory, so the shelf holds fewer apps."), LIST_X * k + 30 * k, hy + 38 * k, hint);
             }
@@ -1262,6 +1444,18 @@ public class SettingsActivity extends Activity {
                     pickLabels.add(code.equals("auto") ? Ui.tr("Automatic") : Ui.languageName(code));
                 }
                 pickCurrent = java.util.Arrays.asList(choices).indexOf(Prefs.language());
+            } else if (which == PICK_PLACE) {
+                pickLabels.add(Prefs.city().isEmpty() ? Ui.tr("Not set") : Prefs.city());
+                pickLabels.add(Ui.tr("Search for another city"));
+                pickCurrent = 0;
+            } else if (which == PICK_REGION) {
+                countries.clear();
+                Collections.addAll(countries, COUNTRIES);
+                if (!countries.contains(Prefs.region())) countries.add(Prefs.region());
+                java.text.Collator names = java.text.Collator.getInstance(Ui.locale());
+                Collections.sort(countries, (a, b) -> names.compare(countryName(a), countryName(b)));
+                for (String code : countries) pickLabels.add(countryName(code));
+                pickCurrent = countries.indexOf(Prefs.region());
             } else {
                 pickLabels.addAll(appLabels);
                 pickCurrent = appPkgs.indexOf(Prefs.keyApp(Prefs.KEYS[which - 1]));
@@ -1276,7 +1470,7 @@ public class SettingsActivity extends Activity {
         /** A long list (the apps): nine rows at a time, the one in use checked. */
         private void drawPicker(Canvas c) {
             Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
-            String title = pickFor == PICK_CITY ? Ui.tr("City")
+            String title = pickFor == PICK_CITY || pickFor == PICK_PLACE ? Ui.tr("City") : pickFor == PICK_REGION ? Ui.tr("Country for streaming")
                     : pickFor == PICK_LANGUAGE ? Ui.tr("Language") : keyLabels()[pickFor - 1];
             c.drawText(title, LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
             int rows = rowCount();
@@ -1294,8 +1488,11 @@ public class SettingsActivity extends Activity {
             }
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
             float hy = (LIST_TOP + 20 + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
-            c.drawText((pickScroll + focus + 1) + " / " + pickLabels.size() + "  ·  " + Ui.tr("OK picks, Back cancels."),
-                    LIST_X * k + 30 * k, hy, hint);
+            drawGuideStep(c);
+            String help = pickFor == PICK_PLACE ? !cityStatus.isEmpty() ? cityStatus : Ui.tr("For the weather, and the sunset that turns the home screen dark.")
+                    : (pickScroll + focus + 1) + " / " + pickLabels.size() + "  ·  " + (guide > 0 ? Ui.tr("OK picks and goes on, → skips.") : Ui.tr("OK picks, Back cancels."));
+            c.drawText(help, LIST_X * k + 30 * k, hy, hint);
+            if (pickFor == PICK_PLACE) c.drawText(Ui.tr("OK picks and goes on, → skips."), LIST_X * k + 30 * k, hy + 38 * k, hint);
         }
 
         private void drawList(Canvas c) {
@@ -1353,14 +1550,37 @@ public class SettingsActivity extends Activity {
                 String[] city = cities.get(pickScroll + focus);
                 Prefs.setCity(city[1], city[2], city[3]);
                 HomeData.get(c).settingsChanged();
+                if (guide > 0) {
+                    guideTo(guide + 1);
+                    return;
+                }
                 focus = CITY_ROW;
                 pickScroll = 0;
                 screen = HOME_SETTINGS;
             } else if (screen == PICKER && pickFor == PICK_LANGUAGE) {
                 Prefs.setLanguage(languageChoices()[pickScroll + focus]);
+                if (guide > 0) {
+                    guideTo(guide + 1);
+                    return;
+                }
                 focus = 0;
                 pickScroll = 0;
                 screen = HOME_SETTINGS;
+            } else if (screen == PICKER && pickFor == PICK_PLACE) {
+                if (focus == 1) {
+                    askCity();
+                    return;
+                }
+                if (!Prefs.city().isEmpty()) Prefs.setCity(Prefs.city(), Prefs.latitude(), Prefs.longitude());   // it stays when the TV's time zone changes
+                guideTo(guide + 1);
+                return;
+            } else if (screen == PICKER && pickFor == PICK_REGION) {
+                Prefs.setRegion(countries.get(pickScroll + focus));
+                if (guide > 0) {
+                    guideTo(guide + 1);
+                    return;
+                }
+                backToSetting(moreRow0() + 1);
             } else if (screen == PICKER) {
                 int at = pickScroll + focus;
                 Prefs.setKeyApp(Prefs.KEYS[pickFor - 1], appPkgs.get(at));
@@ -1369,6 +1589,9 @@ public class SettingsActivity extends Activity {
             } else if (screen == SHELF_EDIT) {
                 toggleShelfApp();
                 invalidate();
+                return;
+            } else if (screen == SERVICES && focus == Services.COUNT) {
+                guideTo(guide + 1);
                 return;
             } else if (screen == SERVICES) {
                 if (setup == null) openSetup();
@@ -1384,6 +1607,13 @@ public class SettingsActivity extends Activity {
             } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0() && pickScroll + focus < tabRow0() + Tabs.offered().size()) {
                 moveTabUp(pickScroll + focus - tabRow0());
                 invalidate();
+                return;
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == moreRow0()) {
+                openLanguages();
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == moreRow0() + 1) {
+                openPicker(PICK_REGION);
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == moreRow0() + 3) {
+                guideTo(1);
                 return;
             } else if (screen == HOME_SETTINGS && pickScroll + focus == PHOTOS_ROW) {
                 askRemovePhotos();

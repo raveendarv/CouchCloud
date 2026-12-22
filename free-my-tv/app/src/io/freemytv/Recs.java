@@ -97,7 +97,7 @@ final class Recs {
         String elsewhere;       // the service it streams on (subscription, free or with ads) when none of the TV's apps has it
         String rentOn;          // the store it can be rented or bought from, when it streams nowhere (the Others tab says "Rent on …")
         boolean other;          // New & upcoming tab: not out yet (window = SOON); the card opens the info page
-        long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in REGION (TMDB release_dates), 0 = unknown
+        long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in the region (TMDB release_dates), 0 = unknown
 
         boolean upcoming() { return other && SOON.equals(window); }
         boolean art;            // the backdrop is key art with the title on it: the wide card is cut around its middle, not around faces
@@ -202,9 +202,7 @@ final class Recs {
         SERVICE_NAME.put("crunchyroll", "Crunchyroll");
         SERVICE_NAME.put("oneplay", "Oneplay");
     }
-    /** Country for "what streams where" (config.properties "tmdb_region", e.g. US, GB, BR). */
-    static final String REGION = Config.TMDB_REGION.trim().toUpperCase(Locale.ROOT);
-    /** The errors the settings say in words: TMDB lists none of the TV's apps in REGION, or the TV has none we know. */
+    /** The errors the settings say in words: TMDB lists none of the TV's apps in your region, or the TV has none we know. */
     static final String NO_APPS = "none of the TV's streaming services are on TMDB";
     static final String NO_KNOWN_APPS = "none of the TV's streaming apps can give picks";
 
@@ -286,6 +284,43 @@ final class Recs {
             myListFailedAt.clear();
             syncSoon();
         }
+    }
+
+    /**
+     * Another country (picked on the TV, or built in): the titles' services, links, ages and dates were the old one's, so
+     * the lists, rows and links go. What you rated, what was shown and the pictures stay.
+     */
+    private void checkRegion() {
+        String now = Prefs.region(), before = cache.getString("region", null);
+        if (now.equals(before)) return;
+        SharedPreferences.Editor e = cache.edit().putString("region", now);
+        if (before != null) {   // not the first start with this version: its lists were made for the region it was built with
+            for (String k : cache.getAll().keySet()) if (k.matches("lists|(row|lk|jwn|sc|listAt):.*")) e.remove(k);
+            lists.clear();
+            listAts.clear();
+            fetchedAt.clear();
+            ranked.clear();
+            synchronized (rowLock) { rows.clear(); }
+            synchronized (episodeLinks) { episodeLinks.clear(); }
+            synchronized (related) { related.clear(); }
+            dry.clear();
+            low.clear();
+            failed.clear();
+            linkRetryAt = failedAt = 0;
+        }
+        e.apply();
+    }
+
+    /** Other languages to watch: the rows that mix them start over, so a new one shows now and not an hour from now. */
+    private void checkLanguages() {
+        if (!searchLang.isEmpty() && !Tabs.languages().contains(searchLang)) searchLang = "";
+        List<String> chosen = Prefs.contentLanguages();
+        String now = chosen == null ? "" : String.join(",", chosen);
+        if (now.equals(cache.getString("languages", ""))) return;
+        SharedPreferences.Editor e = cache.edit().putString("languages", now);
+        for (String k : cache.getAll().keySet()) if (k.startsWith("row:other|") || k.startsWith("row:pan|")) e.remove(k);
+        e.apply();
+        synchronized (rowLock) { rows.keySet().removeIf(k -> k.startsWith("other|") || k.startsWith("pan|")); }
     }
 
     private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
@@ -480,7 +515,7 @@ final class Recs {
 
     private List<Pick> all() {
         List<Pick> out = new ArrayList<>();
-        for (Tabs.Tab t : Tabs.ALL) {
+        for (Tabs.Tab t : Tabs.all()) {
             List<Pick> l = lists.get(listKey(t));
             if (l != null) for (Pick p : l) if (p.id > 0) out.add(p);   // a home video stays in its tab: not on the screensaver, nor in the profile
         }
@@ -573,6 +608,7 @@ final class Recs {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
+            if ((tab.other || tab.pan) && !Arrays.asList(tab.languages).contains(p.lang)) continue;   // a language no longer watched
             if (tab.other && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;
             if (tab.other && !when.isEmpty() && !when.equals(p.window)) continue;
             if (downloads && !Rows.watchlistHasArt(p.backdrop)) continue;
@@ -1127,6 +1163,8 @@ final class Recs {
         libraryChanged();
         profileJob.consider(context, this);
         if (fetching) return;
+        checkRegion();
+        checkLanguages();
         long now = System.currentTimeMillis();
         // Your TMDB account: what you did here that TMDB hasn't got (the outbox's own backoff says when), and the pull of
         // what you rated and want to watch, every 6 hours.
@@ -1526,7 +1564,7 @@ final class Recs {
 
     /** The Pan-India tab's language filter: a TMDB code ("te") or "" for all of them. Kept across restarts. */
     String panLanguage() {
-        return cache.getString("panLanguage", "");
+        return Tabs.filter("pan", cache.getString("panLanguage", ""));
     }
 
     void setPanLanguage(String language) {
@@ -1659,7 +1697,7 @@ final class Recs {
 
     /** The New & upcoming tab's language filter: a TMDB code ("ta") or "" for all of them. Kept across restarts. */
     String otherLanguage() {
-        return cache.getString("otherLanguage", "");
+        return Tabs.filter("other", cache.getString("otherLanguage", ""));
     }
 
     void setOtherLanguage(String language) {
@@ -1685,7 +1723,7 @@ final class Recs {
     }
 
     String listLanguage() {
-        return cache.getString("listLanguage", "");
+        return Tabs.filter("other", cache.getString("listLanguage", ""));   // My list offers the same ones
     }
 
     void setListLanguage(String language) {
@@ -2054,7 +2092,7 @@ final class Recs {
             parts.add(Ui.trf("Released {date}", "date", shortDate(p.releasedAt)));
         }
         JSONObject wp = o.optJSONObject("watch/providers");
-        JSONObject br = wp == null ? null : wp.optJSONObject("results") == null ? null : wp.optJSONObject("results").optJSONObject(REGION);
+        JSONObject br = wp == null ? null : wp.optJSONObject("results") == null ? null : wp.optJSONObject("results").optJSONObject(Prefs.region());
         p.alts.clear();
         p.elsewhere = p.rentOn = null;
         for (String offer : new String[] {"flatrate", "free", "ads", "rent", "buy"}) {
@@ -2141,7 +2179,7 @@ final class Recs {
             JSONObject r = results.optJSONObject(i);
             if (r == null) continue;
             String country = r.optString("iso_3166_1");
-            int rank = country.equals(REGION) ? 3 : country.equals("US") ? 2 : 1;
+            int rank = country.equals(Prefs.region()) ? 3 : country.equals("US") ? 2 : 1;
             if (rank < bestRank) continue;
             long cinemas = 0, digital = 0;
             JSONArray dates = r.optJSONArray("release_dates");
@@ -2178,7 +2216,7 @@ final class Recs {
                 rating = r.optString("rating", "");
             }
             if (rating.isEmpty()) continue;
-            if (country.equals(REGION)) home = rating;
+            if (country.equals(Prefs.region())) home = rating;
             else if (country.equals("US")) us = rating;
         }
         return home.isEmpty() ? us : home;
@@ -2267,7 +2305,7 @@ final class Recs {
         long now = System.currentTimeMillis();
         Map<String, Double> nudges = Feedback.nudges(context, now);
         Set<String> hidden = Account.seen(context), watchlist = Account.watchlist(context);
-        for (Tabs.Tab t : Tabs.ALL) {
+        for (Tabs.Tab t : Tabs.all()) {
             if (t.own()) continue;
             List<Pick> l = lists.get(t.id);
             if (l == null) continue;
@@ -2473,7 +2511,9 @@ final class Recs {
     private final Map<String, long[]> installedCache = new ConcurrentHashMap<>();   // package → {when asked, 1 = installed}
 
     private long sourceStamp() {
-        long stamp = (Keys.tmdb().hashCode() * 31L + REGION.hashCode()) * 31L + (Config.HIDE_ANIMATION ? 1 : 0);
+        long stamp = (Keys.tmdb().hashCode() * 31L + Prefs.region().hashCode()) * 31L + (Config.HIDE_ANIMATION ? 1 : 0);
+        List<String> languages = Prefs.contentLanguages();
+        if (languages != null) stamp = stamp * 31L + new HashSet<>(languages).hashCode();   // their order doesn't matter
         for (String[] service : SERVICES) stamp = stamp * 31L + (installed(service[2]) ? service[2].hashCode() : 0);
         return stamp;
     }
@@ -2592,7 +2632,7 @@ final class Recs {
      * A new title TMDB has no streaming data for yet (Indian releases, mostly): JustWatch's flat-rate and free offers on the
      * TV's installed apps give it a service and a link. A "no" is remembered for a day.
      */
-    /** Out already, and TMDB lists no service for it in REGION (not even one the TV lacks, or a rental): JustWatch may know one. */
+    /** Out already, and TMDB lists no service for it in the region (not even one the TV lacks, or a rental): JustWatch may know one. */
     private static boolean noService(Pick p) {
         long now = System.currentTimeMillis();
         return p.id > 0 && p.detailed && p.app == null && p.elsewhere == null && p.rentOn == null
@@ -2678,7 +2718,7 @@ final class Recs {
     private Map<String, String> justwatchLinks(Pick p, List<String> apps) throws IOException, org.json.JSONException {
         Map<String, String> out = new HashMap<>();
         JSONObject body = new JSONObject().put("query", JW_QUERY)
-                .put("variables", new JSONObject().put("country", REGION).put("language", "en").put("q", p.title));
+                .put("variables", new JSONObject().put("country", Prefs.region()).put("language", "en").put("q", p.title));
         JSONObject res = post(JUSTWATCH, body.toString());
         if (res.has("errors")) throw new IOException("JustWatch: " + res.getJSONArray("errors").optJSONObject(0).optString("message"));
         JSONObject data = res.optJSONObject("data");
@@ -2752,7 +2792,7 @@ final class Recs {
         JSONArray found = new JSONObject(watchmode("/search/?search_field=tmdb_" + p.kind + "_id&search_value=" + p.id))
                 .optJSONArray("title_results");
         if (found == null || found.length() == 0) return out;
-        JSONArray sources = new JSONArray(watchmode("/title/" + found.getJSONObject(0).getInt("id") + "/sources/?regions=" + REGION));
+        JSONArray sources = new JSONArray(watchmode("/title/" + found.getJSONObject(0).getInt("id") + "/sources/?regions=" + Prefs.region()));
         for (int i = 0; i < sources.length(); i++) {
             JSONObject src = sources.getJSONObject(i);
             String app = serviceOf(src.optString("name"), apps);
@@ -2833,7 +2873,7 @@ final class Recs {
     // MARK: - Images (TMDB originals on disk, enough for every tab's whole list; this hour's kept ready in memory)
 
     /** Every tab's 24 and some room: about 200 KB each at w1280 (a 1080p TV), so the screensaver's rounds don't download again. */
-    private static final int IMAGES_ON_DISK = Tabs.ALL.length * LIST_SIZE + ROW_MAX + 8;
+    private static int imagesOnDisk() { return Math.max(7, Tabs.enabled().size()) * LIST_SIZE + ROW_MAX + 8; }
 
     /** Synchronized: the fetch job (io) and an image build (imageIo) may want the same file; the second finds it there. */
     private void download(Pick p) throws IOException {
@@ -2979,9 +3019,9 @@ final class Recs {
             if (parts[i].lastModified() < stale) parts[i].delete();
         }
         File[] files = dir.listFiles((d, name) -> !name.endsWith(".part"));
-        if (files == null || files.length <= IMAGES_ON_DISK) return;
+        if (files == null || files.length <= imagesOnDisk()) return;
         Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        for (int i = 0; i < files.length - IMAGES_ON_DISK; i++) {
+        for (int i = 0; i < files.length - imagesOnDisk(); i++) {
             //noinspection ResultOfMethodCallIgnored
             files[i].delete();
         }
@@ -3040,8 +3080,7 @@ final class Recs {
                 String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
                 List<Future<JSONObject>> pages = askPages(q, kinds, SEARCH_PAGES);
                 Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
-                Set<String> yours = new HashSet<>();   // the tabs' languages: what this home watches
-                for (Tabs.Tab t : Tabs.enabled()) yours.addAll(Arrays.asList(t.languages));
+                Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
                 Map<String, Pick> found = new LinkedHashMap<>();
                 Exception failed = null;
                 int answered = 0;
@@ -3623,7 +3662,7 @@ final class Recs {
     private Map<String, String> fetchEpisodeLinks(Pick p) throws IOException, org.json.JSONException {
         List<String> apps = servicesOf(p);
         JSONObject body = new JSONObject().put("query", JW_EPISODES)
-                .put("variables", new JSONObject().put("country", REGION).put("language", "en").put("q", p.title));
+                .put("variables", new JSONObject().put("country", Prefs.region()).put("language", "en").put("q", p.title));
         JSONObject res = post(JUSTWATCH, body.toString());
         if (res.has("errors") && res.getJSONArray("errors").optJSONObject(0).optString("message").contains("complexity")) {
             // A long-running show (Rick and Morty: 9 seasons) times 6 titles is more than JustWatch answers: the first 2 then

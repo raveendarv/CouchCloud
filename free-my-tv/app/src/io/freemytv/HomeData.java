@@ -30,18 +30,17 @@ import java.util.concurrent.Executors;
 /**
  * Optional crypto prices (Binance, every 5 min) and weather/sunrise/sunset (Open-Meteo, every 30 min), cached
  * so the screen opens with numbers. Only fetched while the home screen or the screensaver is visible (the screen asks).
- * Neither source needs a key. Location and currency come from config.properties.
+ * Neither source needs a key. Location and currency come from Prefs.
  */
 final class HomeData {
     static final String[] COINS = {"BTC", "ETH", "SOL", "USDT"};
     static final String[] COIN_NAMES = {"Bitcoin", "Ethereum", "Solana", "Dollar"};
-    private static final String CURRENCY = Config.CURRENCY.trim().toUpperCase(Locale.ROOT);
     /** Binance has no pairs in some currencies (INR...) and then refuses the whole request: prices go in dollars instead. */
     private static volatile boolean inDollars;
 
     /** Binance quotes dollars as USDT. */
     private static String quote() {
-        return CURRENCY.equals("USD") || inDollars ? "USDT" : CURRENCY;
+        return Prefs.currency().equals("USD") || inDollars ? "USDT" : Prefs.currency();
     }
     private static final String WEATHER_QUERY = "&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
             + "&hourly=temperature_2m,weather_code,is_day&timezone=auto&forecast_days=2";
@@ -73,7 +72,7 @@ final class HomeData {
         int n = 0;
         int[] tmp = new int[COINS.length];
         // The dollar only in reais, not in dollars: USDTUSDT isn't a pair, and Binance would refuse the whole request.
-        for (int i = 0; i < COINS.length; i++) if (Prefs.coin(i) && (i < 3 || CURRENCY.equals("BRL") && !dollars)) tmp[n++] = i;
+        for (int i = 0; i < COINS.length; i++) if (Prefs.coin(i) && (i < 3 || Prefs.currency().equals("BRL") && !dollars)) tmp[n++] = i;
         a = java.util.Arrays.copyOf(tmp, n);
         activeCoins = a;
         activeVersion = Prefs.version;
@@ -155,7 +154,7 @@ final class HomeData {
 
     private HomeData(Context c) {
         cache = c.getSharedPreferences("homedata", Context.MODE_PRIVATE);
-        inDollars = CURRENCY.equals(cache.getString("dollarsFor", ""));
+        inDollars = Prefs.currency().equals(cache.getString("dollarsFor", ""));
         try {
             if (Prefs.quotes()) {
                 String p = cache.getString("prices", null);
@@ -187,10 +186,10 @@ final class HomeData {
                     try {
                         body = getPrices();
                     } catch (IOException e) {
-                        if (inDollars || CURRENCY.equals("USD") || !"HTTP 400".equals(e.getMessage())) throw e;
+                        if (inDollars || Prefs.currency().equals("USD") || !"HTTP 400".equals(e.getMessage())) throw e;
                         inDollars = true;
-                        cache.edit().putString("dollarsFor", CURRENCY).apply();
-                        AppLog.w("prices: Binance has no " + CURRENCY + " pairs, using dollars");
+                        cache.edit().putString("dollarsFor", Prefs.currency()).apply();
+                        AppLog.w("prices: Binance has no " + Prefs.currency() + " pairs, using dollars");
                         body = getPrices();
                     }
                     parsePrices(body);
@@ -411,13 +410,13 @@ final class HomeData {
     }
 
     private static String currencySymbol() {
-        switch (inDollars ? "USD" : CURRENCY) {
+        switch (inDollars ? "USD" : Prefs.currency()) {
             case "USD": return "$";
             case "BRL": return "R$ ";
             case "EUR": return "€";
             case "GBP": return "£";
             case "JPY": return "¥";
-            default: return CURRENCY + " ";
+            default: return Prefs.currency() + " ";
         }
     }
 
@@ -431,7 +430,7 @@ final class HomeData {
         String unit = Prefs.temperature();
         if (unit.equals("F")) return true;
         if (unit.equals("C")) return false;
-        return "US".equals(Locale.getDefault().getCountry());
+        return "US".equals(Config.GENERIC ? Prefs.country() : Locale.getDefault().getCountry());
     }
 
     /** "+1.2%" / "−0.8%" (a real minus sign); "+1,2 %" in the languages that space the percent sign. */
