@@ -4784,8 +4784,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (down) {
-                    int next = relIndex[relRow] + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
-                    if (next >= 0 && next < relPicks[relRow].size()) {   // no wrap: the row ends
+                    int n = relPicks[relRow].size(), next = relIndex[relRow] + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                    // A new press past an end goes round to the other end; a held key stops there (as the episodes' list).
+                    if (n > 1 && e.getRepeatCount() == 0) next = (next + n) % n;
+                    if (next >= 0 && next < n) {
                         relIndex[relRow] = next;
                         relOpening = null;
                         aimRel(false);
