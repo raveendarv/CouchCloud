@@ -487,7 +487,7 @@ public class SettingsActivity extends Activity {
             c.drawText(TextUtils.ellipsize(line, notice, 790 * k, TextUtils.TruncateAt.END).toString(), x, y + 42 * k, notice);
             version.setTextAlign(Paint.Align.LEFT);
             c.drawText(Ui.tr("This product uses the TMDB API but is not endorsed or certified by TMDB."), x, y + 78 * k, version);
-            c.drawText(Config.WATCHMODE_KEY.trim().isEmpty() ? Ui.tr("Links to the titles by JustWatch.") : Ui.tr("Links to the titles by JustWatch and Watchmode."), x, y + 108 * k, version);
+            c.drawText(Keys.watchmode().isEmpty() ? Ui.tr("Links to the titles by JustWatch.") : Ui.tr("Links to the titles by JustWatch and Watchmode."), x, y + 108 * k, version);
             version.setTextAlign(Paint.Align.CENTER);
             return y + 108 * k;
         }

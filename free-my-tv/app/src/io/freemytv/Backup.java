@@ -24,7 +24,7 @@ final class Backup {
     /** Relative to the app's data folder. Not the caches, photos or the ADB key (a new one is approved after a clear). */
     private static final String[] FILES = {
             "files/recs/tmdb-token", "files/recs/profile.json", "files/recs/outbox.json", "files/recs/feedback.json",
-            "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", STATE, "files/remote-keys.txt",
+            "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", STATE, "files/remote-keys.txt", "files/keys.properties",
             "files/watching/sessions.json", "files/watching/stremio.json", "files/watching/hidden.json",
             "files/watching/launched.json", "shared_prefs/settings.xml", "shared_prefs/home-ui.xml",
     };

@@ -364,7 +364,7 @@ final class Recs {
     void removeListener(Listener l) { listeners.remove(l); }
 
     static boolean hasKey(Context c) {
-        return !Config.TMDB_KEY.trim().isEmpty();
+        return !Keys.tmdb().isEmpty();
     }
 
     /** Last fetch, for the settings screen: {count, error, at}. Written by the home screen (another process). */
@@ -1595,7 +1595,7 @@ final class Recs {
 
     /** Radarr's address and key are in config.properties. */
     static boolean radarrSetUp() {
-        return !Config.RADARR_URL.trim().isEmpty() && !Config.RADARR_KEY.trim().isEmpty();
+        return !Keys.radarrUrl().isEmpty() && !Keys.radarr().isEmpty();
     }
 
     /** Set up and answering: what the Download pill, the Jellyfin tile and "Recently downloaded" need. */
@@ -1722,7 +1722,7 @@ final class Recs {
         Map<Integer, Pick> known = new HashMap<>();
         List<Pick> old = lists.get(listId);
         if (old != null) for (Pick p : old) if (p.detailed && Rows.watchlistHasArt(p.backdrop)) known.put(p.id, p);
-        for (int id : Radarr.downloaded(Config.RADARR_URL, Config.RADARR_KEY, DOWNLOADED_MAX)) {
+        for (int id : Radarr.downloaded(Keys.radarrUrl(), Keys.radarr(), DOWNLOADED_MAX)) {
             try {
                 JSONObject o = get("/movie/" + id + "?language=" + lang());
                 String backdrop = o.optString("backdrop_path", "");
@@ -2360,7 +2360,7 @@ final class Recs {
     private final Map<String, long[]> installedCache = new ConcurrentHashMap<>();   // package → {when asked, 1 = installed}
 
     private long sourceStamp() {
-        long stamp = (Config.TMDB_KEY.hashCode() * 31L + REGION.hashCode()) * 31L + (Config.HIDE_ANIMATION ? 1 : 0);
+        long stamp = (Keys.tmdb().hashCode() * 31L + REGION.hashCode()) * 31L + (Config.HIDE_ANIMATION ? 1 : 0);
         for (String[] service : SERVICES) stamp = stamp * 31L + (installed(service[2]) ? service[2].hashCode() : 0);
         return stamp;
     }
@@ -2415,7 +2415,7 @@ final class Recs {
 
     /** Watchmode: a key is set and it hasn't refused it (a refused key isn't tried again until it changes). */
     private boolean watchmodeOn() {
-        String key = Config.WATCHMODE_KEY.trim();
+        String key = Keys.watchmode();
         return !key.isEmpty() && cache.getInt("wm:refused", 0) != key.hashCode();
     }
 
@@ -2456,7 +2456,7 @@ final class Recs {
                 }
             } catch (Exception e) {
                 if ("Watchmode returned HTTP 401".equals(e.getMessage())) {
-                    cache.edit().putInt("wm:refused", Config.WATCHMODE_KEY.trim().hashCode()).apply();
+                    cache.edit().putInt("wm:refused", Keys.watchmode().hashCode()).apply();
                 }
                 linkRetryAt = System.currentTimeMillis() + 10 * 60_000L;   // quota or network: not again right away
                 AppLog.w("watchmode: " + e.getMessage());
@@ -2653,7 +2653,7 @@ final class Recs {
 
     private static String watchmode(String path) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL("https://api.watchmode.com/v1" + path + (path.contains("?") ? "&" : "?")
-                + "apiKey=" + URLEncoder.encode(Config.WATCHMODE_KEY.trim(), "UTF-8")).openConnection();
+                + "apiKey=" + URLEncoder.encode(Keys.watchmode(), "UTF-8")).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(10000);
         try {
@@ -2708,7 +2708,7 @@ final class Recs {
     }
 
     private String readKey() {
-        String key = Config.TMDB_KEY.trim();
+        String key = Keys.tmdb();
         return key.isEmpty() ? null : key;
     }
 
@@ -3135,7 +3135,7 @@ final class Recs {
 
     /** `p`'s rows if they are in (else null: asked in the background, the listeners hear; a failure waits a minute). */
     InfoRows related(Pick p) {
-        if (p == null || p.id <= 0 || Config.TMDB_KEY.trim().isEmpty()) return null;
+        if (p == null || p.id <= 0 || Keys.tmdb().isEmpty()) return null;
         final String k = key(p);
         synchronized (related) {
             InfoRows r = related.get(k);
@@ -3376,7 +3376,7 @@ final class Recs {
 
     /** A season's episodes if they are in (else null: asked in the background, the listeners hear; a failure waits a minute). */
     List<Episode> episodes(Pick p, final int season) {
-        if (p == null || p.id <= 0 || Config.TMDB_KEY.trim().isEmpty()) return null;
+        if (p == null || p.id <= 0 || Keys.tmdb().isEmpty()) return null;
         final int id = p.id;
         final String k = id + ":" + season;
         synchronized (seasons) {

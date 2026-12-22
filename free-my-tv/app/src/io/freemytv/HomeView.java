@@ -4543,14 +4543,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Radarr has the movie's file and Jellyfin is on the TV: a Jellyfin tile leads "Watch on". */
     private void checkLibrary(final Recs.Pick p) {
         if (infoActions.contains(JELLYFIN) || HomeApps.launchIntent(activity.getPackageManager(), JELLYFIN_PKG) == null) return;
-        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim();
+        final String base = Keys.radarrUrl(), key = Keys.radarr();
         final int id = p.id;
         DOWNLOADS.execute(() -> {
             boolean has;
             try {
                 has = Radarr.library(base, key, id).hasFile;
                 // Radarr notices a deleted file only at its next disk scan; Jellyfin at once, and Jellyfin is what plays it
-                String jBase = Config.JELLYFIN_URL.trim(), jKey = Config.JELLYFIN_KEY.trim();
+                String jBase = Keys.jellyfinUrl(), jKey = Keys.jellyfin();
                 if (has && !jBase.isEmpty() && !jKey.isEmpty()) has = Radarr.jellyfinItem(jBase, jKey, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null;
             } catch (Throwable t) {
                 has = false;
@@ -4581,7 +4581,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** The movie in Jellyfin's app: on its own page when Jellyfin's address and key are set, else the app. */
     private void openJellyfin(final Recs.Pick p, RectF from) {
         final int x = Math.round(from.left), y = Math.round(from.top), fw = Math.round(from.width()), fh = Math.round(from.height());
-        final String base = Config.JELLYFIN_URL.trim(), key = Config.JELLYFIN_KEY.trim(), title = p.title == null ? "" : p.title;
+        final String base = Keys.jellyfinUrl(), key = Keys.jellyfin(), title = p.title == null ? "" : p.title;
         final int id = p.id, year = p.year;
         final String imdb = p.imdbId;
         if (base.isEmpty() || key.isEmpty()) {
@@ -6301,7 +6301,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dlScroll.snap(0);
         layoutDownload();
         final int session = dlSession;
-        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), title = dlTitle;
+        final String base = Keys.radarrUrl(), key = Keys.radarr(), title = dlTitle;
         final int id = dlMovie, year = dlYear;
         final Radarr.Cancel search = new Radarr.Cancel();
         dlSearch = search;
@@ -6482,7 +6482,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!dlOpen || dlState != D_LIST || dlSending || dlOnFilter || dlIndex >= dlItems.size()) return;
         final Releases.Row row = dlItems.get(dlIndex).row;
         final int session = dlSession;
-        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
+        final String base = Keys.radarrUrl(), key = Keys.radarr(), qbit = Keys.qbittorrentUrl();
         final Downloads.Item replace = dlReplace;
         // Short enough for a notice: the movie, what the release is, its size (a scene name ran off the screen).
         StringBuilder what = new StringBuilder(dlTitle);
@@ -6817,7 +6817,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         qAt = SystemClock.uptimeMillis();
         final int session = qSession;
         final List<Downloads.Item> before = qSeen;
-        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
+        final String base = Keys.radarrUrl(), key = Keys.radarr(), qbit = Keys.qbittorrentUrl();
         DOWNLOADS.execute(() -> {
             Radarr.Result r;
             try {
@@ -7112,7 +7112,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** What OK on a download offers; `confirm`: the step after Remove, the safe answer first. */
     private void fillQMenu(boolean confirm) {
         Downloads.Item it = qMenuItem;
-        boolean pausable = !Config.QBITTORRENT_URL.trim().isEmpty() && it.inClient && it.transferring();
+        boolean pausable = !Keys.qbittorrentUrl().isEmpty() && it.inClient && it.transferring();
         qConfirm = confirm;
         qActions.clear();
         qLabels.clear();
@@ -7171,7 +7171,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             it.speed = it.secondsLeft = -1;
         }
         layoutQueue();
-        final String base = Config.RADARR_URL.trim(), key = Config.RADARR_KEY.trim(), qbit = Config.QBITTORRENT_URL.trim();
+        final String base = Keys.radarrUrl(), key = Keys.radarr(), qbit = Keys.qbittorrentUrl();
         DOWNLOADS.execute(() -> {
             Radarr.Result r;
             try {

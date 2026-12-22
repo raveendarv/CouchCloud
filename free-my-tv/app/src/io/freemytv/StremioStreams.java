@@ -119,7 +119,7 @@ final class StremioStreams {
     private static synchronized List<Object[]> addons() throws IOException, JSONException {
         long now = System.currentTimeMillis();
         if (addons != null && now - addonsAt < ADDONS_FOR && now >= addonsAt) return addons;
-        String key = Config.STREMIO_AUTH_KEY.trim();
+        String key = Keys.stremio();
         if (key.isEmpty()) throw new IOException("no Stremio key (tools/stremio_login.py)");
         JSONObject reply = Watching.postJson("https://api.strem.io/api/addonCollectionGet",
                 new JSONObject().put("type", "AddonCollectionGet").put("authKey", key).put("update", true));

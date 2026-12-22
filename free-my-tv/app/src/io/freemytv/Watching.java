@@ -337,7 +337,7 @@ final class Watching {
 
     private static boolean needsLookup(Entry e) {
         return e.art == null && e.artUrl == null && e.pickBackdrop == null && !Titles.queries(e.show, e.title).isEmpty()
-                && !e.pkg.contains("youtube") && !Config.TMDB_KEY.trim().isEmpty();
+                && !e.pkg.contains("youtube") && !Keys.tmdb().isEmpty();
     }
 
     /** JioHotstar names an episode, never its show; its stream's address carries the show's id, which JustWatch's links carry too. */
@@ -573,7 +573,7 @@ final class Watching {
     // MARK: - Stremio's account
 
     static boolean hasStremioAccount() {
-        return !Config.STREMIO_AUTH_KEY.trim().isEmpty();
+        return !Keys.stremio().isEmpty();
     }
 
     String stremioError() { return stremioError; }
@@ -611,7 +611,7 @@ final class Watching {
 
     /** Stremio's library items with a position (what its own Continue Watching shows), newest first. */
     private List<Entry> fetchStremio() throws IOException, JSONException {
-        JSONObject body = new JSONObject().put("authKey", Config.STREMIO_AUTH_KEY.trim()).put("collection", "libraryItem")
+        JSONObject body = new JSONObject().put("authKey", Keys.stremio()).put("collection", "libraryItem")
                 .put("ids", new JSONArray()).put("all", true);
         JSONObject reply = postJson(STREMIO_API + "datastoreGet", body);
         if (reply.has("error")) {
