@@ -154,6 +154,8 @@ public class ProfilesActivity extends Activity {
         Button b = button(value.isEmpty() ? label : label + "  ·  " + value, 0x1FFFFFFF, 18, act);
         b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         b.setPadding(px(34), 0, px(34), 0);
+        b.setMaxLines(1);   // a long language: smaller, not cut
+        b.setAutoSizeTextTypeUniformWithConfiguration(Math.max(1, px(16)), px(30), 1, TypedValue.COMPLEX_UNIT_PX);
         LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(px(1000), px(72));
         at.bottomMargin = px(10);
         page.addView(b, at);

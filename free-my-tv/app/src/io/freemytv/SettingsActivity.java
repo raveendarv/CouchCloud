@@ -485,7 +485,7 @@ public class SettingsActivity extends Activity {
             float y = (MAIN_TOP + labels.length * (ROW_H + MAIN_GAP) + 50) * k;
             String error = state.optString("error");
             if (working && busyText.equals(Ui.tr("Accept “Allow USB debugging?” on the TV (tick “Always allow”)."))) {
-                c.drawText(Ui.tr("On the TV: tick “Always allow” and press OK."),
+                drawHint(c, Ui.tr("On the TV: tick “Always allow” and press OK."),
                         LIST_X * k + 30 * k, y, warn);
                 y += 46 * k;
             } else if (!working && !error.isEmpty()) {
@@ -504,6 +504,14 @@ public class SettingsActivity extends Activity {
             }
             y = drawRecs(c, y);
             drawNotices(c, y + 56 * k);
+        }
+
+        /** A line under a list, made smaller when a language needs more than the list's width. */
+        private void drawHint(Canvas c, String text, float x, float y, Paint p) {
+            float room = LIST_R * k - x, width = p.measureText(text), size = p.getTextSize();
+            if (width > room) p.setTextSize(size * room / width);
+            c.drawText(text, x, y, p);
+            p.setTextSize(size);
         }
 
         /** Home screen picks: status, and the credit TMDB asks for. */
@@ -533,8 +541,8 @@ public class SettingsActivity extends Activity {
             }
             c.drawText(TextUtils.ellipsize(line, notice, 790 * k, TextUtils.TruncateAt.END).toString(), x, y + 42 * k, notice);
             version.setTextAlign(Paint.Align.LEFT);
-            c.drawText(Ui.tr("This product uses the TMDB API but is not endorsed or certified by TMDB."), x, y + 78 * k, version);
-            c.drawText(hasWatchmode ? Ui.tr("Links to the titles by JustWatch and Watchmode.") : Ui.tr("Links to the titles by JustWatch."), x, y + 108 * k, version);
+            drawHint(c, Ui.tr("This product uses the TMDB API but is not endorsed or certified by TMDB."), x, y + 78 * k, version);
+            drawHint(c, hasWatchmode ? Ui.tr("Links to the titles by JustWatch and Watchmode.") : Ui.tr("Links to the titles by JustWatch."), x, y + 108 * k, version);
             version.setTextAlign(Paint.Align.CENTER);
             return y + 108 * k;
         }
@@ -616,7 +624,7 @@ public class SettingsActivity extends Activity {
                 }
             }
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
-            c.drawText(Ui.tr("Switching takes a few seconds; the screen blinks while it measures."), LIST_X * k + 30 * k,
+            drawHint(c, Ui.tr("Switching takes a few seconds; the screen blinks while it measures."), LIST_X * k + 30 * k,
                     (LIST_TOP + 20 + 2 * (CHOICE_H + ROW_GAP) + 40) * k, hint);
             drawComparison(c, (LIST_TOP + 20 + 2 * (CHOICE_H + ROW_GAP) + 130) * k);
         }
@@ -1285,9 +1293,9 @@ public class SettingsActivity extends Activity {
                 guideText.draw(c);
                 c.restore();
             } else {
-                c.drawText(Ui.tr("Watched history synced with Simkl · simkl.com"), LIST_X * k + 30 * k, hy + 40 * k, rowSubHint());
-                if (focus == Services.SIMKL) c.drawText(serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
-                else if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+                drawHint(c, Ui.tr("Watched history synced with Simkl · simkl.com"), LIST_X * k + 30 * k, hy + 40 * k, rowSubHint());
+                if (focus == Services.SIMKL) drawHint(c, serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+                else if (setup != null) drawHint(c, serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
             }
         }
 
@@ -1502,14 +1510,14 @@ public class SettingsActivity extends Activity {
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
             float hy = (LIST_TOP + 20 + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
             if (editingLanguages) {
-                c.drawText(Ui.trf("OK adds or removes a language (up to {n}). ← → change the order.", "n", maxLanguages()), LIST_X * k + 30 * k, hy, hint);
-                c.drawText(Ui.tr("Each gets a tab, once TMDB is connected."), LIST_X * k + 30 * k, hy + 38 * k, hint);
+                drawHint(c, Ui.trf("OK adds or removes a language (up to {n}). ← → change the order.", "n", maxLanguages()), LIST_X * k + 30 * k, hy, hint);
+                drawHint(c, Ui.tr("Each gets a tab, once TMDB is connected."), LIST_X * k + 30 * k, hy + 38 * k, hint);
                 return;
             }
             if (!editingTop && HomeApps.lowRam(getContext())) {
-                c.drawText(Ui.tr("This TV has little memory, so the shelf holds fewer apps."), LIST_X * k + 30 * k, hy + 38 * k, hint);
+                drawHint(c, Ui.tr("This TV has little memory, so the shelf holds fewer apps."), LIST_X * k + 30 * k, hy + 38 * k, hint);
             }
-            c.drawText(editingTop ? Ui.tr("OK adds or removes a button. ← → change the order.")
+            drawHint(c, editingTop ? Ui.tr("OK adds or removes a button. ← → change the order.")
                     : HomeApps.maxShelf(getContext()) == Integer.MAX_VALUE ? Ui.tr("OK adds or removes an app. ← → change the order.")
                     : Ui.trf("OK adds or removes (up to {n}). ← → change the order.", "n", HomeApps.maxShelf(getContext())),
                     LIST_X * k + 30 * k, hy, hint);
@@ -1574,8 +1582,8 @@ public class SettingsActivity extends Activity {
             drawGuideStep(c);
             String help = pickFor == PICK_PLACE ? !cityStatus.isEmpty() ? cityStatus : Ui.tr("For the weather, and the sunset that turns the home screen dark.")
                     : (pickScroll + focus + 1) + " / " + pickLabels.size() + "  ·  " + (guide > 0 ? Ui.tr("OK picks and goes on, → skips.") : Ui.tr("OK picks, Back cancels."));
-            c.drawText(help, LIST_X * k + 30 * k, hy, hint);
-            if (pickFor == PICK_PLACE) c.drawText(Ui.tr("OK picks and goes on, → skips."), LIST_X * k + 30 * k, hy + 38 * k, hint);
+            drawHint(c, help, LIST_X * k + 30 * k, hy, hint);
+            if (pickFor == PICK_PLACE) drawHint(c, Ui.tr("OK picks and goes on, → skips."), LIST_X * k + 30 * k, hy + 38 * k, hint);
         }
 
         private void drawList(Canvas c) {
@@ -1603,12 +1611,12 @@ public class SettingsActivity extends Activity {
             float hy = (LIST_TOP + 20 + rows * pitch + 36) * k;
             // A list longer than the screen says where we are in it, as the app picker does.
             String where = rows < labels.length ? (from + focus + 1) + " / " + labels.length + "  ·  " : "";
-            c.drawText(where + (!keys && from + focus == PHOTOS_ROW ? (Photos.files(getContext()).isEmpty()
+            drawHint(c, where + (!keys && from + focus == PHOTOS_ROW ? (Photos.files(getContext()).isEmpty()
                     ? Ui.tr("Send them from a computer: see “Your own photos” in the README.")
                     : Ui.tr("OK removes them; the arrows turn them on or off."))
                     : Ui.tr("OK or the arrows change the value.")), LIST_X * k + 30 * k, hy, hint);
             if (keys) {
-                c.drawText(RemoteKeys.VESTEL ? Ui.tr("YouTube, Prime Video and Google Play: the TV itself controls those buttons.")
+                drawHint(c, RemoteKeys.VESTEL ? Ui.tr("YouTube, Prime Video and Google Play: the TV itself controls those buttons.")
                         : RemoteKeys.KTC ? Ui.tr("Netflix, YouTube and Prime Video: the TV itself controls those buttons.")
                         : RemoteKeys.SONY ? Ui.tr("Sony default: the button opens what it always did.")
                         : RemoteKeys.FORMOVIE ? Ui.tr("The other buttons: the TV itself controls them.")
