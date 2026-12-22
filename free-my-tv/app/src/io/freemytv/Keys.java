@@ -20,40 +20,49 @@ import java.util.Properties;
 final class Keys {
     static final String FILE = "keys.properties";   // in getFilesDir()
 
-    private static Properties set = new Properties();
-    private static long readAt = -1, readSize = -1, checkedAt;
-    private static boolean checked;
+    /** The home's keys, and those that are the profile's own (OWN): the first one's are in the home's file, as ever. */
+    private static final Store HOME = new Store(), MINE = new Store();
+    private static final String OWN = "stremio_auth_key";
     private static final long CHECK_MS = 2000;
 
     private Keys() {}
 
     static String tmdb() { return get("tmdb_key", Config.TMDB_KEY); }
     static String watchmode() { return get("watchmode_key", Config.WATCHMODE_KEY); }
-    static String stremio() { return get("stremio_auth_key", Config.STREMIO_AUTH_KEY); }
+    static String stremio() { return get(OWN, People.first() ? Config.STREMIO_AUTH_KEY : ""); }
     static String radarrUrl() { return get("radarr_url", Config.RADARR_URL); }
     static String radarr() { return get("radarr_key", Config.RADARR_KEY); }
     static String qbittorrentUrl() { return get("qbittorrent_url", Config.QBITTORRENT_URL); }
     static String jellyfinUrl() { return get("jellyfin_url", Config.JELLYFIN_URL); }
     static String jellyfin() { return get("jellyfin_key", Config.JELLYFIN_KEY); }
 
+    private static Store store(String name) { return name.equals(OWN) && !People.first() ? MINE : HOME; }
+
+    private static File dir(Store s) { return s == MINE ? People.dir(Prefs.context()) : Prefs.context().getFilesDir(); }
+
     private static synchronized String get(String name, String first) {
         if (Prefs.context() == null) return first.trim();
+        Store s = store(name);
         long now = android.os.SystemClock.uptimeMillis();
-        if (!checked || now - checkedAt >= CHECK_MS) {
-            checked = true;
-            checkedAt = now;
-            read();
+        if (!s.checked || now - s.checkedAt >= CHECK_MS) {
+            s.checked = true;
+            s.checkedAt = now;
+            s.read(new File(dir(s), FILE));
         }
-        return set.getProperty(name, first).trim();
+        return s.set.getProperty(name, first).trim();
     }
 
-    /** The next look reads the file again if another process changed it. */
-    static synchronized void reload() { checked = false; }
+    /** The next look reads the files again if another process changed them. */
+    static synchronized void reload() { HOME.checked = MINE.checked = false; }
 
-    private static void read() {
-        File f = new File(Prefs.context().getFilesDir(), FILE);
-        long at = f.lastModified(), size = f.length();   // both 0 without a file
-        if (at != readAt || size != readSize) {
+    private static final class Store {
+        Properties set = new Properties();
+        long readAt = -1, readSize = -1, checkedAt;
+        boolean checked;
+
+        void read(File f) {
+            long at = f.lastModified(), size = f.length();   // both 0 without a file
+            if (at == readAt && size == readSize) return;
             Properties p = new Properties();
             if (size > 0) {
                 try (InputStream in = new FileInputStream(f)) {
@@ -78,19 +87,22 @@ final class Keys {
         return c;
     }
 
-    /** Saves these names (as in config.properties) over what is there, all or nothing. */
+    /** Saves these names (as in config.properties, all in one file) over what is there, all or nothing. */
     static synchronized void save(Map<String, String> values) throws IOException {
-        read();   // what is on disk now
+        Store s = store(values.keySet().iterator().next());
+        File dir = dir(s), part = new File(dir, "." + FILE), done = new File(dir, FILE);
+        s.read(done);   // what is on disk now
         Properties p = new Properties();
-        p.putAll(set);
+        p.putAll(s.set);
         p.putAll(values);
-        File dir = Prefs.context().getFilesDir(), part = new File(dir, "." + FILE), done = new File(dir, FILE);
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
         try (OutputStream out = new FileOutputStream(part)) {
             p.store(out, null);
         }
         if (!part.renameTo(done)) throw new IOException("can't save the keys");
-        checked = false;
-        readAt = -1;
+        s.checked = false;
+        s.readAt = -1;
         Prefs.version++;
         Prefs.changed();
     }

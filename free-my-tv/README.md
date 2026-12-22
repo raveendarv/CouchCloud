@@ -183,6 +183,25 @@ On Google TV and Android TV, *Free My TV* → *Connected Services* → *Simkl* k
 - **Anime:** series are matched through TMDB's numbering; episodes TMDB doesn't have are left alone. An anime film you marked only on Simkl doesn't show up on the TV.
 - **How often:** while the home screen shows, a mark goes out within a minute, and the TV looks for changes every half hour (*Sync now* looks at once). It uses at most 100 of the 500 requests a day a free Simkl account has for all its apps; past that it goes on the next day.
 
+### Profiles and kids mode (optional)
+
+Up to five people can share the TV: *Free My TV* → *Profiles* → *Add a profile*. Each has a watchlist, ratings, watched marks,
+Continue Watching, tabs and languages, a TMDB account, Simkl, Stremio and Jellyfin user of their own (connected while it is the
+one watching); the apps, the theme, Radarr and the other home services are shared. What was on the TV before is the first
+profile, exactly as it was. The button with a person at the top right switches (the home screen starts again for a moment), and
+*Ask who's watching when the TV wakes* does what it says.
+
+*Kids mode* on a profile shows only titles with a known age rating up to the age you choose: your country's rating from TMDB, else the
+US one. **No rating, no show.** It has no downloads, no settings, and only the apps you allow. Leaving or changing it takes a
+4-digit PIN; wrong tries make the next one wait longer. A grown-up's profile asks for nothing: switch to the child's before you hand over the remote.
+
+**It filters the home screen; it is not a lock on the TV.** An allowed app shows its whole catalogue (use its own kids'
+profile), some remote buttons (the ones the TV handles itself, the Assistant) can't be held back, and Android's settings may be
+reachable elsewhere. The same title under a wrong rating on TMDB passes too.
+
+Forgot the PIN? From a computer connected with adb: `adb shell content delete --uri content://io.freemytv.recs/pin`. It only
+removes the PIN; clearing the app's data doesn't help, since the backup brings it back.
+
 ### Your own photos (optional)
 
 On Google TV and Android TV, with the TV connected over adb (see *Install*), send photos or whole folders from your computer:

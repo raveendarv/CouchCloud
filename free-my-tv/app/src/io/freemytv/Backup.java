@@ -21,11 +21,11 @@ import java.nio.file.Files;
 final class Backup {
     private static final String DIR = "/data/local/tmp/freemytv-backup";
     private static final String STATE = "files/home-state.json";
-    /** Relative to the app's data folder. Not the caches, photos or the ADB key (a new one is approved after a clear). */
+    /** Relative to the app's data folder: the first profile's and the home's; the others' follow from these (Household.paths). Not the caches, photos or the ADB key (a new one is approved after a clear). */
     private static final String[] FILES = {
             "files/recs/tmdb-token", "files/recs/profile.json", "files/recs/outbox.json", "files/recs/feedback.json",
             "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", "files/recs/new-episodes.txt",
-            "files/recs/simkl-token.json", "files/recs/simkl-sync.json", "files/recs/simkl-films.txt", STATE, "files/remote-keys.txt", "files/keys.properties",
+            "files/recs/simkl-token.json", "files/recs/simkl-sync.json", "files/recs/simkl-films.txt", STATE, "files/remote-keys.txt", "files/" + Household.FILE, "files/keys.properties",
             "files/watching/sessions.json", "files/watching/stremio.json", "files/watching/jellyfin.json", "files/watching/hidden.json",
             "files/watching/launched.json", "files/watching/played.json", "files/watching/stremio-series.json", "shared_prefs/settings.xml", "shared_prefs/home-ui.xml",
     };
@@ -72,18 +72,18 @@ final class Backup {
                 }
                 touch(marker);   // the first run with backups: nothing to restore
             }
-            int n = save(adb, data);
+            int n = save(adb, data, People.now(c));
             AppLog.w("backup: " + n + " files kept");
         } catch (IOException | RuntimeException e) {
             AppLog.w("backup: " + e.getMessage());
         }
     }
 
-    private static int save(Adb adb, File data) throws IOException {
+    private static int save(Adb adb, File data, Household all) throws IOException {
         String tmp = DIR + ".new";
         run(adb, "rm -rf " + tmp + " && mkdir -p " + tmp + " && chmod 700 " + tmp);
         int n = 0;
-        for (String path : FILES) {
+        for (String path : all.paths(FILES)) {
             File f = new File(data, path);
             if (!f.isFile()) continue;
             String b64 = Base64.encodeToString(Files.readAllBytes(f.toPath()), Base64.NO_WRAP), out = tmp + "/" + name(path);
@@ -108,7 +108,7 @@ final class Backup {
         // Everything read first: the files then land together, right before the restart (a process of ours that
         // saves its settings in between would write its empty ones over them).
         java.util.Map<String, byte[]> read = new java.util.LinkedHashMap<>();
-        for (String path : FILES) {
+        for (String path : saved(adb, from).paths(FILES)) {
             // A switch made since the clear (only a finished one writes "error") is newer than the copy's mode.
             if (path.equals(STATE) && HomeMode.state(c).has("error")) continue;
             String b64 = adb.shell("cat " + from + "/" + name(path) + " 2>/dev/null").trim();
@@ -134,6 +134,17 @@ final class Backup {
             n++;
         }
         return n;
+    }
+
+    /** Whose files the copy has. */
+    private static Household saved(Adb adb, String from) throws IOException {
+        String b64 = adb.shell("cat " + from + "/" + name("files/" + Household.FILE) + " 2>/dev/null").trim();
+        try {
+            if (!b64.isEmpty()) return Household.parse(new String(Base64.decode(b64, Base64.NO_WRAP), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            AppLog.w("backup: profiles unreadable, only the first one's files come back");
+        }
+        return new Household();
     }
 
     /** Every process of ours reads its settings again: the others go first, then this one. The home screen comes back. */

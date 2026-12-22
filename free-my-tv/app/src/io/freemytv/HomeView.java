@@ -750,8 +750,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click = new Click(a);
         tabs = null;   // static: the names of the view before, whose tabs may have been others
         shelfVisible = HomeApps.shelfVisible(a);
-        ui = a.getSharedPreferences("home-ui", Context.MODE_PRIVATE);
+        ui = a.getSharedPreferences(People.prefs("home-ui"), Context.MODE_PRIVATE);
         inbox = Inbox.withoutOldUpdates(Inbox.parse(ui.getString("inbox", ""), System.currentTimeMillis()), Updates.installed(a));   // read a week ago: gone
+        if (Kids.on()) inbox.removeIf(o -> !Kids.may(o.key));   // the age was lowered since
         nCount = countText();
         qSeen = Downloads.load(ui.getString("queueSeen", ""));
         tvInputs = (TvInputManager) a.getSystemService(Context.TV_INPUT_SERVICE);
@@ -893,6 +894,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         idle = false;
         Choreographer.getInstance().postFrameCallback(this);
         spoken.readAgain();
+        if (!again && !picksOn() && !Kids.on()) announceForAccessibility(Ui.tr("Add your free TMDB key in Free My TV → Connected Services to see picks here"));
     }
 
     boolean isRunning() { return running; }
@@ -2980,8 +2982,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 final List<String> fresh = new ArrayList<>();
                 final List<String[]> due = dueReminders();
                 final List<NewEpisodes.Notice> aired = series.notices();
-                Updates.check(c);
-                final String update = Updates.untold(c);
+                due.removeIf(d -> !Kids.may(d[0]));
+                aired.removeIf(e -> !Kids.may("tv:" + e.show));
+                final String update;
+                if (Kids.on()) {
+                    update = "";
+                } else {
+                    Updates.check(c);
+                    update = Updates.untold(c);
+                }
                 if (!update.isEmpty()) fresh.add(Ui.trf("Free My TV {version} is out", "version", update));
                 for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
                 for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
@@ -2993,7 +3002,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     newest = Math.max(newest, at);
                 }
                 if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
-                if (Recs.hasKey(c) && ui.getLong("profileNoticeAt", 0) <= cutoff && !ProfileStore.file(c).exists()) {
+                if (!Kids.on() && Recs.hasKey(c) && ui.getLong("profileNoticeAt", 0) <= cutoff && !ProfileStore.file(c).exists()) {
                     String notice = Account.token(c) == null
                             ? Ui.tr("Picks aren't personal yet: no TMDB account on the TV (Free My TV → Connected Services)")
                             : Account.tokenRefused(c) ? Ui.tr("Picks aren't personal yet: TMDB refused the TV's token (Free My TV → Connected Services)") : "";
@@ -3610,7 +3619,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         okHeld = true;   // the release opens nothing
         menuVerdict = Account.verdict(getContext(), Recs.key(p));
         menuActions.clear();
-        if (p.trailer != null) menuActions.add(TRAILER);   // the page (OK) has the rest: where it streams, Stremio
+        if (p.trailer != null && Kids.mayOpen(YOUTUBE_TV)) menuActions.add(TRAILER);   // the page (OK) has the rest: where it streams, Stremio
         if (p.upcoming()) {   // not out yet: nothing to judge, only to remember (your TMDB watchlist, shown first once it's on your apps)
             menuActions.add(REMIND);
             if (Feedback.UP.equals(menuVerdict)) menuVerdict = REMIND;
@@ -4285,7 +4294,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private boolean canToggleShelf(int i) {
-        if (!sheetOpen || i >= others.size()) return false;
+        if (Kids.on() || !sheetOpen || i >= others.size()) return false;
         HomeApps.Item it = others.get(i);
         return it.kind == HomeApps.APP && it.pkg != null;
     }
@@ -4336,7 +4345,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // MARK: - Moving apps on the shelf
 
     private boolean canReorder() {
-        if (sheetOpen || zone != Z_SHELF || shelfIndex >= shelf.size() || shelf.size() < 2) return false;
+        if (Kids.on() || sheetOpen || zone != Z_SHELF || shelfIndex >= shelf.size() || shelf.size() < 2) return false;
         HomeApps.Item it = shelf.get(shelfIndex);
         return it.kind == HomeApps.APP && it.pkg != null;
     }
@@ -4554,7 +4563,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(EPISODES);
             infoItems.add(null);
         }
-        if (p.trailer != null) {
+        if (p.trailer != null && Kids.mayOpen(YOUTUBE_TV)) {
             infoActions.add(TRAILER);
             infoItems.add(null);
         }
@@ -9375,6 +9384,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         applyTone();
         if (!picksOn()) {
             drawClock(c);
+            if (!Kids.on()) {
+                String text = Ui.tr("Add your free TMDB key in Free My TV → Connected Services to see picks here");
+                c.drawText(text, MARGIN * k, (L_CARDS_TOP - 14) * k, lCardMeta);   // over the date: the weather and the quotes are under it
+            }
             if (HomeData.coinCount() > 0) drawQuotes(c);
             return;
         }

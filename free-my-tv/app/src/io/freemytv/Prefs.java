@@ -66,6 +66,11 @@ final class Prefs {
         return app;
     }
 
+    /** What each profile has of its own: tabs, languages, Jellyfin user, new episodes. The first one's are in sp(), as ever. */
+    private static SharedPreferences own() {
+        return app.getSharedPreferences(People.prefs("settings"), Context.MODE_PRIVATE);
+    }
+
     private static SharedPreferences sp() {
         return app.getSharedPreferences("settings", Context.MODE_PRIVATE);
     }
@@ -78,6 +83,7 @@ final class Prefs {
     static void reload() {
         String before = language();
         app.getSharedPreferences("settings", Context.MODE_MULTI_PROCESS);
+        app.getSharedPreferences(People.prefs("settings"), Context.MODE_MULTI_PROCESS);
         Keys.reload();
         version++;
         if (!language().equals(before)) Ui.applyLanguage();
@@ -91,8 +97,10 @@ final class Prefs {
         if (!FirstRun.OPEN.equals(sp().getString("setup", ""))) Backup.changed(app);
     }
 
-    private static void put(String key, String value) {
-        sp().edit().putString(key, value).apply();
+    private static void put(String key, String value) { put(sp(), key, value); }
+
+    private static void put(SharedPreferences in, String key, String value) {
+        in.edit().putString(key, value).apply();
         version++;
         changed();
     }
@@ -132,25 +140,25 @@ final class Prefs {
 
     /** The home screen's tabs, ids comma separated in display order (Tabs.all); config.properties "tabs" until changed. */
     static String tabs() {
-        int format = sp().getInt("tabsFormat", 0);
+        int format = own().getInt("tabsFormat", 0);
         if (format < 3) {
-            String saved = format == 2 ? sp().getString("tabs", null) : null;
+            String saved = format == 2 ? own().getString("tabs", null) : null;
             String migrated = saved == null ? firstTabs() : Rows.migrateMyList(saved);
-            sp().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
+            own().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
         }
         // My library joins at the end once Jellyfin is connected; after the tabs were changed with it there, the list says it all.
-        String csv = sp().getString("tabs", Config.TABS);
-        return JellyfinUser.on() && !sp().getBoolean("tabsLibrary", false) ? Rows.withTab(csv, "library") : csv;
+        String csv = own().getString("tabs", Config.TABS);
+        return JellyfinUser.on() && !own().getBoolean("tabsLibrary", false) ? Rows.withTab(csv, "library") : csv;
     }
     static void setTabs(String csv) {
-        if (JellyfinUser.on()) sp().edit().putBoolean("tabsLibrary", true).apply();
-        put("tabs", csv);
+        if (JellyfinUser.on()) own().edit().putBoolean("tabsLibrary", true).apply();
+        put(own(), "tabs", csv);
     }
 
     private static String firstTabs() {
         if (!Config.GENERIC) return Rows.withTab(Config.TABS, "mylist");
         List<String> guess = contentLanguages();
-        sp().edit().putString("contentLanguages", String.join(",", guess)).apply();   // with the tabs made from them
+        own().edit().putString("contentLanguages", String.join(",", guess)).apply();   // with the tabs made from them
         return Languages.tabs(Config.TABS, new ArrayList<>(), guess);
     }
 
@@ -159,7 +167,7 @@ final class Prefs {
 
     /** The languages of the films and series you watch, in order; null until they are chosen (then the built-in tabs apply). */
     static List<String> contentLanguages() {
-        String csv = app == null ? null : sp().getString("contentLanguages", null);
+        String csv = app == null ? null : own().getString("contentLanguages", null);
         if (csv == null) return Config.GENERIC ? Languages.guess(Ui.language, Locale.getDefault().getLanguage()) : null;
         List<String> list = languagesList;
         if (list != null && csv.equals(languagesCsv)) return list;
@@ -173,17 +181,17 @@ final class Prefs {
     /** Never empty. The tabs follow (Languages.tabs). */
     static void setContentLanguages(List<String> languages) {
         String tabs = Languages.tabs(tabs(), Tabs.editable(), languages);
-        sp().edit().putString("contentLanguages", String.join(",", languages)).apply();
+        own().edit().putString("contentLanguages", String.join(",", languages)).apply();
         setTabs(tabs);
     }
 
     /** The Jellyfin user picked in Home Settings (its id, or its name), "" when none was. */
-    static String jellyfinUser() { return sp().getString("jellyfinUser", ""); }
-    static String jellyfinUserName() { return sp().getString("jellyfinUserName", ""); }
+    static String jellyfinUser() { return own().getString("jellyfinUser", ""); }
+    static String jellyfinUserName() { return own().getString("jellyfinUserName", ""); }
 
     static void setJellyfinUser(String id, String name) {
-        sp().edit().putString("jellyfinUserName", name).apply();
-        put("jellyfinUser", id);
+        own().edit().putString("jellyfinUserName", name).apply();
+        put(own(), "jellyfinUser", id);
     }
 
     // MARK: - City
@@ -241,8 +249,12 @@ final class Prefs {
     static void setSounds(boolean on) { put("sounds", on); }
 
     /** A notice when a new episode of a series you follow has aired (NewEpisodes). */
-    static boolean newEpisodes() { return sp().getBoolean("newEpisodes", true); }
-    static void setNewEpisodes(boolean on) { put("newEpisodes", on); }
+    static boolean newEpisodes() { return own().getBoolean("newEpisodes", true); }
+    static void setNewEpisodes(boolean on) {
+        own().edit().putBoolean("newEpisodes", on).apply();
+        version++;
+        changed();
+    }
 
     /** Asks GitHub once a day whether there is a newer version (Updates). A build of your own: only if you turn it on. */
     static boolean updates() { return sp().getBoolean("updates", Config.GENERIC); }

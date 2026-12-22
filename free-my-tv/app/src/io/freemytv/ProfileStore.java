@@ -26,7 +26,7 @@ final class ProfileStore {
     private ProfileStore() {}
 
     static File dir(Context c) {
-        return new File(c.getFilesDir(), "recs");
+        return new File(People.dir(c), "recs");
     }
 
     static File file(Context c) {

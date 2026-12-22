@@ -65,6 +65,8 @@ final class HomeApps {
     /** The top button that shows Radarr's downloads; the home screen adds it itself, only while there are any. */
     static final int DOWNLOADS = 11;
     static final int NOTICES = 12;
+    /** The top button with who is at the TV; there with a second profile. */
+    static final int PROFILE = 13;
     /** Kept by the home screen (its network callback): the TV is on a Wi-Fi network. */
     static volatile boolean wifiOn;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
@@ -214,7 +216,7 @@ final class HomeApps {
         Set<String> keys = new HashSet<>();
         PackageManager pm = c.getPackageManager();
         for (String[] d : SHELF) {
-            if (out.size() < FEW_APPS && !keys.contains(d[0]) && launchIntent(pm, d[2]) != null) {
+            if (out.size() < FEW_APPS && !keys.contains(d[0]) && installed(pm, d[2]) != null) {
                 keys.add(d[0]);
                 out.add(d[2]);
             }
@@ -227,7 +229,7 @@ final class HomeApps {
         PackageManager pm = c.getPackageManager();
         List<String[]> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (String[] d : SHELF) if (launchIntent(pm, d[2]) != null && seen.add(d[2])) out.add(new String[] {d[2], d[1]});
+        for (String[] d : SHELF) if (installed(pm, d[2]) != null && seen.add(d[2])) out.add(new String[] {d[2], d[1]});
         List<String[]> more = new ArrayList<>();
         for (String[] app : launchable(c)) {
             if (app[0].equals(c.getPackageName()) || HIDDEN.contains(app[0]) || !seen.add(app[0])) continue;
@@ -244,7 +246,9 @@ final class HomeApps {
     static final List<String> TOP_DEFAULT = Collections.unmodifiableList(java.util.Arrays.asList(TOP_POWER, TOP_CLEAN, TOP_WIFI, TOP_SETTINGS));
     /** Every button Top Buttons offers: the default ones and HDMI Inputs (the drawer has the inputs too). */
     static final List<String> TOP_ALL = Collections.unmodifiableList(java.util.Arrays.asList(TOP_LIVE, TOP_WIFI, TOP_INPUTS, TOP_SETTINGS, TOP_CLEAN, TOP_POWER));
-    static final int MAX_TOP = TOP_ALL.size() + 2;   // + Downloads and the bell, which come and go by themselves
+    /** Neither settings nor inputs in a kids' profile. */
+    private static final List<String> KIDS_TOP = java.util.Arrays.asList(TOP_CLEAN, TOP_POWER);
+    static final int MAX_TOP = TOP_ALL.size() + 3;   // + Downloads and the bell, which come and go by themselves, and the profile
 
     static Item downloads() {
         return action(DOWNLOADS, "downloads", Ui.tr("Downloads"), "download");
@@ -280,7 +284,9 @@ final class HomeApps {
     /** The top buttons, ready to draw (0 to 3 of them). */
     static List<Item> topButtons() {
         List<Item> items = new ArrayList<>();
-        for (String key : topButtonKeys()) items.add(topButton(key));
+        for (String key : topButtonKeys()) if (!Kids.on() || KIDS_TOP.contains(key)) items.add(topButton(key));
+        Context c = Prefs.context();
+        if (People.now(c).people.size() > 1) items.add(action(PROFILE, "profile", Ui.trf("Profile · {name}", "name", People.name(People.me())), "person"));
         return items;
     }
 
@@ -305,6 +311,10 @@ final class HomeApps {
     /** Live TV, the HDMI inputs with a device sending a signal, and All Apps. */
     static List<Item> shortcuts(Context c) {
         List<Item> items = new ArrayList<>();
+        if (Kids.on()) {
+            items.add(shortcut(ALL_APPS, "all", Ui.tr("All Apps"), "apps"));
+            return items;
+        }
         if (liveTv(c) != null) {
             items.add(shortcut(LIVE_TV, "live", Ui.tr("Live TV"), "tv"));
         }
@@ -336,6 +346,7 @@ final class HomeApps {
     static List<Item> drawerShortcuts(Context c) {
         List<Item> items = new ArrayList<>();
         items.add(shortcut(ALL_APPS, "all", Ui.tr("All Apps"), "apps"));
+        if (Kids.on()) return items;
         items.add(shortcut(SETTINGS, "settings", Ui.tr("Home Settings"), "settings"));
         items.add(shortcut(ANDROID_SETTINGS, "tv-settings", Ui.tr("TV Settings"), "tv_settings"));
         // HY300 projectors (Hotack, Allwinner H713): keystone and focus live in the maker's settings app, and the
@@ -396,6 +407,7 @@ final class HomeApps {
     /** For the bottom drawer: live TV and every HDMI input (the ones with no device are shown dimmed). */
     static List<Item> allInputs(Context c) {
         List<Item> items = new ArrayList<>();
+        if (Kids.on()) return items;
         if (liveTv(c) != null) items.add(shortcut(LIVE_TV, "live", Ui.tr("Live TV"), "tv"));
         items.addAll(inputs(c, true));
         return items;
@@ -541,7 +553,7 @@ final class HomeApps {
         Set<String> seen = new HashSet<>();
         for (String[] app : launchable(c)) {
             String pkg = app[0];
-            if (skip.contains(pkg) || !seen.add(pkg)) continue;
+            if (skip.contains(pkg) || !Kids.mayOpen(pkg) || !seen.add(pkg)) continue;
             Item it = new Item();
             it.kind = APP;
             it.pkg = pkg;
@@ -554,7 +566,7 @@ final class HomeApps {
         synchronized (HomeApps.class) {
             TILES.keySet().removeIf(k -> k.contains(".") && !seen.contains(k));
         }
-        items.add(special(c, SETTINGS, "freemytv-settings", "Free My TV", "sparkles"));
+        if (!Kids.on()) items.add(special(c, SETTINGS, "freemytv-settings", "Free My TV", "sparkles"));
         return items;
     }
 
@@ -567,6 +579,7 @@ final class HomeApps {
     /** Opens the item with the system zoom transition growing out of the card (the app starts opening right away). */
     static boolean open(Activity a, Item it, View from, int x, int y, int w, int h) {
         Intent intent, plain = null;   // plain: the app's own home, when it won't take the title's address
+        if (Kids.on() && it.kind != APP && it.kind != PROFILE) return false;
         switch (it.kind) {
             case APP:
                 intent = launchIntent(a.getPackageManager(), it.pkg);
@@ -603,6 +616,14 @@ final class HomeApps {
                     // A fresh task: the app already open (on its profile picker, inside another title) would swallow the link.
                     if (intent != plain) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
                 }
+                // a link names its own app: in a kids' profile it can't be another than the one that is allowed
+                if (Kids.on() && intent != null) {
+                    String to = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
+                    if (!Kids.mayOpen(to)) return false;
+                }
+                break;
+            case PROFILE:
+                intent = new Intent(a, ProfilesActivity.class);
                 break;
             case LIVE_TV:
                 intent = liveTv(a);
@@ -715,7 +736,12 @@ final class HomeApps {
         return out;
     }
 
+    /** Null too for an app a kids' profile may not open: to it, it isn't there. */
     static Intent launchIntent(PackageManager pm, String pkg) {
+        return Kids.mayOpen(pkg) ? installed(pm, pkg) : null;
+    }
+
+    static Intent installed(PackageManager pm, String pkg) {
         Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
         return intent != null ? intent : pm.getLaunchIntentForPackage(pkg);
     }

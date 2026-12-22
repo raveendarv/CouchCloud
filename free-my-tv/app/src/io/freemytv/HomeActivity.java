@@ -40,6 +40,7 @@ public class HomeActivity extends Activity {
             setupShown = true;
             startActivity(new Intent(this, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         }
+        People.listenForSleep(this);
         Ui.init(this);
         home = new HomeView(this);
         setContentView(home);
@@ -60,6 +61,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (home != null) home.resume();
+        if (home != null && People.shouldAsk(this)) startActivity(new Intent(this, ProfilesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         Backup.soon(this);   // TCL's TV Manager can clear our data: keep a copy, or bring it back
     }
 
