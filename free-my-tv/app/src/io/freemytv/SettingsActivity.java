@@ -751,7 +751,7 @@ public class SettingsActivity extends Activity {
             l.add("Ethereum");
             l.add("Solana");
             if (dollar()) l.add(Ui.tr("Dollar"));
-            for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.own() ? t.name() : t.label));
+            for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.name()));
             if (alertsRow() >= 0) l.add(Ui.tr("New episode alerts"));
             if (jellyfinRow() >= 0) l.add(Ui.tr("Jellyfin user"));
             l.add(Ui.tr("Languages you watch"));

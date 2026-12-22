@@ -33,7 +33,8 @@ final class Tabs {
             this.language = !pan && !other && languages.length == 1;
         }
 
-        String name() { return watchlist ? Ui.tr("My list") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0]) : Ui.tr(label); }
+        String name() { return watchlist ? Ui.tr("My list") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
+                : pan ? Ui.tr("Pan-India") : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
 
         /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
         boolean own() { return watchlist || library; }

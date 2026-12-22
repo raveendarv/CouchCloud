@@ -51,7 +51,7 @@ final class Scorer {
     interface Words {
         String because(String name);     // "Because you like {name}"
         String directedBy(String name);
-        String popularIn(String language);
+        String popularIn(String language);   // its code
         String newOn(String service);
         String watchlist();
     }
@@ -59,7 +59,7 @@ final class Scorer {
     static final Words ENGLISH = new Words() {
         @Override public String because(String name) { return "Because you like " + name; }
         @Override public String directedBy(String name) { return "Directed by " + name; }
-        @Override public String popularIn(String language) { return "Popular in " + language; }
+        @Override public String popularIn(String language) { return "Popular in " + languageName(language); }
         @Override public String newOn(String service) { return service.isEmpty() ? "New this month" : "New this month on " + service; }
         @Override public String watchlist() { return "On your watchlist"; }
     };
@@ -114,7 +114,7 @@ final class Scorer {
         } else if (freshness >= FRESH_BONUS / 2) {   // out for less than about half a year
             reason = words.newOn(it.service);
         } else {
-            reason = words.popularIn(languageName(it.lang));
+            reason = words.popularIn(it.lang);
         }
         return new Scored(it, score, reason);
     }

@@ -2294,7 +2294,7 @@ final class Recs {
     private final Scorer.Words words = new Scorer.Words() {
         @Override public String because(String name) { return Ui.trf("Because you like {name}", "name", name); }
         @Override public String directedBy(String name) { return Ui.trf("Directed by {name}", "name", name); }
-        @Override public String popularIn(String language) { return Ui.trf("Popular in {language}", "language", Ui.tr(language)); }
+        @Override public String popularIn(String language) { return Ui.trf("Popular in {language}", "language", Ui.contentLanguage(language)); }
         @Override public String newOn(String service) { return service.isEmpty() ? Ui.tr("New this month") : Ui.trf("New this month on {service}", "service", service); }
         @Override public String watchlist() { return Ui.tr("On your watchlist"); }
     };

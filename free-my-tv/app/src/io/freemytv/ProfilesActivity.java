@@ -197,6 +197,7 @@ public class ProfilesActivity extends Activity {
         start(Ui.tr("Who's watching?"), "", null);
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER);
+        line.setClipChildren(false);
         page.addView(line, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(480)));
         Button now = null;
         for (Household.Person p : h.people) {
@@ -204,15 +205,16 @@ public class ProfilesActivity extends Activity {
             LinearLayout one = new LinearLayout(this);
             one.setOrientation(LinearLayout.VERTICAL);
             one.setGravity(Gravity.CENTER_HORIZONTAL);
+            one.setClipChildren(false);   // the focused circle grows a little
             Button b = button(name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Ui.locale()), Household.COLORS[p.color], 110, () -> pick(p.id));
             b.setTextSize(TypedValue.COMPLEX_UNIT_PX, 84 * k);
-            b.setContentDescription(name + (p.kids ? ", " + Ui.tr("Kids") : "") + (p.id == h.now().id ? ", " + Ui.tr("watching now") : ""));
+            b.setContentDescription(name + (p.kids ? ", " + Ui.tr("Kids mode") : "") + (p.id == h.now().id ? ", " + Ui.tr("watching now") : ""));
             one.addView(b, new LinearLayout.LayoutParams(px(220), px(220)));
             TextView label = text(name, 30, WHITE);
             label.setPadding(0, px(22), 0, 0);
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             one.addView(label);
-            TextView sub = text(p.kids ? Ui.tr("Kids") : "", 23, DIM);
+            TextView sub = text(p.kids ? Ui.tr("Kids mode") : "", 23, DIM);
             sub.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             one.addView(sub);
             LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(px(290), LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -259,7 +261,7 @@ public class ProfilesActivity extends Activity {
                 getIntent().getBooleanExtra(MANAGE, false) ? null : this::choose);
         Button at = null;
         for (Household.Person p : h.people) {
-            Button b = row(People.name(p), (p.kids ? Ui.tr("Kids") : "") + (p.kids && p.id == h.now().id ? ", " : "") + (p.id == h.now().id ? Ui.tr("watching now") : ""),
+            Button b = row(People.name(p), (p.kids ? Ui.tr("Kids mode") : "") + (p.kids && p.id == h.now().id ? ", " : "") + (p.id == h.now().id ? Ui.tr("watching now") : ""),
                     () -> prove(People.now(this).pinToChange(p.id), () -> manage(p.id), () -> edit(p.id, 0)));
             if (at == null || p.id == focus) at = b;
         }

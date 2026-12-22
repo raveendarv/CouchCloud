@@ -5680,7 +5680,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoNote = cut(note, iMeta, width);
         }
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
-        infoDirLabel = Ui.tr(p.kind.equals("movie") ? "Director" : "Creator").toUpperCase(Ui.locale());
+        infoDirLabel = (p.kind.equals("movie") ? Ui.tr("Director") : Ui.tr("Creator")).toUpperCase(Ui.locale());
         infoCastLabel = Ui.tr("Cast").toUpperCase(Ui.locale());
         infoCredCol = Math.max(iCredLabel.measureText(infoDirLabel), iCredLabel.measureText(infoCastLabel)) + 30 * k;
         infoPills[0] = p.score > 0 ? String.format(Ui.locale(), "%.1f", p.score) : "";
@@ -6018,7 +6018,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         infoMore.target = up ? 1 : 0;
                         aim(infoFocus, up ? -1 : infoIndex, false);
                         click.move();
-                        announceForAccessibility(up ? Ui.tr(infoExpanded ? "Less" : "More") : infoLabel(infoIndex));
+                        announceForAccessibility(up ? (infoExpanded ? Ui.tr("Less") : Ui.tr("More")) : infoLabel(infoIndex));
                         wake();
                     }
                 }
@@ -6316,7 +6316,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.restore();
         if (infoTruncated) {   // "More" (or "Less") after the last line; focused: a white pill, dark text
             int last = body.getLineCount() - 1;
-            String more = Ui.tr(infoExpanded ? "Less" : "More");
+            String more = (infoExpanded ? Ui.tr("Less") : Ui.tr("More"));
             float f = Ui.clamp(infoMore.value), mw = iLabel.measureText(more), pad = 16 * k;
             float mx = left + body.getLineWidth(last) + 18 * k, base = y + body.getLineBaseline(last);
             tmp.set(mx, base - Ui.cap(iLabel) - 12 * k, mx + mw + 2 * pad, base + 12 * k);
@@ -7532,7 +7532,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int unread = Inbox.unread(inbox);
         nSummary = unread > 0 ? Ui.plural("plural|one:{n} new|other:{n} new", unread) : Ui.tr("Nothing new");
         nClearAll = Ui.tr("Clear all");
-        nClearOne = Ui.tr("Clear");
+        nClearOne = Ui.tr("inbox|Clear");
         float pw = iChip.measureText(nClearAll) + 44 * k, right = (1920 - Q_PAD) * k;
         nAllRect.set(right - pw, 78 * k, right, 130 * k);
         if (nIndex >= count) {
@@ -7573,7 +7573,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (nOnAll) return nClearAll;
         if (nIndex >= nTitles.length) return "";
         String row = nTitles[nIndex] + ", " + nLines[nIndex];
-        return nOnClear ? Ui.tr("Clear") + ", " + row : row;
+        return nOnClear ? Ui.tr("inbox|Clear") + ", " + row : row;
     }
 
     /** The smallest scroll that keeps the focused row among the six whole ones. */
