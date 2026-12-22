@@ -23,24 +23,35 @@ public final class EpisodesTest {
         e.set(7, 1, 2, true);
         e.upTo(7, 3, 4);
         eq(2, e.season(7, numbers, counts), "all watched: the last season");
-        Episodes again = Episodes.parse(e.text() + "broken\n9\tx,1\n");
-        eq(e.text(), again.text(), "text round trip, damaged lines skipped");
+        Episodes again = Episodes.parse(e.text() + "broken\n9\tx,1\n", 0);
+        eq(e.text() + "broken\n9\tx,1\n", again.text(), "text round trip, lines it can't read kept as they are");
+        eq(0, again.count(9), "and not counted");
         again.set(7, 3, 4, false);
         eq(8, again.count(7), "unmarked after parse");
         again.set(5, 1, 1, true);
         again.set(5, 1, 1, false);
-        eq(false, again.text().contains("5\t"), "an emptied series leaves the file");
+        eq(false, again.shows().contains(5), "an emptied series is no longer followed");
+        eq(false, Episodes.parse(again.text(), 0).auto(5, 1, 1), "its mark taken off by hand is remembered");
         Episodes o = new Episodes();
         o.upTo(7, 1, 3);
         eq(null, o.last(7), "nothing opened yet");
-        o.opened(7, 3, 2);
-        o.opened(9, 8, 1);
+        o.opened(7, 3, 2, 60_000L * 100);
+        o.opened(9, 8, 1, 60_000L * 100);
         eq(2, o.season(7, numbers, counts), "the season of the episode last opened");
-        Episodes back = Episodes.parse(o.text());
+        Episodes back = Episodes.parse(o.text(), 0);
         eq(o.text(), back.text(), "text round trip with the last opened");
         eq(8, back.last(9)[0], "a series only opened: its season");
         eq(1, back.last(9)[1], "a series only opened: its episode");
         eq(3, back.count(7), "its marks stay");
+        eq(false, back.opened(7, 1, 1, 60_000L * 99), "an older play doesn't move it");
+        eq(true, back.opened(7, 1, 1, 60_000L * 101), "a later one does");
+        eq(1, back.season(7, numbers, counts), "its season is finished: the next one");
+        Episodes was = Episodes.parse("60625\t10001,10002\t80001\n312359\t10001\n5\t\t20003\n", 60_000L * 50);   // as saved before
+        eq(2, was.count(60625), "the old format: marks");
+        eq(8, was.last(60625)[0], "the old format: the last opened");
+        eq(3, was.shows().size(), "the old format: every series");
+        eq(true, was.text().startsWith("5\t\t20003\n60625\t10001,10002\t80001\n312359\t10001\n"), "and its lines are written the same");
+        eq(false, was.opened(5, 1, 1, 60_000L * 49), "an opening saved without a time is as old as the file");
         System.out.println("EpisodesTest: ok");
     }
 }

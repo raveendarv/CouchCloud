@@ -76,6 +76,30 @@ final class Account {
         }
     }
 
+    /** Saves a token made on the TV itself, in the file (and the format) recs.py token pushes. */
+    static void link(Context c, String access, String accountId) throws IOException, org.json.JSONException {
+        File f = new File(ProfileStore.dir(c), TOKEN_FILE);
+        writeJson(f, new JSONObject().put("access_token", access).put("account_id", accountId));
+        Token t = token(c);
+        if (t == null || !t.access.equals(access)) throw new IOException("couldn't save the token");
+        synchronized (lock) {
+            load(c).pulledAt = 0;   // maybe another account than before: pulled now, not in 6 hours
+            pullTriedAt = 0;
+            lastError = "";
+            save(c);
+        }
+        Prefs.version++;
+        Backup.changed(c);
+    }
+
+    /** Takes the token off the TV; what you rated stays, and what you rate from now on waits for the next one. */
+    static void unlink(Context c) throws IOException {
+        File f = new File(ProfileStore.dir(c), TOKEN_FILE);
+        if (f.exists() && !f.delete()) throw new IOException("couldn't delete the token");
+        Prefs.version++;
+        Backup.changed(c);
+    }
+
     private static Token readToken(File f, long stamp) {
         try (FileInputStream in = new FileInputStream(f)) {
             String text = read(in).trim();

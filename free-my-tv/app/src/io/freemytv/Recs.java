@@ -93,6 +93,7 @@ final class Recs {
         String imdbId;          // IMDb's id ("tt…", TMDB external_ids), what Stremio opens a title by; null without one
         String verdict;         // your verdict on it (Feedback), looked up by the home screen; not saved here
         java.io.File photo;     // one of your own photos (Photos): no title, no caption
+        String jellyfin;        // My library: its item in your Jellyfin. One TMDB doesn't know (a home video) has an id below 0
         String elsewhere;       // the service it streams on (subscription, free or with ads) when none of the TV's apps has it
         String rentOn;          // the store it can be rented or bought from, when it streams nowhere (the Others tab says "Rent on …")
         boolean other;          // New & upcoming tab: not out yet (window = SOON); the card opens the info page
@@ -139,7 +140,7 @@ final class Recs {
 
     private static final String API = "https://api.themoviedb.org/3";
     /** The backdrops: on a 720p UI, TMDB's 1280-wide copy shows the same and is lighter to download and decode. */
-    private static final String IMAGES = "https://image.tmdb.org/t/p/" + (Backdrop.W <= 1280 ? "w1280" : "original");
+    private static final String IMAGES = Backdrop.W <= 1280 ? "w1280" : "original";
     /** TMDB's Animation genre (movies and shows: cartoons and anime), left out with hide_animation=true. */
     private static final int ANIMATION = 16;
     /** A set of cards: what a tab's row starts with, and grows by. */
@@ -261,6 +262,32 @@ final class Recs {
         failed.remove(what);
         return false;
     }
+
+    /** A key or address changed on the TV: what the old one refused, failed or found is asked again (sourceStamp sees TMDB's key). */
+    void keysChanged(int service) {
+        failed.clear();
+        failedAt = linkRetryAt = 0;
+        error = "";
+        //noinspection ResultOfMethodCallIgnored
+        new File(context.getFilesDir(), "recs-status.json").delete();   // the settings screen: "Fetching titles…", not the old error
+        if (service == Services.JELLYFIN) {
+            myListFailedAt.remove(LIBRARY);
+            listAts.remove(LIBRARY);
+        } else if (service == Services.RADARR) {
+            radarrUp = false;   // HomeView asks as soon as it shows
+            lists.remove(DOWNLOADED_LIST);
+            listAts.remove(DOWNLOADED_LIST);
+            myListFailedAt.clear();
+        } else if (service == Services.WATCHMODE) {   // the titles without a page of their own are looked up with the new key
+            SharedPreferences.Editor e = cache.edit().remove("wm:refused");
+            for (Map.Entry<String, ?> old : cache.getAll().entrySet()) if (old.getKey().startsWith("lk:") && "".equals(old.getValue())) e.remove(old.getKey());
+            e.apply();
+        } else if (service == Services.ACCOUNT) {
+            myListFailedAt.clear();
+            syncSoon();
+        }
+    }
+
     private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
 
     /**
@@ -279,7 +306,7 @@ final class Recs {
     }
 
     private void choose(Pick p) {
-        if (p.backdrop == null) return;
+        if (p.backdrop == null || Jellyfin.isImage(p.backdrop)) return;   // Jellyfin's is for its own tab
         String json;
         synchronized (CHOSEN) {
             if (p.backdrop.equals(CHOSEN.put(p.kind + ":" + p.id, p.backdrop))) return;
@@ -455,7 +482,7 @@ final class Recs {
         List<Pick> out = new ArrayList<>();
         for (Tabs.Tab t : Tabs.ALL) {
             List<Pick> l = lists.get(listKey(t));
-            if (l != null) out.addAll(l);
+            if (l != null) for (Pick p : l) if (p.id > 0) out.add(p);   // a home video stays in its tab: not on the screensaver, nor in the profile
         }
         return out;
     }
@@ -501,7 +528,7 @@ final class Recs {
     List<Pick> now(Tabs.Tab tab) {
         if (!hasKey(context) || tab == null) return new ArrayList<>();
         List<Pick> pool = candidates(tab);
-        if (pool.isEmpty() || tab.watchlist) return pool;
+        if (pool.isEmpty() || tab.own()) return pool;
         String rk = rowKey(tab);
         synchronized (rowLock) {
             loadShown();
@@ -533,6 +560,11 @@ final class Recs {
             Set<String> watchlist = Account.watchlist(context);
             for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop)) list.add(p);
             return Rows.filterListLanguage(list, listLanguage(), p -> p.lang);
+        }
+        if (tab.library) {
+            String only = tabKind(tab);
+            for (Pick p : source) if (only.isEmpty() || only.equals(p.kind)) list.add(p);
+            return list;
         }
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, language = tab.pan ? panLanguage() : "", kind = tabKind(tab);
@@ -651,6 +683,7 @@ final class Recs {
             long now = System.currentTimeMillis();
             boolean added = false;
             for (Pick p : visible) {
+                if (p.id < 0) continue;
                 Long was = shownAt.put(key(p), now);
                 boolean cameBack = was != null && now - was >= Rows.AWAY;
                 if (cameBack) comebacks.merge(key(p), 1, Integer::sum);
@@ -711,7 +744,8 @@ final class Recs {
      */
     void fresh(Tabs.Tab tab) {
         if (tab == null) return;
-        if (tab.watchlist) {
+        if (tab.own()) {
+            if (tab.library) myListFailedAt.remove(tab.id);   // OK on the tab: you may have just turned the computer on
             reload(tab, 0);
             return;
         }
@@ -732,7 +766,7 @@ final class Recs {
      * hear when they are in. Nothing when the row is full, is being extended, or found nothing more lately.
      */
     void more(Tabs.Tab tab) {
-        if (!hasKey(context) || tab == null || tab.watchlist) return;
+        if (!hasKey(context) || tab == null || tab.own()) return;
         List<Pick> l = lists.get(tab.id);
         if (l == null || l.isEmpty()) return;   // no list yet: the refresh brings it
         final String rk = rowKey(tab);
@@ -1038,7 +1072,9 @@ final class Recs {
     }
 
     private boolean myListInBackoff(String id) {
-        return Rows.myListInBackoff(myListFailedAt.get(id), android.os.SystemClock.elapsedRealtime());
+        Long at = myListFailedAt.get(id);
+        long now = android.os.SystemClock.elapsedRealtime();
+        return Rows.myListInBackoff(at, now) || (LIBRARY.equals(id) && at != null && now - at < LIBRARY_WAIT);
     }
 
     /** HomeView: the tab on screen, whose cards trim() keeps. */
@@ -1064,7 +1100,8 @@ final class Recs {
         synchronized (images) {
             Backdrop b = images.get(key);
             if (b != null) return b;
-            if (failedLately("i:" + key, IMAGE_WAIT) || !pending.add(key)) return null;   // asked every frame: a failure waits a minute
+            if (failedLately("i:" + key, imageWait(key))) return Jellyfin.isImage(key) ? plain : null;   // asked every frame: a failure waits a minute
+            if (!pending.add(key)) return null;
         }
         imageIo.execute(() -> {
             try {
@@ -1087,6 +1124,7 @@ final class Recs {
     /** With a key: fetches the list if stale or the time of day (morning/afternoon/night) changed; then the details. */
     void refreshIfStale() {
         if (!hasKey(context)) return;
+        libraryChanged();
         profileJob.consider(context, this);
         if (fetching) return;
         long now = System.currentTimeMillis();
@@ -1102,16 +1140,16 @@ final class Recs {
         List<Tabs.Tab> stale = new ArrayList<>();
         for (Tabs.Tab t : Tabs.enabled()) {
             String id = listKey(t);
-            if (t.watchlist && myListInBackoff(id)) continue;
+            if (t.own() && myListInBackoff(id)) continue;
             long at = listAts.getOrDefault(id, 0L);
             List<Pick> l = lists.get(id);
-            boolean expired = l == null || at == 0 || now - at > LIST_EVERY || now < at;
-            if (expired || (!t.watchlist && (all || l.isEmpty()))) stale.add(t);
+            boolean expired = l == null || at == 0 || now - at > (t.library ? LIBRARY_EVERY : LIST_EVERY) || now < at;
+            if (expired || (!t.own() && (all || l.isEmpty()))) stale.add(t);
         }
         boolean missing = false;
         for (Pick pick : wanted()) {
             if (!pick.detailed) missing |= !failedLately("d:" + key(pick), WANTED_WAIT);
-            else if (pick.backdrop != null && !hasImage(pick)) missing |= !failedLately("i:" + pick.backdrop, IMAGE_WAIT);
+            else if (pick.backdrop != null && !hasImage(pick)) missing |= !failedLately("i:" + pick.backdrop, imageWait(pick.backdrop));
             missing |= needsLink(pick);
         }
         Profile profile = ProfileStore.get(context);
@@ -1142,7 +1180,7 @@ final class Recs {
                     Tabs.Tab t = order.get(i);
                     long started = System.currentTimeMillis();
                     try {
-                        if (t.watchlist) {
+                        if (t.own()) {
                             if (!fetchMyList(t)) continue;
                         } else {
                             fetchList(t, p, stale.indexOf(t) * 10 * 60_000L);
@@ -1190,13 +1228,15 @@ final class Recs {
                 for (Pick pick : wanted()) {
                     if (!pick.detailed && failedLately("d:" + key(pick), WANTED_WAIT)) continue;
                     if (pick.detailed && pick.backdrop == null) continue;
-                    if (pick.detailed && !hasImage(pick) && failedLately("i:" + pick.backdrop, IMAGE_WAIT) && !needsLink(pick)) continue;
+                    if (pick.detailed && !hasImage(pick) && failedLately("i:" + pick.backdrop, imageWait(pick.backdrop)) && !needsLink(pick)) continue;
                     tried++;
                     try {
                         if (!pick.detailed) fetchDetails(pick);
                         if (pick.backdrop != null) download(pick);
                     } catch (Exception e) {
-                        failed.put(pick.detailed ? "i:" + pick.backdrop : "d:" + key(pick), System.currentTimeMillis());
+                        if (pick.detailed) imageFailed(pick.backdrop);
+                        else failed.put("d:" + key(pick), System.currentTimeMillis());
+                        if (pick.detailed && Jellyfin.isImage(pick.backdrop)) continue;   // its computer is off, or the item has no picture: not an error
                         failures++;
                         last = e.getMessage() == null ? e.toString() : e.getMessage();
                         AppLog.w((pick.detailed ? "image “" : "details “") + pick.title + "”: " + last);
@@ -1702,10 +1742,12 @@ final class Recs {
         if (myListInBackoff(id)) return false;   // the effective side may have changed since this refresh was queued
         List<Pick> list;
         try {
-            list = DOWNLOADED_LIST.equals(id) ? fetchDownloaded(id) : fetchWatchlist(id);
+            list = tab.library ? fetchLibrary(id) : DOWNLOADED_LIST.equals(id) ? fetchDownloaded(id) : fetchWatchlist(id);
         } catch (IOException | RuntimeException e) {
-            myListFailedAt.put(id, android.os.SystemClock.elapsedRealtime());
+            boolean again = myListFailedAt.put(id, android.os.SystemClock.elapsedRealtime()) != null;
             listAts.remove(id);
+            if (tab.library) libraryState = e instanceof Jellyfin.Failure ? ((Jellyfin.Failure) e).state : Jellyfin.ERROR;
+            if (tab.library && again) return false;   // the computer is still off: said once
             AppLog.w("recommendations: " + id + ": " + e);
             return false;
         }
@@ -1770,6 +1812,77 @@ final class Recs {
                 AppLog.w("watchlist " + k + ": " + e);
             }
         }
+        return list;
+    }
+
+    private static final String LIBRARY = "library";
+    private static final long LIBRARY_EVERY = 30 * 60_000L, LIBRARY_WAIT = 5 * 60_000L;   // opening the tab asks sooner (HomeView)
+    /** The answer to the last fetch of My library (Jellyfin.OK…), or NO_USER: several people use the server, none is picked. */
+    static final int NO_USER = -1;
+    private volatile int libraryState = Jellyfin.OK;
+
+    int libraryState() { return libraryState; }
+
+    /** My library was fetched, whatever it holds. */
+    boolean libraryFetched() { return lists.containsKey(LIBRARY) && libraryState == Jellyfin.OK; }
+
+    /** Another server, another user, or none any more: what was saved from the last one goes. */
+    private void libraryChanged() {
+        int source = JellyfinUser.source();
+        if (source == cache.getInt("librarySource", 0)) return;
+        cache.edit().putInt("librarySource", source).apply();
+        lists.remove(LIBRARY);
+        listAts.remove(LIBRARY);
+        fetchedAt.remove(LIBRARY);
+        myListFailedAt.remove(LIBRARY);
+        libraryState = Jellyfin.OK;
+    }
+
+    /**
+     * What was added to your Jellyfin last. A title TMDB knows gets its details as any other (Jellyfin's pictures until
+     * then); another keeps Jellyfin's own name and picture.
+     */
+    private List<Pick> fetchLibrary(String id) throws IOException {
+        int source = JellyfinUser.source();
+        String user = JellyfinUser.id();
+        List<Pick> list = new ArrayList<>();
+        if (user == null) {
+            libraryState = NO_USER;
+            return list;
+        }
+        Map<String, Pick> known = new HashMap<>();
+        List<Pick> old = lists.get(id);
+        if (old != null) for (Pick p : old) known.put(key(p), p);
+        Set<String> have = new HashSet<>();
+        for (Jellyfin.Item it : Jellyfin.recent(Keys.jellyfinUrl(), Keys.jellyfin(), user, DOWNLOADED_MAX)) {
+            boolean tmdb = it.tmdb > 0 && !it.type.equals("Video");
+            Pick p = new Pick();
+            p.kind = it.type.equals("Series") ? "tv" : "movie";
+            p.id = tmdb ? it.tmdb : -1 - (it.id.hashCode() & 0x3FFFFFFF);
+            if (!have.add(key(p))) continue;   // a second copy
+            if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
+            if (!tmdb || !p.detailed) {
+                p.title = it.name;
+                p.year = it.year;
+                p.backdrop = tmdb ? chosen(p.kind, p.id, it.wide) : it.wide;
+                p.poster = it.poster;
+                if (!tmdb) {
+                    List<String> parts = new ArrayList<>();
+                    if (p.kind.equals("tv")) parts.add(Ui.tr("Series"));
+                    if (it.year > 0) parts.add(String.valueOf(it.year));
+                    long minutes = it.duration / 60_000;
+                    if (minutes > 0) parts.add(minutes >= 60 ? Ui.trf("{h}h {m}m", "h", minutes / 60, "m", minutes % 60) : Ui.trf("{m}m", "m", minutes));
+                    parts.add("Jellyfin");
+                    p.meta = String.join(" \u00b7 ", parts);
+                    p.detailed = true;
+                }
+            }
+            p.jellyfin = it.id;
+            list.add(p);
+        }
+        if (source != JellyfinUser.source()) throw new IOException("another Jellyfin was set meanwhile");
+        for (String what : failed.keySet()) if (what.startsWith("i:/jf-")) failed.remove(what);   // it answers: its pictures may come now
+        libraryState = Jellyfin.OK;
         return list;
     }
 
@@ -2155,7 +2268,7 @@ final class Recs {
         Map<String, Double> nudges = Feedback.nudges(context, now);
         Set<String> hidden = Account.seen(context), watchlist = Account.watchlist(context);
         for (Tabs.Tab t : Tabs.ALL) {
-            if (t.watchlist) continue;
+            if (t.own()) continue;
             List<Pick> l = lists.get(t.id);
             if (l == null) continue;
             List<Scorer.Item> items = new ArrayList<>();
@@ -2482,7 +2595,7 @@ final class Recs {
     /** Out already, and TMDB lists no service for it in REGION (not even one the TV lacks, or a rental): JustWatch may know one. */
     private static boolean noService(Pick p) {
         long now = System.currentTimeMillis();
-        return p.detailed && p.app == null && p.elsewhere == null && p.rentOn == null
+        return p.id > 0 && p.detailed && p.app == null && p.elsewhere == null && p.rentOn == null
                 && p.releasedAt > 0 && p.releasedAt <= now && p.inCinemas <= now;
     }
 
@@ -2665,6 +2778,11 @@ final class Recs {
         }
     }
 
+    /** Work for the other parts of the app that waits on TMDB: one of the details' threads. */
+    void background(Runnable work) {
+        detailIo.execute(work);
+    }
+
     /** A TMDB call for the other parts of the app (Continue Watching looks a title up by name). */
     JSONObject api(String path) throws IOException, org.json.JSONException {
         return get(path);
@@ -2719,7 +2837,7 @@ final class Recs {
 
     /** Synchronized: the fetch job (io) and an image build (imageIo) may want the same file; the second finds it there. */
     private void download(Pick p) throws IOException {
-        download(IMAGES + p.backdrop, imageFile(p));
+        download(IMAGES, Backdrop.W, p.backdrop, imageFile(p));
     }
 
     /** The narrow card's poster or the wide card's logo (w500: the card is 336 across), in a folder of its own: the screensaver reads the other. */
@@ -2727,23 +2845,29 @@ final class Recs {
         if (path == null) return null;
         File f = new File(new File(context.getCacheDir(), "recs-posters"), path.replace("/", ""));
         try {
-            download("https://image.tmdb.org/t/p/w500" + path, f);
+            download("w500", 500, path, f);
             Bitmap b = BitmapFactory.decodeFile(f.getPath());
             //noinspection ResultOfMethodCallIgnored
             if (b == null) f.delete();   // unreadable: fetched again next time
             return b;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
-            AppLog.w("poster or logo \u201c" + p.title + "\u201d: " + e.getMessage());
+            if (!Jellyfin.isImage(path)) AppLog.w("poster or logo \u201c" + p.title + "\u201d: " + e.getMessage());
             return null;   // the card is cut from the backdrop, as before
         }
     }
 
-    private synchronized void download(String url, File f) throws IOException {
+    /** TMDB's picture in its `size`, or Jellyfin's `width` wide. */
+    private synchronized void download(String size, int width, String path, File f) throws IOException {
         if (f.exists()) return;
         //noinspection ResultOfMethodCallIgnored
         f.getParentFile().mkdirs();
+        if (Jellyfin.isImage(path)) {
+            Jellyfin.image(Keys.jellyfinUrl(), Keys.jellyfin(), path, width, f);
+            prune(f.getParentFile());
+            return;
+        }
         File part = new File(f.getPath() + ".part");
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL("https://image.tmdb.org/t/p/" + size + path).openConnection();
         c.setConnectTimeout(8000);
         c.setReadTimeout(20000);
         try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
@@ -2795,9 +2919,40 @@ final class Recs {
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
-            failed.put("i:" + p.backdrop, System.currentTimeMillis());
+            imageFailed(p.backdrop);
+            if (Jellyfin.isImage(p.backdrop)) {
+                notifyListeners();   // the plain card, not one that seems to load for as long as the computer is off
+                return;
+            }
             AppLog.w("recommendation image: " + e.getMessage());
         }
+    }
+
+    /** What a Jellyfin item without a picture shows, or one whose picture can't be had now: made once, never released. */
+    private volatile Backdrop plain;
+
+    private void imageFailed(String path) {
+        if (Jellyfin.isImage(path) && plain == null) {
+            try {
+                plain = plainBackdrop();
+            } catch (OutOfMemoryError e) {
+                AppLog.w("plain card: no memory");
+            }
+        }
+        failed.put("i:" + path, System.currentTimeMillis());
+    }
+
+    private static Backdrop plainBackdrop() {
+        Bitmap b = Bitmap.createBitmap(Backdrop.W, Backdrop.H, Bitmap.Config.ARGB_8888);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.DITHER_FLAG);
+        paint.setShader(new android.graphics.LinearGradient(0, 0, Backdrop.W, Backdrop.H, 0xFF3A3A46, 0xFF1E1E26, android.graphics.Shader.TileMode.CLAMP));
+        new android.graphics.Canvas(b).drawPaint(paint);
+        return Backdrop.make(b, true);
+    }
+
+    /** A Jellyfin picture that didn't come waits longer (its computer is off for hours); fetchLibrary asks again as soon as it answers. */
+    private static long imageWait(String path) {
+        return Jellyfin.isImage(path) ? 10 * 60_000L : IMAGE_WAIT;
     }
 
     void trim() {
@@ -3063,7 +3218,7 @@ final class Recs {
         long now = System.currentTimeMillis();
         for (List<Pick> list : lists.values()) {
             for (Pick p : new ArrayList<>(list)) {
-                if (!p.detailed || p.upcoming() || seen.contains(key(p)) || found.containsKey(key(p))) continue;
+                if (p.id < 0 || !p.detailed || p.upcoming() || seen.contains(key(p)) || found.containsKey(key(p))) continue;
                 if (!searchKind.isEmpty() && !searchKind.equals(p.kind)) continue;
                 if (!searchLang.isEmpty() && !searchLang.equals(p.lang)) continue;
                 p.rank = Titles.searchRank("", p.title, "", p.imdbVotes, p.popularity, p.releasedAt, now);
@@ -3562,15 +3717,15 @@ final class Recs {
                 String text = "";
                 File f = watchedFile();
                 if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { text = read(in); } catch (IOException ignored) { }
-                watched = Episodes.parse(text);
+                watched = Episodes.parse(text, f.lastModified());
             }
             return watched;
         }
     }
 
     void watchedChanged() {
-        final String text = watched().text();
         rowIo.execute(() -> {
+            String text = watched().text();   // read here: two threads change it, and the older text must not land last
             File f = watchedFile(), part = new File(f.getPath() + ".part");
             //noinspection ResultOfMethodCallIgnored
             f.getParentFile().mkdirs();
@@ -3680,14 +3835,18 @@ final class Recs {
         thumbIo.execute(() -> {
             try {
                 // TMDB's small copy, brought down to the card's own size (a poster: 268 × 402; wide: 384 × 216; two thirds of that on a 720p UI).
-                HttpURLConnection c = (HttpURLConnection) new URL("https://image.tmdb.org/t/p/" + (whole ? "w342" : "w500") + path).openConnection();
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(10000);
                 Bitmap b;
-                try (InputStream in = c.getInputStream()) {
-                    b = BitmapFactory.decodeStream(in);
-                } finally {
-                    c.disconnect();
+                if (Jellyfin.isImage(path)) {
+                    b = small(p, path);
+                } else {
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://image.tmdb.org/t/p/" + (whole ? "w342" : "w500") + path).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(10000);
+                    try (InputStream in = c.getInputStream()) {
+                        b = BitmapFactory.decodeStream(in);
+                    } finally {
+                        c.disconnect();
+                    }
                 }
                 if (b == null) throw new IOException("unreadable image");
                 int tw = whole ? (Backdrop.W <= 1280 ? 180 : 268) : Backdrop.W <= 1280 ? 256 : HomeApps.TILE_W, th = whole ? tw * 3 / 2 : tw * 9 / 16;   // 268: Search's card, focused
@@ -3712,7 +3871,7 @@ final class Recs {
             for (Map.Entry<String, List<Pick>> entry : lists.entrySet()) {
                 JSONArray a = new JSONArray();
                 for (Pick p : entry.getValue()) {
-                    a.put(new JSONObject().put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop).put("poster", p.poster).put("art", p.art).put("logo", p.logo).put("link", p.link == null ? "" : p.link)
+                    a.put(new JSONObject().put("jf", p.jellyfin).put("id", p.id).put("kind", p.kind).put("title", p.title).put("backdrop", p.backdrop).put("poster", p.poster).put("art", p.art).put("logo", p.logo).put("link", p.link == null ? "" : p.link)
                             .put("meta", p.meta).put("app", p.app == null ? "" : p.app).put("pkg", p.pkg == null ? "" : p.pkg)
                             .put("detailed", p.detailed).put("lang", p.lang).put("features", new JSONArray(p.features))
                             .put("genre", p.firstGenre).put("actor", p.leadActor).put("pop", p.popularity).put("released", p.releasedAt)
@@ -3756,6 +3915,7 @@ final class Recs {
             if (o == null) continue;
             Pick p = new Pick();
             p.id = o.optInt("id");
+            p.jellyfin = o.has("jf") ? o.optString("jf") : null;
             p.kind = o.optString("kind");
             p.title = o.optString("title");
             p.backdrop = o.optString("backdrop").isEmpty() ? null : o.optString("backdrop");   // "" would name the cache folder itself

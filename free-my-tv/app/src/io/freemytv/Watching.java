@@ -35,15 +35,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * "Continue Watching": what you were watching in each app and where you stopped, as a row under the shelf. Two
+ * "Continue Watching": what you were watching in each app and where you stopped, as a row under the shelf. Three
  * sources, each a file in files/watching with one writer, so two processes never write the same file:
  *  - sessions.json (PlaybackListener, the main process): the TV's media sessions while an app plays: the title, the
  *    picture, the position and the duration as the app publishes them (JioHotstar, YouTube and Stremio give it all;
  *    Netflix and Prime Video only the position). A title opened from one of our cards is noted in launched.json (the
  *    home screen writes it): the listener names a nameless session by it.
+ *  - jellyfin.json (the home screen's process): what your Jellyfin user stopped half way, from your own server.
  *  - stremio.json (the home screen's process): Stremio's library from its account (config.properties
  *    stremio_auth_key, from tools/stremio_login.py), with the episode and the position; with it, Stremio's sessions are
  *    left out (the account knows more).
+ * For the series' pages (SeriesWatch): played.json (PlaybackListener) has the episodes played to their end, which leave
+ * sessions.json, and stremio-series.json (the home screen) every series of Stremio's library, finished episodes too.
  * hidden.json (the home screen): the cards you removed, key → when; a newer play of the same title shows it again.
  * Nothing here reads Android's own Watch Next table: on a retail TV only Google's home screen may.
  */
@@ -62,6 +65,9 @@ final class Watching {
         long position, duration;  // ms; duration 0 = unknown (no progress bar)
         long at;                  // when it was last playing
         boolean stremio;          // from the Stremio account
+        int jellyfin;             // from Jellyfin (mediaId: the item): JellyfinUser.source() then; 0 = not
+        String episode;           // the episode's own name, by which Jellyfin's media session goes; null when none
+        boolean played;           // a session's episode, played to its end (EpisodePlays.done)
         // The TMDB title it was opened as (from our cards): its picture and page when the app gives none.
         String pickKind, pickTitle, pickBackdrop;
         int pickId;
@@ -72,6 +78,9 @@ final class Watching {
         JSONObject toJson() throws JSONException {
             JSONObject o = new JSONObject().put("key", key).put("pkg", pkg).put("app", app).put("position", position)
                     .put("duration", duration).put("at", at).put("stremio", stremio).put("pickId", pickId);
+            if (jellyfin != 0) o.put("jellyfin", jellyfin);
+            if (episode != null) o.put("episode", episode);
+            if (played) o.put("played", true);
             if (title != null) o.put("title", title);
             if (subtitle != null) o.put("subtitle", subtitle);
             if (show != null) o.put("show", show);
@@ -103,6 +112,9 @@ final class Watching {
             e.duration = o.optLong("duration");
             e.at = o.optLong("at");
             e.stremio = o.optBoolean("stremio");
+            e.jellyfin = o.optInt("jellyfin");
+            e.episode = o.has("episode") ? o.optString("episode") : null;
+            e.played = o.optBoolean("played");
             e.pickKind = o.has("pickKind") ? o.optString("pickKind") : null;
             e.pickTitle = o.has("pickTitle") ? o.optString("pickTitle") : null;
             e.pickBackdrop = o.has("pickBackdrop") ? o.optString("pickBackdrop") : null;
@@ -161,7 +173,7 @@ final class Watching {
     static final long KEEP_MS = 21 * 24 * 3600_000L;   // older plays drop off
     /** A title opened from our cards names a nameless session that starts within this long. */
     static final long LAUNCH_MS = 30 * 60_000L;
-    static final String STREMIO_PKG = "com.stremio.one";
+    static final String STREMIO_PKG = "com.stremio.one", JELLYFIN_PKG = "org.jellyfin.androidtv";
     private static final String STREMIO_API = "https://api.strem.io/api/";
     private static final long STREMIO_EVERY = 10 * 60_000L;
     private static final int ART_W = 480;           // saved pictures: enough for a 390-wide card on a 1080p UI
@@ -181,7 +193,8 @@ final class Watching {
     private final Set<String> artPending = new HashSet<>();   // guarded by arts
     private final Map<String, Long> artFailed = new HashMap<>();
     private List<Entry> merged = new ArrayList<>();
-    private long sessionsStamp = -1, stremioStamp = -1, hiddenStamp = -1, lookupsStamp = -1;
+    private long sessionsStamp = -1, stremioStamp = -1, hiddenStamp = -1, lookupsStamp = -1, jellyfinStamp = -1;
+    private int jellyfinSource;
     /** Titles looked up on TMDB by name for their picture (key → the title found, {} when none); looking: in progress. */
     private Map<String, JSONObject> lookups = new HashMap<>();
     private final Set<String> looking = new HashSet<>();
@@ -220,6 +233,9 @@ final class Watching {
 
     static File sessionsFile(Context c) { return new File(dir(c), "sessions.json"); }
     static File stremioFile(Context c) { return new File(dir(c), "stremio.json"); }
+    static File jellyfinFile(Context c) { return new File(dir(c), "jellyfin.json"); }
+    static File playedFile(Context c) { return new File(dir(c), "played.json"); }
+    static File seriesFile(Context c) { return new File(dir(c), "stremio-series.json"); }
     static File hiddenFile(Context c) { return new File(dir(c), "hidden.json"); }
     static File launchedFile(Context c) { return new File(dir(c), "launched.json"); }
     static File lookupsFile(Context c) { return new File(dir(c), "lookups.json"); }
@@ -273,11 +289,16 @@ final class Watching {
 
     // MARK: - The row (the home screen's process)
 
-    /** The cards, newest first: the sessions and Stremio's library, less the hidden, the finished and the old. */
+    /** The cards, newest first: the sessions, Stremio's library and Jellyfin's, less the hidden, the finished and the old. */
     synchronized List<Entry> list() {
         File s = sessionsFile(context), st = stremioFile(context), hd = hiddenFile(context), lk = lookupsFile(context);
         long ss = s.lastModified(), ts = st.lastModified(), hs = hd.lastModified(), ls = lk.lastModified();
-        if (ss == sessionsStamp && ts == stremioStamp && hs == hiddenStamp && ls == lookupsStamp) return merged;
+        File jf = jellyfinFile(context);
+        long js = jf.lastModified();
+        int source = JellyfinUser.source();
+        if (js == jellyfinStamp && source == jellyfinSource && ss == sessionsStamp && ts == stremioStamp && hs == hiddenStamp && ls == lookupsStamp) return merged;
+        jellyfinStamp = js;
+        jellyfinSource = source;
         sessionsStamp = ss;
         stremioStamp = ts;
         hiddenStamp = hs;
@@ -299,7 +320,20 @@ final class Watching {
         Map<String, Long> hidden = readHidden();
         boolean account = hasStremioAccount();
         List<Entry> all = new ArrayList<>();
-        for (Entry e : readEntries(s)) if (!(account && STREMIO_PKG.equals(e.pkg))) all.add(e);
+        List<Entry> own = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        if (source != 0) for (Entry e : readEntries(jf)) {
+            if (e.jellyfin != source) continue;   // another server's, or another user's
+            own.add(e);
+            names.add(e.title);
+            names.add(e.episode);
+        }
+        for (Entry e : readEntries(s)) {
+            if (account && STREMIO_PKG.equals(e.pkg)) continue;
+            if (source != 0 && JELLYFIN_PKG.equals(e.pkg) && Jellyfin.knows(e.title, e.at, names, js)) continue;
+            all.add(e);
+        }
+        all.addAll(own);
         if (account) all.addAll(readEntries(st));
         long now = System.currentTimeMillis();
         List<Entry> out = new ArrayList<>();
@@ -336,7 +370,7 @@ final class Watching {
     private static final int LOOKUP_VERSION = 2;
 
     private static boolean needsLookup(Entry e) {
-        return e.art == null && e.artUrl == null && e.pickBackdrop == null && !Titles.queries(e.show, e.title).isEmpty()
+        return e.jellyfin == 0 && e.art == null && e.artUrl == null && e.pickBackdrop == null && !Titles.queries(e.show, e.title).isEmpty()
                 && !e.pkg.contains("youtube") && !Keys.tmdb().isEmpty();
     }
 
@@ -487,7 +521,8 @@ final class Watching {
         io.execute(() -> {
             try {
                 File f = new File(artDir(context), name);
-                if (!f.exists() && url != null) download(url, f);
+                if (!f.exists() && Jellyfin.isImage(url)) Jellyfin.image(Keys.jellyfinUrl(), Keys.jellyfin(), url, ART_W, f);
+                else if (!f.exists() && url != null) download(url, f);
                 Bitmap b = decode(f, ART_W);
                 if (b == null) throw new IOException("unreadable picture");
                 Art a = new Art(b);
@@ -495,7 +530,7 @@ final class Watching {
                 notifyListener();
             } catch (IOException | RuntimeException e2) {
                 synchronized (arts) { artFailed.put(name, System.currentTimeMillis()); }
-                AppLog.w("watching picture: " + e2.getMessage());
+                if (!Jellyfin.isImage(url)) AppLog.w("watching picture: " + e2.getMessage());   // Jellyfin's computer is often asleep
             } finally {
                 synchronized (arts) { artPending.remove(name); }
             }
@@ -516,7 +551,7 @@ final class Watching {
 
     static void download(String url, File f) throws IOException {
         File part = new File(f.getPath() + ".part");
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = Keys.open(url);
         c.setConnectTimeout(8000);
         c.setReadTimeout(15000);
         try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(part)) {
@@ -570,6 +605,68 @@ final class Watching {
         }
     }
 
+    // MARK: - Jellyfin's
+
+    private static final long JELLYFIN_EVERY = 10 * 60_000L, JELLYFIN_RETRY = 60_000L;
+    private volatile long jellyfinAt = -JELLYFIN_EVERY, jellyfinFailedAt = -JELLYFIN_RETRY;   // elapsedRealtime
+    private volatile boolean jellyfinBusy;
+    private volatile int jellyfinFrom, jellyfinState;
+
+    /**
+     * Fetches what Jellyfin has half watched, unless it was less than `olderThan` ago (at most JELLYFIN_EVERY). A
+     * server that is off keeps the last list, and is said in the log once.
+     */
+    void refreshJellyfin(long olderThan) {
+        final int source = JellyfinUser.source();
+        if (source == 0 || jellyfinBusy) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (source == jellyfinFrom && (now - jellyfinAt < Math.min(olderThan, JELLYFIN_EVERY) || now - jellyfinFailedAt < JELLYFIN_RETRY)) return;
+        jellyfinBusy = true;
+        io.execute(() -> {
+            int state = Jellyfin.OK;
+            try {
+                String user = JellyfinUser.id();
+                if (user != null) {
+                    List<Entry> list = new ArrayList<>();
+                    for (Jellyfin.Item it : Jellyfin.resume(Keys.jellyfinUrl(), Keys.jellyfin(), user, MAX)) list.add(entry(it, source));
+                    writeEntries(jellyfinFile(context), list);   // the same list too: the file's time says until when Jellyfin knows better than a session
+                    synchronized (arts) { artFailed.clear(); }   // it answers: its pictures may come now
+                    notifyListener();
+                }
+                jellyfinAt = android.os.SystemClock.elapsedRealtime();
+            } catch (Jellyfin.Failure | RuntimeException e) {
+                state = e instanceof Jellyfin.Failure ? ((Jellyfin.Failure) e).state : Jellyfin.BAD_ANSWER;
+                if (state != jellyfinState) AppLog.w("jellyfin, continue watching: " + (e instanceof Jellyfin.Failure ? e.getMessage() : e.getClass().getSimpleName()));
+                jellyfinFailedAt = android.os.SystemClock.elapsedRealtime();
+            } finally {
+                jellyfinState = state;
+                jellyfinFrom = source;
+                jellyfinBusy = false;
+            }
+        });
+    }
+
+    private static Entry entry(Jellyfin.Item it, int source) {
+        Entry e = new Entry();
+        e.jellyfin = source;
+        e.pkg = JELLYFIN_PKG;
+        e.app = "Jellyfin";
+        e.mediaId = it.id;
+        e.key = JELLYFIN_PKG + "|" + it.id;
+        e.title = it.series != null ? it.series : it.name;
+        if (it.series != null) e.episode = it.name;
+        if (it.season > 0 && it.episode > 0) e.subtitle = Ui.trf("S{s} E{e}", "s", it.season, "e", it.episode);
+        e.position = it.position;
+        e.duration = it.duration;
+        e.at = it.playedAt;
+        if (!it.wide.equals(Jellyfin.NO_IMAGE)) e.artUrl = it.wide;
+        if (it.type.equals("Movie") && it.tmdb > 0) {
+            e.pickKind = "movie";
+            e.pickId = it.tmdb;
+        }
+        return e;
+    }
+
     // MARK: - Stremio's account
 
     static boolean hasStremioAccount() {
@@ -578,6 +675,17 @@ final class Watching {
 
     String stremioError() { return stremioError; }
 
+    /** Another Stremio account, or none: the last one's titles go, the new one's are fetched at the next look. */
+    synchronized void stremioChanged() {
+        //noinspection ResultOfMethodCallIgnored
+        stremioFile(context).delete();
+        //noinspection ResultOfMethodCallIgnored
+        seriesFile(context).delete();
+        sessionsStamp = -1;
+        stremioAt = 0;
+        stremioError = "";
+    }
+
     /** Fetches Stremio's library when it is 10 minutes old (or on the first call); the listener hears when it changed. */
     void refreshStremioIfStale() {
         if (!hasStremioAccount() || stremioBusy) return;
@@ -585,8 +693,12 @@ final class Watching {
         if (stremioAt != 0 && now - stremioAt < STREMIO_EVERY) return;
         stremioBusy = true;
         io.execute(() -> {
+            final String key = Keys.stremio();
             try {
-                List<Entry> list = fetchStremio();
+                List<Entry> series = new ArrayList<>();
+                List<Entry> list = fetchStremio(key, series);
+                if (!key.equals(Keys.stremio())) return;   // another account meanwhile (or none)
+                saveSeries(series);
                 List<Entry> before = readEntries(stremioFile(context));
                 boolean same = before.size() == list.size();
                 for (int i = 0; same && i < list.size(); i++) {
@@ -603,15 +715,46 @@ final class Watching {
                 stremioError = e.getMessage() == null ? e.toString() : e.getMessage();
                 AppLog.w("stremio library: " + stremioError);
             } finally {
-                stremioAt = System.currentTimeMillis();
+                stremioAt = key.equals(Keys.stremio()) ? System.currentTimeMillis() : 0;
                 stremioBusy = false;
             }
         });
     }
 
-    /** Stremio's library items with a position (what its own Continue Watching shows), newest first. */
-    private List<Entry> fetchStremio() throws IOException, JSONException {
-        JSONObject body = new JSONObject().put("authKey", Keys.stremio()).put("collection", "libraryItem")
+    private static final int SERIES_MAX = 60, FIND_MAX = 5;
+
+    /** The series' episodes, each with its TMDB id: asked once per series by its IMDb one, a few at a time (-1: TMDB doesn't know it). */
+    private void saveSeries(List<Entry> series) {
+        List<Entry> before = readEntries(seriesFile(context));
+        Map<String, Integer> ids = new HashMap<>();
+        for (Entry e : before) if (e.pickId != 0) ids.put(e.mediaId.substring(0, e.mediaId.indexOf(':')), e.pickId);
+        Collections.sort(series, (a, b) -> Long.compare(b.at, a.at));
+        if (series.size() > SERIES_MAX) series.subList(SERIES_MAX, series.size()).clear();
+        boolean same = before.size() == series.size(), ask = !Keys.tmdb().isEmpty();
+        int asked = 0;
+        for (int i = 0; i < series.size(); i++) {
+            Entry e = series.get(i);
+            String imdb = e.mediaId.substring(0, e.mediaId.indexOf(':'));
+            Integer id = ids.get(imdb);
+            if (id == null && ask && asked++ < FIND_MAX) {
+                try {
+                    JSONArray found = Recs.get(context).api("/find/" + imdb + "?external_source=imdb_id").optJSONArray("tv_results");
+                    id = found == null || found.length() == 0 ? -1 : found.getJSONObject(0).optInt("id", -1);
+                } catch (IOException | JSONException | RuntimeException ex) {
+                    ask = false;   // the next fetch tries again
+                    AppLog.w("stremio series " + imdb + ": " + ex.getMessage());
+                }
+            }
+            e.pickId = id == null ? 0 : id;
+            Entry b = same ? before.get(i) : null;
+            same = b != null && e.pickId == b.pickId && e.mediaId.equals(b.mediaId) && e.position == b.position && e.duration == b.duration && e.at == b.at;
+        }
+        if (!same) writeEntries(seriesFile(context), series);
+    }
+
+    /** Stremio's library items with a position (what its own Continue Watching shows), newest first; its series, whole, into `series`. */
+    private List<Entry> fetchStremio(String key, List<Entry> series) throws IOException, JSONException {
+        JSONObject body = new JSONObject().put("authKey", key).put("collection", "libraryItem")
                 .put("ids", new JSONArray()).put("all", true);
         JSONObject reply = postJson(STREMIO_API + "datastoreGet", body);
         if (reply.has("error")) {
@@ -650,6 +793,12 @@ final class Watching {
             if (background.startsWith("http")) e.artUrl = background;
             else if (poster.startsWith("http")) e.artUrl = poster;
             e.uri = "stremio:///detail/" + type + "/" + id + (video.isEmpty() ? "" : "/" + video);
+            if (type.equals("series") && Titles.stremioEpisode(video) != null) {
+                Entry s = Entry.fromJson(e.toJson());
+                long watched = isoDate(state.optString("lastWatched", ""));
+                if (watched > 0) s.at = watched;   // _mtime moves for other reasons too
+                series.add(s);
+            }
             if (e.finished()) continue;
             out.add(e);
         }

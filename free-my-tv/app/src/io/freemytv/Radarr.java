@@ -199,17 +199,29 @@ final class Radarr {
         return r;
     }
 
-    /**
-     * The id of the movie in Jellyfin (its /Items, by name and year, matched as `Releases.jellyfinId` does), or null: not there, not
-     * reachable, or the key refused. `key` is an API key made in Jellyfin's dashboard.
-     */
-    static String jellyfinItem(String base, String key, int tmdbId, String imdbId, String title, int year) {
+    // MARK: - Connected Services: whether an address and a key work, before they are saved (a state: OK, UNAUTHORIZED…)
+
+    static int check(String base, String key) {
+        return check(base, key, "/api/v3/system/status", "appName", "Radarr");
+    }
+
+    /** qBittorrent lets this TV in without a password (or it says 403). */
+    static int checkQbittorrent(String base) {
         try {
-            String path = "/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=" + java.net.URLEncoder.encode(title, "UTF-8")
-                + (year > 0 ? "&years=" + (year - 1) + "," + year + "," + (year + 1) : "");   // TMDB's year and the file's can differ by one
-            return Releases.jellyfinId(call(trim(base), "MediaBrowser Token=\"" + key.replace("\"", "") + "\"", "GET", path, null, READ, null), tmdbId, imdbId, title);
-        } catch (Failure | RuntimeException | java.io.UnsupportedEncodingException e) {
-            return null;
+            return call(trim(base), "", "GET", "/api/v2/app/version", null, READ, null).trim().matches("v?[0-9][^\\s<]*") ? OK : BAD_ANSWER;
+        } catch (Failure f) {
+            return f.state;
+        }
+    }
+
+    private static int check(String base, String key, String path, String field, String name) {
+        try {
+            Object o = Releases.json(call(trim(base), key, "GET", path, null, READ, null));
+            return o instanceof java.util.Map && String.valueOf(((java.util.Map<?, ?>) o).get(field)).contains(name) ? OK : BAD_ANSWER;
+        } catch (Failure f) {
+            return f.state;
+        } catch (RuntimeException e) {
+            return BAD_ANSWER;
         }
     }
 
@@ -260,13 +272,14 @@ final class Radarr {
         if (!base.startsWith("http://") && !base.startsWith("https://")) throw new Failure(UNREACHABLE, "");
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(base + path).openConnection();
+            URL url = new URL(base + path);
+            HomeNet.check(url, base);
+            c = (HttpURLConnection) url.openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(5000);
             c.setReadTimeout(readTimeout);
             c.setRequestMethod(method);
-            if (key.startsWith("MediaBrowser ")) c.setRequestProperty("Authorization", key);   // Jellyfin's way
-            else if (!key.isEmpty()) c.setRequestProperty("X-Api-Key", key);   // qBittorrent has none: the home network is let in
+            if (!key.isEmpty()) c.setRequestProperty("X-Api-Key", key);   // qBittorrent has none: the home network is let in
             c.setRequestProperty("Accept", "application/json");
             if (body != null) {
                 c.setDoOutput(true);

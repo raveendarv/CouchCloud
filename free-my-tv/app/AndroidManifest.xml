@@ -77,8 +77,9 @@
         android:banner="@drawable/banner"
         android:allowBackup="false"
         android:manageSpaceActivity=".SettingsActivity"
-        android:networkSecurityConfig="@xml/network_security_config"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic: Radarr, qBittorrent and Jellyfin at home speak plain http, at addresses typed on the TV.
+             HomeNet.check keeps plain http to those; everything else is https. -->
         <!-- manageSpaceActivity: the TV Settings' "Clear storage" opens our settings instead of wiping the app order,
              tabs and TMDB token. "Clear cache" still works: only logos and pictures. TCL's TV Manager clears data
              without asking this (Deep Cleanup > App data > Clean all): Backup restores what it takes. -->

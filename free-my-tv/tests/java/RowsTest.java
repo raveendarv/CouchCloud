@@ -53,6 +53,13 @@ public final class RowsTest {
         eq(false, Rows.myListInBackoff(fetchFailedAt, 72_000), "the failed side can retry after a minute");
         eq(false, Rows.myListInBackoff(null, 12_000), "the other side can still fetch");
 
+        java.util.List<String> ids = new java.util.ArrayList<>(Arrays.asList("trending", "library", "ta", "mylist"));
+        Rows.moveUp(ids, "ta", Arrays.asList("trending", "ta", "mylist"));   // My library isn't shown: over it, in one step
+        eq(Arrays.asList("ta", "trending", "library", "mylist"), ids, "a tab moves before the one shown before it");
+        Rows.moveUp(ids, "ta", Arrays.asList("ta", "trending", "mylist"));
+        eq(Arrays.asList("ta", "trending", "library", "mylist"), ids, "the first stays");
+        eq("ta,en-movie,library", Rows.withTab("ta,en-movie", "library"), "My library joins after the saved tabs");
+
         String P = Rows.POPULAR, T = Rows.TOP, R = Rows.REC;
         eq("[3, 2, 1]", Arrays.toString(Rows.quota(6)), "a set of six");
         eq("[1, 0, 0]", Arrays.toString(Rows.quota(1)), "one left to fill");

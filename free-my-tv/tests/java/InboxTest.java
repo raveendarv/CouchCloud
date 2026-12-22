@@ -35,6 +35,22 @@ public final class InboxTest {
         for (int i = 0; i < Inbox.MAX + 5; i++) l = Inbox.add(l, Inbox.GOT, "movie:" + i, "M", now);
         eq(Inbox.MAX, l.size(), "capped");
         eq(0, Inbox.parse("junk\nmovie\t\t1\t0\tx\n", now).size(), "junk lines skipped");
+
+        l = Inbox.add(Inbox.parse("", now), Inbox.OUT, "tv:7", "Show", now);
+        l = Inbox.addEpisodes(l, "tv:7", "Show", 20004, 1, now);
+        eq(1, l.size(), "new episodes take their reminder's place");
+        l = Inbox.addEpisodes(Inbox.parse(Inbox.write(l), now), "tv:7", "Show", 20004, 1, now);
+        eq(1, l.get(0).count, "told again after a restart: the same");
+        l = Inbox.addEpisodes(l, "tv:7", "Show", 20005, 2, now);
+        eq(1, l.size(), "one note a series");
+        eq(20004, l.get(0).episode, "unread: still from the first");
+        eq(3, l.get(0).count, "and they add up");
+        l = Inbox.add(l, Inbox.OUT, "tv:7", "Show", now);
+        eq(Inbox.NEW, l.get(0).kind, "a reminder's Out now after it says nothing more");
+        l.get(0).readAt = now;
+        l = Inbox.addEpisodes(l, "tv:7", "Show", 20007, 1, now);
+        eq(20007, l.get(0).episode, "read: starts again");
+        eq(1, l.get(0).count, "with its own count");
         System.out.println("InboxTest: ok");
     }
 }
