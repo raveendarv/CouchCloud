@@ -154,7 +154,7 @@ final class Recs {
     private static final int SERIES_MIN_VOTES = 3;
     private static final long LIST_EVERY = 6 * 3600_000L;
     /** Bump when what is saved for each title changes (the saved list is discarded and fetched again). */
-    private static final int CACHE_VERSION = 23;   // 23: key art is marked, a title without it keeps its logo; 22: the poster is kept, for the narrow card; 21: a non-English title takes its key art with the title on it; 20: the most voted picture only when clearly the favourite (19: the most voted; 18: TMDB's primary again)
+    private static final int CACHE_VERSION = 24;   // 24: a featurette stands in for a trailer; 23: key art is marked, a title without it keeps its logo; 22: the poster is kept, for the narrow card; 21: a non-English title takes its key art with the title on it; 20: the most voted picture only when clearly the favourite (19: the most voted; 18: TMDB's primary again)
     /** Your TMDB account's token (a v4 user access token), in files/recs, put there by tools/recs/recs.py token. */
     static final String TOKEN_FILE = Account.TOKEN_FILE;
     private static final int MANHA = 0, TARDE = 1, NOITE = 2;
@@ -1787,7 +1787,8 @@ final class Recs {
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
-            if (k != null && k.detailed && x.window.equals(k.window)) {   // keeps its details (not one that came out since: its card said "Coming")
+            // keeps its details (not one that came out since: its card said "Coming"; nor one to come without a trailer: its teaser may be out by now)
+            if (k != null && k.detailed && x.window.equals(k.window) && !(k.trailer == null && x.window.equals(SOON))) {
                 k.popularity = x.popularity;
                 list.set(i, x = k);
             }
@@ -2380,7 +2381,10 @@ final class Recs {
         }
     }
 
-    /** The trailer's YouTube key: an official Trailer first, then any Trailer, then a Teaser; null without one. */
+    /**
+     * The trailer's YouTube key: an official Trailer first, then any Trailer, then a Teaser, then a Featurette (an
+     * announced film's "glimpse" is filed so: KHxRK: Reunion); null without one.
+     */
     static String trailer(JSONObject videos) {
         JSONArray list = videos == null ? null : videos.optJSONArray("results");
         String best = null;
@@ -2389,7 +2393,7 @@ final class Recs {
             JSONObject v = list.optJSONObject(i);
             if (v == null || !"YouTube".equals(v.optString("site")) || v.optString("key").isEmpty()) continue;
             String type = v.optString("type");
-            int rank = type.equals("Trailer") ? (v.optBoolean("official") ? 3 : 2) : type.equals("Teaser") ? 1 : 0;
+            int rank = type.equals("Trailer") ? (v.optBoolean("official") ? 4 : 3) : type.equals("Teaser") ? 2 : type.equals("Featurette") ? 1 : 0;
             if (rank > bestRank) {
                 bestRank = rank;
                 best = v.optString("key");
