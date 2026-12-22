@@ -78,6 +78,7 @@ final class Prefs {
     static void reload() {
         String before = language();
         app.getSharedPreferences("settings", Context.MODE_MULTI_PROCESS);
+        Keys.reload();
         version++;
         if (!language().equals(before)) Ui.applyLanguage();
     }

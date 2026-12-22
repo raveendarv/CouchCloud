@@ -261,6 +261,29 @@ final class Recs {
         failed.remove(what);
         return false;
     }
+
+    /** A key or address changed on the TV: what the old one refused, failed or found is asked again (sourceStamp sees TMDB's key). */
+    void keysChanged(int service) {
+        failed.clear();
+        failedAt = linkRetryAt = 0;
+        error = "";
+        //noinspection ResultOfMethodCallIgnored
+        new File(context.getFilesDir(), "recs-status.json").delete();   // the settings screen: "Fetching titles…", not the old error
+        if (service == Services.RADARR) {
+            radarrUp = false;   // HomeView asks as soon as it shows
+            lists.remove(DOWNLOADED_LIST);
+            listAts.remove(DOWNLOADED_LIST);
+            myListFailedAt.clear();
+        } else if (service == Services.WATCHMODE) {   // the titles without a page of their own are looked up with the new key
+            SharedPreferences.Editor e = cache.edit().remove("wm:refused");
+            for (Map.Entry<String, ?> old : cache.getAll().entrySet()) if (old.getKey().startsWith("lk:") && "".equals(old.getValue())) e.remove(old.getKey());
+            e.apply();
+        } else if (service == Services.ACCOUNT) {
+            myListFailedAt.clear();
+            syncSoon();
+        }
+    }
+
     private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
 
     /**

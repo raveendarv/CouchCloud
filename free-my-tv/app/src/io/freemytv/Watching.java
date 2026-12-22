@@ -516,7 +516,7 @@ final class Watching {
 
     static void download(String url, File f) throws IOException {
         File part = new File(f.getPath() + ".part");
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = Keys.open(url);
         c.setConnectTimeout(8000);
         c.setReadTimeout(15000);
         try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(part)) {
@@ -578,6 +578,15 @@ final class Watching {
 
     String stremioError() { return stremioError; }
 
+    /** Another Stremio account, or none: the last one's titles go, the new one's are fetched at the next look. */
+    synchronized void stremioChanged() {
+        //noinspection ResultOfMethodCallIgnored
+        stremioFile(context).delete();
+        sessionsStamp = -1;
+        stremioAt = 0;
+        stremioError = "";
+    }
+
     /** Fetches Stremio's library when it is 10 minutes old (or on the first call); the listener hears when it changed. */
     void refreshStremioIfStale() {
         if (!hasStremioAccount() || stremioBusy) return;
@@ -585,8 +594,10 @@ final class Watching {
         if (stremioAt != 0 && now - stremioAt < STREMIO_EVERY) return;
         stremioBusy = true;
         io.execute(() -> {
+            final String key = Keys.stremio();
             try {
-                List<Entry> list = fetchStremio();
+                List<Entry> list = fetchStremio(key);
+                if (!key.equals(Keys.stremio())) return;   // another account meanwhile (or none)
                 List<Entry> before = readEntries(stremioFile(context));
                 boolean same = before.size() == list.size();
                 for (int i = 0; same && i < list.size(); i++) {
@@ -603,15 +614,15 @@ final class Watching {
                 stremioError = e.getMessage() == null ? e.toString() : e.getMessage();
                 AppLog.w("stremio library: " + stremioError);
             } finally {
-                stremioAt = System.currentTimeMillis();
+                stremioAt = key.equals(Keys.stremio()) ? System.currentTimeMillis() : 0;
                 stremioBusy = false;
             }
         });
     }
 
     /** Stremio's library items with a position (what its own Continue Watching shows), newest first. */
-    private List<Entry> fetchStremio() throws IOException, JSONException {
-        JSONObject body = new JSONObject().put("authKey", Keys.stremio()).put("collection", "libraryItem")
+    private List<Entry> fetchStremio(String key) throws IOException, JSONException {
+        JSONObject body = new JSONObject().put("authKey", key).put("collection", "libraryItem")
                 .put("ids", new JSONArray()).put("all", true);
         JSONObject reply = postJson(STREMIO_API + "datastoreGet", body);
         if (reply.has("error")) {

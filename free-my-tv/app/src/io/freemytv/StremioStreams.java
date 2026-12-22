@@ -7,7 +7,6 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -115,6 +114,12 @@ final class StremioStreams {
         return failed ? UNKNOWN : NO;   // every add-on answered with an empty list (or none serves this kind)
     }
 
+    /** Another Stremio account, or none: its add-ons and their answers are asked again. */
+    static synchronized void forget() {
+        addons = null;
+        synchronized (answers) { answers.clear(); }
+    }
+
     /** The add-ons of your Stremio account, from Stremio's API (what the app on the TV has installed). */
     private static synchronized List<Object[]> addons() throws IOException, JSONException {
         long now = System.currentTimeMillis();
@@ -167,7 +172,7 @@ final class StremioStreams {
     }
 
     private static String get(String url) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = Keys.open(url);
         c.setConnectTimeout(8000);
         c.setReadTimeout(15000);
         try {

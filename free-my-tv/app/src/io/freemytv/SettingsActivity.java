@@ -130,13 +130,13 @@ public class SettingsActivity extends Activity {
     }
 
     static final class SettingsView extends View implements Choreographer.FrameCallback {
-        private static final int MAIN = 0, HOME_CHOICE = 1, HOME_SETTINGS = 2, REMOTE_KEYS = 3, PICKER = 4, SHELF_EDIT = 5;
+        private static final int MAIN = 0, HOME_CHOICE = 1, HOME_SETTINGS = 2, REMOTE_KEYS = 3, PICKER = 4, SHELF_EDIT = 5, SERVICES = 6;
         private static final float LIST_ROW_H = 68, LIST_ROW_GAP = 6;
         private static final int PICK_VISIBLE = 9;
         private static final float LIST_X = 1000, LIST_R = 1824, LIST_TOP = 186, ROW_GAP = 8, CHOICE_H = 104;
-        // The main menu: seven rows, then the comparison, the picks (with the Watchmode credit) and two notices, all on
+        // The main menu: eight rows, then the comparison, the picks (with the Watchmode credit) and two notices, all on
         // one 1080 px screen.
-        private static final float MAIN_TOP = 140, ROW_H = 62, MAIN_GAP = 4;
+        private static final float MAIN_TOP = 130, ROW_H = 56, MAIN_GAP = 3;
         private static final int AMBER = 0xFFFFC266, INK = 0xFF1C1C1E;
 
         private final SettingsActivity activity;
@@ -157,7 +157,7 @@ public class SettingsActivity extends Activity {
         private String cityStatus = "";
         private final RectF tmp = new RectF(), rowRect = new RectF(), focusBox = new RectF();
         private JSONObject state = new JSONObject(), recs = new JSONObject();
-        private boolean hasKey;
+        private boolean hasKey, hasWatchmode;
         private int screen = MAIN, focus;
         private boolean running, okDown, backDown, wasBusy;
         private StaticLayout errorLayout;   // the last error, wrapped (rebuilt only when it changes)
@@ -166,7 +166,7 @@ public class SettingsActivity extends Activity {
         private long startedAt, lastNanos, pendingAt, lastSky;
         private int w, h;
         private float k = 1;
-        private Paint title, subtitle, version, rowLabel, rowValue, rowSub, header, cellLabel, cellValue, warn, spinner, white, shadow;
+        private Paint title, listTitle, subtitle, version, rowLabel, rowValue, rowSub, header, cellLabel, cellValue, warn, spinner, white, shadow;
         private TextPaint notice;
 
         private final Runnable poll = new Runnable() {
@@ -174,6 +174,8 @@ public class SettingsActivity extends Activity {
                 if (!running) return;
                 state = HomeMode.state(getContext());
                 hasKey = Recs.hasKey(getContext());
+                hasWatchmode = !Keys.watchmode().isEmpty();
+                if (screen == SERVICES) readServices();
                 recs = Recs.status(getContext());
                 boolean nowBusy = !busyText().isEmpty();
                 if (nowBusy) pendingAt = 0;
@@ -232,7 +234,7 @@ public class SettingsActivity extends Activity {
                         return Ui.trf("Home Screen, {mode}", "mode", value);
                     }
                     String[] names = {Ui.tr("Screensaver, preview"), Ui.tr("Home Settings"),
-                            Ui.tr("Shelf"), Ui.tr("Top Buttons"), Ui.tr("Remote Buttons"), Ui.tr("TV Settings")};
+                            Ui.tr("Shelf"), Ui.tr("Top Buttons"), Ui.tr("Remote Buttons"), Ui.tr("Connected Services"), Ui.tr("TV Settings")};
                     return row - 1 < names.length ? names[row - 1] : "";
                 }
                 case HOME_CHOICE: {
@@ -248,6 +250,8 @@ public class SettingsActivity extends Activity {
                     int at = keys ? row : pickScroll + row;
                     return at < labels.length ? labels[at] + ", " + values[at] : "";
                 }
+                case SERVICES:
+                    return Services.name(row) + ", " + serviceState(row);
                 case PICKER: {
                     int at = pickScroll + row;
                     if (at >= pickLabels.size()) return "";
@@ -294,12 +298,14 @@ public class SettingsActivity extends Activity {
             lastNanos = 0;
             handler.post(poll);
             Choreographer.getInstance().postFrameCallback(this);
+            if (screen == SERVICES) openSetup();
             spoken.readAgain();
             Photos.importInbox(getContext(), this::invalidate);   // photos a computer just sent
         }
 
         void pause() {
             running = false;
+            closeSetup();
             handler.removeCallbacks(poll);
             Choreographer.getInstance().removeFrameCallback(this);
         }
@@ -322,6 +328,7 @@ public class SettingsActivity extends Activity {
             Symbols.warm(getContext(), "check", 26 * k);
             title = Ui.text(Ui.displaySemibold, 50 * k, 0xFFFFFFFF);
             title.setTextAlign(Paint.Align.CENTER);
+            listTitle = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
             subtitle = Ui.text(Ui.regular, 26 * k, 0x99FFFFFF);
             subtitle.setTextAlign(Paint.Align.CENTER);
             version = Ui.text(Ui.regular, 22 * k, 0x66FFFFFF);
@@ -363,7 +370,8 @@ public class SettingsActivity extends Activity {
 
         private int rowCount() {
             switch (screen) {
-                case MAIN: return 7;
+                case MAIN: return 8;
+                case SERVICES: return Services.COUNT;
                 case HOME_CHOICE: return 2;
                 case HOME_SETTINGS: return Math.min(SETTINGS_VISIBLE, settingLabels().length);
                 case PICKER: return Math.min(PICK_VISIBLE, pickLabels.size());
@@ -389,6 +397,10 @@ public class SettingsActivity extends Activity {
             }
             scene.drawBackground(c);
 
+            if (screen == SERVICES) {
+                drawServices(c);
+                return;
+            }
             // On the left: big symbol, title, description.
             float cx = 500 * k;
             Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
@@ -405,8 +417,8 @@ public class SettingsActivity extends Activity {
             String mode = freeActive() ? "Free My TV" : Ui.tr("Original");
             String[] labels = {Ui.tr("Home Screen"), Ui.tr("Screensaver"),
                     Ui.tr("Home Settings"), Ui.tr("Shelf"), Ui.tr("Top Buttons"),
-                    Ui.tr("Remote Buttons"), Ui.tr("TV Settings")};
-            String[] values = {working ? "" : mode, Ui.tr("Preview"), "", "", "", "", ""};
+                    Ui.tr("Remote Buttons"), Ui.tr("Connected Services"), Ui.tr("TV Settings")};
+            String[] values = {working ? "" : mode, Ui.tr("Preview"), "", "", "", "", "", ""};
             for (int i = 0; i < labels.length; i++) {
                 float y = (MAIN_TOP + i * (ROW_H + MAIN_GAP)) * k;
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + ROW_H * k);
@@ -466,7 +478,7 @@ public class SettingsActivity extends Activity {
             String line;
             String error = recs.optString("error");
             int count = recs.optInt("count");
-            if (!hasKey) line = Ui.tr("No TMDB key: see the README (config.properties).");
+            if (!hasKey) line = Ui.tr("No TMDB key yet: add it in Connected Services.");
             else if (error.equals(Recs.NO_KNOWN_APPS)) line = Ui.tr("None of the TV's streaming apps can give picks.");
             else if (error.equals(Recs.NO_APPS)) line = Ui.trf("TMDB has none of the TV's apps for tmdb_region={region}.", "region", Recs.REGION);
             else if (!error.isEmpty()) line = Ui.trf("Error: {error}.", "error", error);
@@ -480,14 +492,14 @@ public class SettingsActivity extends Activity {
             org.json.JSONObject account = recs.optJSONObject("account");
             if (account != null && count > 0 && error.isEmpty()) {   // your TMDB account on the TV (Account.status)
                 if (!account.optBoolean("token")) line += " " + Ui.tr("No TMDB account token on the TV yet.");
-                else if (account.optBoolean("refused")) line += " " + Ui.tr("TMDB refused its token: run recs.py token again.");
+                else if (account.optBoolean("refused")) line += " " + Ui.tr("TMDB refused its token: connect the account again in Connected Services.");
                 else if (account.optInt("pending") > 0) line += " " + Ui.plural("plural|one:{n} verdict waiting for TMDB.|other:{n} verdicts waiting for TMDB.", account.optInt("pending"));
                 else if (account.optLong("pulledAt") > 0) line += " " + Ui.trf("TMDB account: {n} rated, {w} on the watchlist.", "n", account.optInt("rated"), "w", account.optInt("watchlist"));
             }
             c.drawText(TextUtils.ellipsize(line, notice, 790 * k, TextUtils.TruncateAt.END).toString(), x, y + 42 * k, notice);
             version.setTextAlign(Paint.Align.LEFT);
             c.drawText(Ui.tr("This product uses the TMDB API but is not endorsed or certified by TMDB."), x, y + 78 * k, version);
-            c.drawText(Keys.watchmode().isEmpty() ? Ui.tr("Links to the titles by JustWatch.") : Ui.tr("Links to the titles by JustWatch and Watchmode."), x, y + 108 * k, version);
+            c.drawText(hasWatchmode ? Ui.tr("Links to the titles by JustWatch and Watchmode.") : Ui.tr("Links to the titles by JustWatch."), x, y + 108 * k, version);
             version.setTextAlign(Paint.Align.CENTER);
             return y + 108 * k;
         }
@@ -653,7 +665,8 @@ public class SettingsActivity extends Activity {
                                 screen = REMOTE_KEYS;
                             } else {
                                 focus = screen == HOME_SETTINGS ? 2 : screen == SHELF_EDIT ? (editingTop ? 4 : 3)
-                                        : screen == REMOTE_KEYS ? 5 : 0;
+                                        : screen == REMOTE_KEYS ? 5 : screen == SERVICES ? 6 : 0;
+                                closeSetup();
                                 screen = MAIN;
                             }
                         }
@@ -912,6 +925,178 @@ public class SettingsActivity extends Activity {
             }).start();
         }
 
+        // MARK: - Connected Services (the phone's page: SetupServer, Services)
+
+        private static final long SETUP_MS = 10 * 60_000L;
+        private final boolean[] serviceOn = new boolean[Services.COUNT];
+        private SetupServer setup;   // open only while this screen is in front
+        private int setupTurn;       // which opening an answer from the background belongs to
+        private android.graphics.Bitmap setupCode;
+        private String setupAddress = "";
+        private StaticLayout setupText;
+        private final Paint pixels = new Paint();   // no filtering: the code's edges stay sharp
+        private final Runnable setupEnd = () -> {
+            closeSetup();
+            setupSays(Ui.tr("The page closed after 10 minutes. Press OK to open it again."));
+        };
+
+        private void readServices() {
+            for (int i = 0; i < serviceOn.length; i++) serviceOn[i] = Services.connected(getContext(), i);
+        }
+
+        private String serviceState(int i) {
+            return serviceOn[i] ? Ui.tr("Connected") : Ui.tr("Not connected");
+        }
+
+        private void setupSays(String text) {
+            setupText = StaticLayout.Builder.obtain(text, 0, text.length(), notice, Math.round(800 * k)).setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setLineSpacing(6 * k, 1).build();
+            announceForAccessibility(text);
+            invalidate();
+        }
+
+        /** Opens the page (its socket is made off the UI thread) and shows its address as a QR code, for ten minutes. */
+        private void openSetup() {
+            closeSetup();
+            final int turn = setupTurn;
+            final Context c = getContext().getApplicationContext();
+            setupSays(Ui.tr("Opening…"));
+            new Thread(() -> {
+                SetupServer made = null;
+                android.graphics.Bitmap code = null;
+                boolean lan = false;
+                try {
+                    java.net.InetAddress at = Services.lan(c);
+                    lan = at != null;
+                    if (lan) {
+                        made = new SetupServer(at, new Services(c, () -> handler.post(this::serviceConnected)));
+                        code = qrBitmap(made.address());
+                    }
+                } catch (java.io.IOException | RuntimeException e) {
+                    AppLog.w("connected services: " + e.getClass().getSimpleName());
+                    if (made != null) made.close();
+                    made = null;
+                }
+                final SetupServer server = made;
+                final android.graphics.Bitmap qr = code;
+                final boolean network = lan;
+                handler.post(() -> {
+                    if (turn != setupTurn || !running || screen != SERVICES) {
+                        if (server != null) server.close();
+                        return;
+                    }
+                    if (server == null) {
+                        setupSays(network ? Ui.tr("The page couldn't open. Press OK to try again.")
+                                : Ui.tr("The TV isn't on a home network. Connect it to your Wi-Fi or router, then press OK."));
+                        return;
+                    }
+                    setup = server;
+                    setupCode = qr;
+                    setupAddress = server.address();
+                    setKeepScreenOn(true);
+                    handler.postDelayed(setupEnd, SETUP_MS);
+                    setupSays(Ui.tr("Scan it with your phone's camera, or type the address in its browser. The phone must be on the same network as the TV.")
+                            + "\n" + Services.warning());
+                });
+            }, "setup-open").start();
+        }
+
+        private void closeSetup() {
+            setupTurn++;
+            handler.removeCallbacks(setupEnd);
+            setKeepScreenOn(false);
+            if (setup != null) setup.close();
+            setup = null;
+            setupCode = null;
+            setupAddress = "";
+        }
+
+        /** One pixel per module, with the four light ones around that readers need. */
+        private static android.graphics.Bitmap qrBitmap(String text) {
+            boolean[][] m = Qr.encode(text);
+            int n = m.length + 8;
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
+            for (int y = 0; y < n; y++) {
+                for (int x = 0; x < n; x++) {
+                    boolean dark = y >= 4 && x >= 4 && y < n - 4 && x < n - 4 && m[y - 4][x - 4];
+                    b.setPixel(x, y, dark ? 0xFF000000 : 0xFFFFFFFF);
+                }
+            }
+            return b;
+        }
+
+        /** The phone just connected one: the row says so, and TalkBack too. */
+        private void serviceConnected() {
+            boolean[] before = serviceOn.clone();
+            readServices();
+            for (int i = 0; i < before.length; i++) {
+                if (serviceOn[i] && !before[i]) announceForAccessibility(Services.name(i) + ", " + serviceState(i));
+            }
+            invalidate();
+        }
+
+        private void askDisconnect(int service) {
+            AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(Ui.trf("Disconnect {name}?", "name", Services.name(service)))
+                    .setPositiveButton(Ui.tr("Disconnect"), (d, which) -> {
+                        final Context c = getContext().getApplicationContext();
+                        new Thread(() -> {
+                            try {
+                                Services.disconnect(c, service);
+                            } catch (java.io.IOException | RuntimeException e) {
+                                AppLog.w("connected services: " + e.getClass().getSimpleName());
+                            }
+                            handler.post(() -> {
+                                readServices();
+                                invalidate();
+                                announceForAccessibility(Services.name(service) + ", " + serviceState(service));
+                            });
+                        }).start();
+                    })
+                    .setNegativeButton(Ui.tr("Cancel"), null)
+                    .show();
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();   // one stray OK keeps it
+        }
+
+        private void drawServices(Canvas c) {
+            float cx = 500 * k, y = 640 * k;
+            if (setupCode != null) {
+                int side = Math.max(1, Math.round(440 * k) / setupCode.getWidth()) * setupCode.getWidth();   // whole pixels per module
+                tmp.set(Math.round(cx - side / 2f), Math.round(170 * k), 0, 0);
+                tmp.right = tmp.left + side;
+                tmp.bottom = tmp.top + side;
+                c.drawBitmap(setupCode, null, tmp, pixels);
+                c.drawText(setupAddress, cx, tmp.bottom + 56 * k, subtitle);
+                y = tmp.bottom + 92 * k;
+            } else {
+                Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
+            }
+            if (setupText != null) {
+                c.save();
+                c.translate(cx - setupText.getWidth() / 2f, y);
+                setupText.draw(c);
+                c.restore();
+            }
+            c.drawText(Ui.tr("Connected Services"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, listTitle);
+            for (int i = 0; i < Services.COUNT; i++) {
+                float top = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
+                rowRect.set(LIST_X * k, top, LIST_R * k, top + LIST_ROW_H * k);
+                float f = drawRowBackground(c, i);
+                rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
+                rowValue.setColor(blend(serviceOn[i] ? 0xFFFFFFFF : 0x8CFFFFFF, serviceOn[i] ? INK : 0x8C1C1C1E, f));
+                float base = rowRect.centerY() + Ui.halfCap(rowLabel);
+                c.drawText(Services.name(i), rowRect.left + 30 * k, base, rowLabel);
+                c.drawText(serviceState(i), rowRect.right - 30 * k, base, rowValue);
+            }
+            float hy = (LIST_TOP + 20 + Services.COUNT * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+        }
+
+        private Paint rowSubHint() {
+            rowSub.setColor(0x8CFFFFFF);
+            return rowSub;
+        }
+
         private boolean scrolling() {
             return screen == PICKER || screen == SHELF_EDIT || screen == HOME_SETTINGS;
         }
@@ -1137,6 +1322,10 @@ public class SettingsActivity extends Activity {
                 toggleShelfApp();
                 invalidate();
                 return;
+            } else if (screen == SERVICES) {
+                if (setup == null) openSetup();
+                else if (serviceOn[focus]) askDisconnect(focus);
+                return;
             } else if (screen == REMOTE_KEYS) {
                 openPicker(focus + 1);
             } else if (screen == HOME_SETTINGS && pickScroll + focus == 0) {
@@ -1175,6 +1364,11 @@ public class SettingsActivity extends Activity {
                 loadApps();
                 screen = REMOTE_KEYS;
                 focus = 0;
+            } else if (focus == 6) {
+                screen = SERVICES;
+                focus = 0;
+                readServices();
+                openSetup();
             } else {
                 activity.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             }
