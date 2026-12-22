@@ -72,6 +72,7 @@ public final class SimklStateTest {
         yourLastWordWins();
         titlesTakenOff();
         films();
+        filmsTakenBack();
         anime();
         requests();
         unknownAndRefused();
@@ -231,8 +232,6 @@ public final class SimklStateTest {
         long f = SimklState.film(603);
         Set<Long> local = set();
         eq(set(), merge(s, movie(5, 603, "plantowatch"), local, NOW).add, "planned isn't watched");
-        s.mark(f, false, NOW);
-        eq(null, s.next(LATER), "taking back what isn't watched there would delete it from Plan to Watch: not sent");
         eq(set(f), merge(s, movie(5, 603, "completed"), local, NOW).add, "watched there");
         eq(set(), merge(s, movie(5, 604, "completed"), local, NOW).remove, "another TMDB id, still watched");
         // The TV can keep it (rated on TMDB): it isn't sent back and forth.
@@ -242,6 +241,63 @@ public final class SimklStateTest {
         eq(set(), s.ops.keySet(), "kept here: not sent again");
         s.mark(f, true, LATER);
         eq(1, s.ops.size(), "unless you mark it again");
+    }
+
+    /** Taking a film back on the TV: Simkl keeps it, and it doesn't come back. */
+    static void filmsTakenBack() throws IOException {
+        long f = SimklState.film(603);
+        String has = movie(5, 603, "completed");
+        // After an import.
+        SimklState s = new SimklState();
+        Set<Long> local = set();
+        merge(s, has, local, NOW);
+        local.remove(f);
+        s.mark(f, false, NOW);
+        quiet(s, "after an import");
+        for (int i = 1; i < 5; i++) eq(set(), merge(s, has, local, NOW + i * LATER).add, "after an import: stays off");
+        s.mark(f, true, LATER);
+        local.add(f);
+        eq(true, s.next(2 * LATER).on, "marked again: sent");
+        local.remove(f);
+        s.ops.clear();
+        merge(s, movie(5, 603, "plantowatch"), local, LATER);
+        eq(set(f), merge(s, has, local, LATER).add, "taken off and watched again on Simkl: comes");
+        eq(set(f), merge(s, movie(5, 603, "plantowatch"), local, LATER).remove, "and goes when it goes there");
+
+        // One we just sent, before any answer had it; the next look is half an hour later or more.
+        for (long wait : new long[] {60_000, 31 * 60_000L, 5 * 86_400_000L}) {
+            s = new SimklState();
+            local = set(f);
+            s.mark(f, true, NOW);
+            SimklState.Batch b = s.next(NOW + SimklState.GATHER_MS);
+            s.sending(b);
+            s.sent(b, null, NOW + SimklState.GATHER_MS);
+            local.remove(f);
+            s.mark(f, false, NOW + SimklState.GATHER_MS + 1);
+            quiet(s, "just sent");
+            eq(set(), merge(s, "{}", local, NOW + wait).add, "not in the answer yet");
+            s = SimklState.parse(s.text());
+            eq(set(), merge(s, has, local, NOW + wait).add, "just sent: stays off after " + wait);
+            eq(0, s.ops.size(), "the op has done its work");
+            eq(set(), merge(s, has, local, NOW + 2 * wait).add, "and stays off");
+        }
+
+        // Before the first import; and one Simkl hasn't got.
+        s = new SimklState();
+        local = set();
+        s.mark(f, false, NOW);
+        s.mark(SimklState.film(9), false, NOW);
+        quiet(s, "before the import");
+        eq(set(), merge(s, has, local, NOW + 1).add, "before the import: stays off");
+        eq(0, s.ops.size(), "nothing kept");
+        eq(set(), merge(s, has, local, LATER).add, "nor later");
+        eq(set(SimklState.film(9)), merge(s, movie(6, 9, "completed"), local, LATER).add, "watched on Simkl afterwards: comes");
+    }
+
+    private static void quiet(SimklState s, String what) {
+        eq(null, s.next(NOW + 9 * 86_400_000L), what + ": nothing is sent");
+        eq(false, s.due(NOW + 9 * 86_400_000L), what + ": nothing is due");
+        eq(0, s.waiting(), what + ": nothing waits");
     }
 
     static void anime() throws IOException {

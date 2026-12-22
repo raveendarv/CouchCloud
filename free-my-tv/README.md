@@ -150,6 +150,15 @@ Free, and it takes two minutes: create an account at [themoviedb.org](https://ww
 
 With a free [Watchmode](https://api.watchmode.com/) key (`watchmode_key=` in `config.properties`), a pick opens its own page in the streaming app instead of the app's home. The free plan (2,500 credits a month) is enough: each title costs two requests the first time and is remembered after that. It works where the app takes the title's web address (tested: Prime Video and JioHotstar); where it doesn't, the pick just opens the app, as without a key.
 
+### Watched history with Simkl (optional)
+
+On Google TV and Android TV, *Free My TV* → *Connected Services* → *Simkl* keeps what you watched the same on the TV and on your free [Simkl](https://simkl.com/) account. Scan the code with your phone (or type it at [simkl.com/pin](https://simkl.com/pin)) and allow the TV; there is no key to create.
+
+- **What syncs:** watched episodes, both ways, marked or taken back. Films marked watched, both ways. The first time, nothing is taken away on either side: each gets what the other has.
+- **What doesn't:** ratings and the watchlist, which stay with TMDB. Taking a film back on the TV: Simkl keeps it as watched, since the only way to tell it is to delete the film there, with your rating. Take it off on simkl.com and it goes from the TV too.
+- **Anime:** series are matched through TMDB's numbering; episodes TMDB doesn't have are left alone. An anime film you marked only on Simkl doesn't show up on the TV.
+- **How often:** while the home screen shows, a mark goes out within a minute, and the TV looks for changes every half hour (*Sync now* looks at once). It uses at most 100 of the 500 requests a day a free Simkl account has for all its apps; past that it goes on the next day.
+
 ### Your own photos (optional)
 
 On Google TV and Android TV, with the TV connected over adb (see *Install*), send photos or whole folders from your computer:
@@ -261,7 +270,7 @@ reference (fix them by hand); the others were machine-made, and corrections from
 
 ## Privacy
 
-No accounts, no analytics, no tracking. The app talks to TMDB, Open-Meteo (with the coordinates you set, or your time zone's main city), and Binance only when `show_crypto=true`, and Watchmode only when you set a `watchmode_key`. Your settings stay on your computer and your TV.
+No accounts, no analytics, no tracking. The app talks to TMDB, Open-Meteo (with the coordinates you set, or your time zone's main city), and Binance only when `show_crypto=true`, and Watchmode only when you set a `watchmode_key`. What you watched goes to Simkl only once you connect it. Your settings stay on your computer and your TV.
 
 ## Credits
 
@@ -270,6 +279,7 @@ No accounts, no analytics, no tracking. The app talks to TMDB, Open-Meteo (with 
 - On Samsung TVs it installs with [TizenBrew Installer](https://github.com/reisxd/TizenBrewInstaller) by [@reisxd](https://github.com/reisxd).
 - This product uses the TMDB API but is not endorsed or certified by [TMDB](https://www.themoviedb.org/).
 - Links to the titles in the streaming apps by [Watchmode](https://api.watchmode.com/).
+- Watched history synced with [Simkl](https://simkl.com/), when you connect it.
 - Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Prices from the [Binance](https://www.binance.com/) public API.
 - Icons: [Material Symbols](https://fonts.google.com/icons) (Apache 2.0). Font: [Inter](https://rsms.me/inter/) (SIL OFL 1.1). Coin logos: [cryptocurrency-icons](https://github.com/spothq/cryptocurrency-icons) (CC0). Samsung app logos: [Simple Icons](https://simpleicons.org) (CC0).
 - Not affiliated with Google, TCL, LG, Samsung or any streaming service. App names and logos belong to their owners.

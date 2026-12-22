@@ -25,7 +25,7 @@ final class Backup {
     private static final String[] FILES = {
             "files/recs/tmdb-token", "files/recs/profile.json", "files/recs/outbox.json", "files/recs/feedback.json",
             "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", "files/recs/new-episodes.txt",
-            "files/recs/simkl-token.json", "files/recs/simkl-sync.json", STATE, "files/remote-keys.txt", "files/keys.properties",
+            "files/recs/simkl-token.json", "files/recs/simkl-sync.json", "files/recs/simkl-films.txt", STATE, "files/remote-keys.txt", "files/keys.properties",
             "files/watching/sessions.json", "files/watching/stremio.json", "files/watching/jellyfin.json", "files/watching/hidden.json",
             "files/watching/launched.json", "files/watching/played.json", "files/watching/stremio-series.json", "shared_prefs/settings.xml", "shared_prefs/home-ui.xml",
     };

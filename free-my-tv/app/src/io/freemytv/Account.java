@@ -151,8 +151,14 @@ final class Account {
 
     static String verdict(Context c, String key) {
         synchronized (lock) {
-            return load(c).verdict(key);
+            String given = load(c).verdict(key);
+            return given == null && SimklTv.get(c).film(key) ? Outbox.WATCHED : given;
         }
+    }
+
+    /** Rated on TMDB as watched, or a film watched according to Simkl (without a rating). */
+    static boolean watched(Context c, String key) {
+        return watchedRating(c, key) > 0 || SimklTv.get(c).film(key);
     }
 
     static int watchedRating(Context c, String key) {
@@ -161,10 +167,15 @@ final class Account {
         }
     }
 
-    /** Rated or favorited on TMDB: out of the rows. */
+    /** Rated or favorited on TMDB, or a film watched according to Simkl: out of the rows. */
     static Set<String> seen(Context c) {
+        Set<String> films = SimklTv.get(c).films();
         synchronized (lock) {
-            return load(c).seen();
+            Set<String> seen = load(c).seen();
+            if (films.isEmpty()) return seen;
+            Set<String> out = new HashSet<>(seen);
+            out.addAll(films);
+            return out;
         }
     }
 
@@ -202,10 +213,19 @@ final class Account {
     // MARK: - What you do on the TV
 
     static void rate(Context c, String key, String title, double value) {
+        boolean was = watched(c, key);
         synchronized (lock) {
             load(c).rate(key, title, value, System.currentTimeMillis());
             save(c);
         }
+        SimklTv.get(c).film(key, was, value > Outbox.DOWN_RATING);
+    }
+
+    /** Not watched after all: its rating goes from TMDB; Simkl keeps the film (SimklState). */
+    static void unwatch(Context c, String key, String title) {
+        boolean was = watched(c, key);
+        if (watchedRating(c, key) > 0) unrate(c, key, title);
+        SimklTv.get(c).film(key, was, false);
     }
 
     static void unrate(Context c, String key, String title) {
@@ -368,7 +388,7 @@ final class Account {
         }
     }
 
-    private static boolean online(Context c) {
+    static boolean online(Context c) {
         try {
             ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
             return cm == null || cm.getActiveNetwork() != null;

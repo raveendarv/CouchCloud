@@ -31,6 +31,9 @@ import java.util.function.BiConsumer;
  * The rules: the first import only adds, on both sides. After it, a mark goes from the TV only when Simkl had it in
  * `items` and a complete answer about that very title no longer does. What you did on the TV and Simkl hasn't got
  * (ops), or got a moment ago (landed), wins over any answer.
+ *
+ * A film taken back on the TV stays watched on Simkl: the only way to say it there is to delete the title, with the
+ * person's rating. Its op is never sent; it only keeps the next answer from marking the film again.
  */
 final class SimklState {
     /** How long what Simkl took keeps winning over what it answers. */
@@ -121,19 +124,36 @@ final class SimklState {
         Op old = ops.remove(mark);
         settled.remove(mark);
         if (!on && old != null && old.on && !has(mark)) return;   // never sent: nothing to take back
+        if (!on && isFilm(mark) && listed(mark)) return;   // known from there: no answer brings it back
         ops.put(mark, new Op(mark, on, now, now + GATHER_MS));
     }
 
     /** Simkl has it, as far as we know. */
     boolean has(long mark) {
-        if (ours.contains(mark)) return true;
+        return ours.contains(mark) || listed(mark);
+    }
+
+    private boolean listed(long mark) {
         for (Item i : items.values()) if (i.marks.contains(mark)) return true;
         return false;
     }
 
     boolean due(long now) {
-        for (Op o : ops.values()) if (o.next <= now || o.next - now > UNKNOWN_MS) return true;   // the clock was set back
+        for (Op o : ops.values()) if (ready(o, now)) return true;
         return false;
+    }
+
+    private static boolean ready(Op o, long now) {
+        return sends(o) && (o.next <= now || o.next - now > UNKNOWN_MS);   // or: the clock was set back
+    }
+
+    private static boolean sends(Op o) { return o.on || !isFilm(o.mark); }
+
+    /** How many marks Simkl hasn't got yet. */
+    int waiting() {
+        int n = 0;
+        for (Op o : ops.values()) if (sends(o)) n++;
+        return n;
     }
 
     // MARK: - The merge
@@ -156,7 +176,9 @@ final class SimklState {
                     && (local.contains(r.film) || before.contains(r.film) || ours.contains(r.film))) marks.add(r.film);
             for (long m : r.marks) {
                 if (before.contains(m)) continue;
-                if (undone(m)) {   // an answer from before you took it back
+                if (undone(m) && isFilm(m)) {   // it stays watched there: known from now on, and not brought here
+                    settled.remove(m);
+                } else if (undone(m)) {   // an answer from before you took it back
                     marks.remove(m);
                     ours.add(m);
                 } else {
@@ -172,6 +194,7 @@ final class SimklState {
                 else marks.add(m);
             }
             ours.removeAll(marks);
+            for (long m : marks) if (isFilm(m) && undone(m)) ops.remove(m);   // known now: no longer needed
             if (r.type.equals("shows") && r.status.equals("completed")) finished.addAll(r.shows);
             if (marks.isEmpty() && r.unmapped == 0) {
                 items.remove(r.key);
@@ -188,6 +211,7 @@ final class SimklState {
         }
         Set<Long> there = new HashSet<>(ours);
         for (Item i : items.values()) there.addAll(i.marks);
+        ops.values().removeIf(o -> !sends(o) && !there.contains(o.mark));   // Simkl hasn't got it: nothing can bring it back
         for (long m : lost) {
             if (there.contains(m) || redone(m)) continue;   // another title of the library (a split anime) still has it
             if (!local.contains(m)) continue;
@@ -240,13 +264,11 @@ final class SimklState {
 
     /** The next request, or null: marks given or marks taken back, never both. Call sending() before it goes. */
     Batch next(long now) {
-        // A film is taken back by removing it from the library, its place in Plan to Watch included: only if it was watched there.
-        ops.values().removeIf(o -> !o.on && isFilm(o.mark) && !has(o.mark));
         for (boolean on : new boolean[] {true, false}) {
             Map<Integer, List<Op>> films = new LinkedHashMap<>(), shows = new LinkedHashMap<>();
             int titles = 0, count = 0;
             for (Op o : ops.values()) {
-                if (o.on != on || (o.next > now && o.next - now <= UNKNOWN_MS)) continue;
+                if (o.on != on || !ready(o, now)) continue;
                 Map<Integer, List<Op>> kind = isFilm(o.mark) ? films : shows;
                 List<Op> title = kind.get(id(o.mark));
                 if (count == MAX_EPISODES) break;
@@ -270,7 +292,7 @@ final class SimklState {
         return null;
     }
 
-    /** A series without episodes would mean all of it, and taken back, the whole title: there is always an episode. */
+    /** Taken back, a film or a series without episodes would be deleted from the library: only episodes ever are. */
     private static String body(Map<Integer, List<Op>> films, Map<Integer, List<Op>> shows, boolean on) {
         List<Object> movies = new ArrayList<>(), series = new ArrayList<>();
         for (Map.Entry<Integer, List<Op>> e : films.entrySet()) {

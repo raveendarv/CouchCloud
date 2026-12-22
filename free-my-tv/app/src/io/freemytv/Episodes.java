@@ -2,8 +2,10 @@ package io.freemytv;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
@@ -19,6 +21,7 @@ final class Episodes {
     private final Map<Integer, Integer> last = new HashMap<>();
     private final Map<Integer, TreeSet<Integer>> removed = new HashMap<>();
     private final Map<Integer, Integer> lastAt = new HashMap<>();   // minutes: an int, as the old format's third field
+    private final Map<Long, Boolean> changes = new HashMap<>();   // SimklState's marks set or taken off since takeChanges()
     private final List<String> unread = new ArrayList<>();   // lines this version can't read, kept as they are
 
     /** This episode was opened (from its panel) or played at `at`; false when a later one is known, or nothing changed. */
@@ -75,6 +78,30 @@ final class Episodes {
 
     /** By hand: a mark taken off stays off (auto). */
     synchronized void set(int show, int season, int episode, boolean on) {
+        if (seen(show, season, episode) != on) changes.put(SimklState.episode(show, season, episode), on);
+        put(show, season, episode, on);
+    }
+
+    /** From Simkl: as by hand (auto leaves alone what was taken off there), but no change to send back. */
+    synchronized void fromSimkl(long mark, boolean on) {
+        put(SimklState.id(mark), SimklState.season(mark), SimklState.number(mark), on);
+    }
+
+    /** What changed on the TV since the last call: mark → watched or not. */
+    synchronized Map<Long, Boolean> takeChanges() {
+        Map<Long, Boolean> out = new HashMap<>(changes);
+        changes.clear();
+        return out;
+    }
+
+    /** Every episode watched, as SimklState's marks. */
+    synchronized Set<Long> marks() {
+        Set<Long> out = new HashSet<>();
+        for (Map.Entry<Integer, TreeSet<Integer>> e : seen.entrySet()) for (int c : e.getValue()) out.add(SimklState.episode(e.getKey(), c / 10000, c % 10000));
+        return out;
+    }
+
+    private void put(int show, int season, int episode, boolean on) {
         TreeSet<Integer> s = seen.get(show), off = removed.get(show);
         if (!on) {
             if (off == null) removed.put(show, off = new TreeSet<>());

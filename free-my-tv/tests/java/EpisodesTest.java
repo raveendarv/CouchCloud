@@ -5,6 +5,30 @@ public final class EpisodesTest {
         if (want == null ? got != null : !want.equals(got)) throw new AssertionError(what + ": want " + want + ", got " + got);
     }
 
+    private static void simkl() {
+        long one = SimklState.episode(7, 1, 1), two = SimklState.episode(7, 1, 2);
+        Episodes e = new Episodes();
+        e.upTo(7, 1, 2);
+        e.set(7, 1, 1, true);
+        e.set(7, 1, 2, false);
+        e.set(7, 1, 3, false);
+        java.util.Map<Long, Boolean> want = new java.util.HashMap<>();
+        want.put(one, true);
+        want.put(two, false);
+        eq(want, e.takeChanges(), "what changed, its last word");
+        eq(true, e.takeChanges().isEmpty(), "told once");
+        eq(true, e.auto(7, 1, 4), "played to its end");
+        eq(java.util.Collections.singletonMap(SimklState.episode(7, 1, 4), true), e.takeChanges(), "automatic marks are told too");
+        e.fromSimkl(two, true);
+        eq(true, e.seen(7, 1, 2), "from Simkl, though taken off by hand before");
+        e.fromSimkl(one, false);
+        eq(false, e.auto(7, 1, 1), "taken off on Simkl: automation leaves it alone");
+        eq(true, e.takeChanges().isEmpty(), "what comes from Simkl isn't sent back");
+        eq(new java.util.HashSet<>(java.util.Arrays.asList(two, SimklState.episode(7, 1, 4))), e.marks(), "all marks");
+        eq(e.marks(), Episodes.parse(e.text(), 0).marks(), "after a restart");
+        eq(true, Episodes.parse(e.text(), 0).takeChanges().isEmpty(), "reading the file changes nothing");
+    }
+
     public static void main(String[] args) {
         Episodes e = new Episodes();
         int[] numbers = {1, 2, 3}, counts = {3, 2, 4};
@@ -52,6 +76,7 @@ public final class EpisodesTest {
         eq(3, was.shows().size(), "the old format: every series");
         eq(true, was.text().startsWith("5\t\t20003\n60625\t10001,10002\t80001\n312359\t10001\n"), "and its lines are written the same");
         eq(false, was.opened(5, 1, 1, 60_000L * 49), "an opening saved without a time is as old as the file");
+        simkl();
         System.out.println("EpisodesTest: ok");
     }
 }

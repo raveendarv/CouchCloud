@@ -3705,6 +3705,8 @@ final class Recs {
     }
 
     private Episodes watched;   // guarded by rowLock
+    private boolean watchedUnread;   // the file is there but couldn't be read
+    private final Object watchedSave = new Object();
 
     private File watchedFile() {
         return new File(new File(context.getFilesDir(), "recs"), "episodes.txt");
@@ -3716,7 +3718,7 @@ final class Recs {
             if (watched == null) {
                 String text = "";
                 File f = watchedFile();
-                if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { text = read(in); } catch (IOException ignored) { }
+                if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { text = read(in); } catch (IOException e) { watchedUnread = true; }
                 watched = Episodes.parse(text, f.lastModified());
             }
             return watched;
@@ -3724,20 +3726,59 @@ final class Recs {
     }
 
     void watchedChanged() {
+        // Now, not once saved: rowIo can be busy for a while, and an import meanwhile must know what you took off.
+        Map<Long, Boolean> changes = watched().takeChanges();
+        for (boolean on : new boolean[] {true, false}) {
+            List<Long> marks = new ArrayList<>();
+            for (Map.Entry<Long, Boolean> e : changes.entrySet()) if (e.getValue() == on) marks.add(e.getKey());
+            SimklTv.get(context).changed(marks, on);
+        }
         rowIo.execute(() -> {
+            try {
+                saveWatched();
+            } catch (IOException e) {
+                AppLog.w("episodes watched: not saved: " + e.getMessage());
+                return;
+            }
+            Backup.changed(context);
+        });
+    }
+
+    private void saveWatched() throws IOException {
+        synchronized (watchedSave) {
             String text = watched().text();   // read here: two threads change it, and the older text must not land last
             File f = watchedFile(), part = new File(f.getPath() + ".part");
             //noinspection ResultOfMethodCallIgnored
             f.getParentFile().mkdirs();
             try (FileOutputStream out = new FileOutputStream(part)) {
                 out.write(text.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException e) {
-                AppLog.w("episodes watched: not saved: " + e.getMessage());
-                return;
             }
-            //noinspection ResultOfMethodCallIgnored
-            part.renameTo(f);
-            Backup.changed(context);
+            if (!part.renameTo(f)) throw new IOException("can't replace the file");
+        }
+    }
+
+    /** Every episode watched, for SimklTv; null: the file couldn't be read. */
+    Set<Long> watchedMarks() {
+        Episodes e = watched();
+        synchronized (rowLock) {
+            return watchedUnread ? null : e.marks();
+        }
+    }
+
+    /** Episodes watched, or not any more, on Simkl; saved when it returns. */
+    void marksFromSimkl(Set<Long> add, Set<Long> remove) throws IOException {
+        Episodes e = watched();
+        for (long m : add) if (!SimklState.isFilm(m)) e.fromSimkl(m, true);
+        for (long m : remove) if (!SimklState.isFilm(m)) e.fromSimkl(m, false);
+        saveWatched();
+        Backup.changed(context);
+    }
+
+    /** Films or episodes came in from Simkl: what you watched leaves the rows. */
+    void marksChanged() {
+        io.execute(() -> {
+            rankAll();
+            notifyListeners();
         });
     }
 

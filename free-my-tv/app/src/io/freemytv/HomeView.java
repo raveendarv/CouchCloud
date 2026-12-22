@@ -235,6 +235,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** RATINGS: Watched under a card; OTHERS and MY_LIST: each tab's sides and languages. */
     private static final int NO_PILLS = 0, WINDOWS = 1, LANGUAGES = 2, KINDS = 3, RATINGS = 4, OTHERS = 5, MY_LIST = 10;
     private static final String[] RATING_ACTIONS = {"rate:4", "rate:6", "rate:8", "rate:10"};
+    private static final String UNWATCH = "unwatch";
     private int menuPills;
     private Tabs.Tab menuTab;
     private Recs.Pick menuPick;
@@ -713,6 +714,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             watching.refreshStremioIfStale();
             watching.refreshJellyfin(Long.MAX_VALUE);
             series.tick();
+            SimklTv.get(getContext()).tick(marksIn);
             updateWatching();
             checkNotices();
             updatePalette();
@@ -721,6 +723,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
             handler.postDelayed(this, 15_000);
         }
+    };
+
+    /** A position, an automatic mark or one from Simkl came in: the open page follows. */
+    private final Runnable marksIn = () -> {
+        if (!running || !infoOpen) return;
+        layoutInfoPills();
+        if (epOn) {
+            layoutEpisodes();
+            if (epOpen && epIndex < eps.size()) fillEpisode();
+        }
+        invalidateOverlays();
+        wake();
+        if (epIn) spoken.focusMoved();
     };
 
     HomeView(Activity a) {
@@ -782,14 +797,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer.setVisibility(INVISIBLE);
         watchLayer.setVisibility(INVISIBLE);
         watching = Watching.get(a);
-        series = new SeriesWatch(a, recs, () -> {   // a position or an automatic mark came in
-            if (!infoOpen || !epOn) return;
-            layoutEpisodes();
-            if (epOpen && epIndex < eps.size()) fillEpisode();
-            invalidateOverlays();
-            wake();
-            if (epIn) spoken.focusMoved();
-        });
+        series = new SeriesWatch(a, recs, marksIn);
         watching.setListener(() -> {   // a picture is ready, or Stremio's list came in
             if (!running) return;
             watchDirty = true;
@@ -866,6 +874,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         watching.refreshStremioIfStale();
         watching.refreshJellyfin(30_000);   // back from its app: where you stopped
         series.tick();
+        SimklTv.get(getContext()).tick(marksIn);
         if (tvInputs != null) tvInputs.registerCallback(inputCallback, handler);
         handler.postDelayed(tick, 15_000);
         if (qOpen || SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
@@ -3613,6 +3622,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void openRatingMenu(Recs.Pick p, RectF base) {
         menuActions.clear();
         for (String a : RATING_ACTIONS) menuActions.add(a);
+        if (p.kind.equals("movie") && Account.watched(getContext(), Recs.key(p))) menuActions.add(UNWATCH);
         openMenu(p, base);
         menuPills = RATINGS;
         menuTab = null;
@@ -3646,6 +3656,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         heroDirty = searchDirty = true;
         updateCards();   // watched: out of the rows
         showToast(Ui.trf("Watched · {n}/10", "n", value) + accountNote(), NOTE_DONE);
+        if (infoOpen) layoutInfoPills();
+    }
+
+    /** A film marked watched by mistake, or on Simkl: it can be picked again. */
+    private void unwatch(Recs.Pick p) {
+        String key = Recs.key(p);
+        boolean rated = Account.watchedRating(getContext(), key) > 0;
+        Account.unwatch(getContext(), key, p.title);
+        Feedback.remove(getContext(), key);
+        p.verdict = Account.verdict(getContext(), key);
+        recs.rerank();
+        if (rated) recs.syncSoon();
+        heroDirty = searchDirty = true;
+        updateCards();
+        showToast(Ui.tr("Not watched") + (rated ? accountNote() : ""), NOTE_INFO);
         if (infoOpen) layoutInfoPills();
     }
 
@@ -3885,7 +3910,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (menuPills == RATINGS) {
-            rate(p, Integer.parseInt(a.substring("rate:".length())));
+            if (a.equals(UNWATCH)) unwatch(p);
+            else rate(p, Integer.parseInt(a.substring("rate:".length())));
             layoutMenu();
             return;
         }
@@ -4042,6 +4068,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "mode:trend": return Ui.tr("Trending");
             case "mode:rated": return Ui.tr("Top rated");
             case Feedback.WATCHED: return Ui.tr("Mark as watched");
+            case UNWATCH: return Ui.tr("Not watched");
             case "rate:4": return Ui.tr("Not for me");
             case "rate:6": return Ui.tr("Okay");
             case "rate:8": return Ui.tr("Good");
@@ -5872,7 +5899,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case Feedback.UP: return up ? Ui.tr("On watchlist") : Ui.tr("Watchlist");
             case REMIND: return up ? Ui.tr("Reminder set") : Ui.tr("Remind me");
             case Feedback.DOWN: return Ui.tr("Not interested");
-            case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated) : Ui.tr("Mark as watched");
+            case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated)
+                    : Account.watched(getContext(), Recs.key(infoPick)) ? Ui.tr("Watched") : Ui.tr("Mark as watched");
             case EPISODE: return epPill;
             case EPISODES: return Ui.tr("Episodes");
             default: return menuLabel(a);
@@ -6302,7 +6330,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             String a = infoActions.get(i);
             RectF rr = infoRects[i];
             float f = Ui.clamp(infoFocus[i].value), rad = rr.height() / 2;
-            boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watchedRating(getContext(), Recs.key(p)) > 0);
+            boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watched(getContext(), Recs.key(p)));
             liftShadow(c, rr, rad, f, 0.8f, 0.5f);
             scene.glass(c, rr, rad, SMOKE, 0.55f, 0, 0, 0.02f, 1 - f);
             fill.setShader(null);

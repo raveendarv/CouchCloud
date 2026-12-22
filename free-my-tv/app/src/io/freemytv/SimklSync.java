@@ -22,7 +22,7 @@ import java.util.Set;
  * Keeps what you watched the same on the TV and on Simkl, both ways (SimklState has the rules, Simkl the calls): one
  * import, then /sync/activities says whether anything changed, and only what changed is asked for. What you do on the TV
  * waits in files/recs/simkl-sync.json until Simkl has it. One instance, in the home screen's process; nothing here is
- * for the UI thread. Ratings and the watchlist stay TMDB's.
+ * for the UI thread, disconnect() neither. Ratings and the watchlist stay TMDB's.
  */
 final class SimklSync {
     static final String FILE = "simkl-sync.json";
@@ -102,7 +102,7 @@ final class SimklSync {
         Status out = new Status();
         SimklState s = load();
         out.state = simkl.state();
-        out.waiting = s.ops.size();
+        out.waiting = s.waiting();
         out.synced = s.synced;
         out.error = s.error;
         return out;
@@ -290,7 +290,7 @@ final class SimklSync {
             }
             if (first || !rows.isEmpty() || !removed.isEmpty()) {
                 simkl.log((first ? "imported " : "changed: ") + rows.size() + " titles; on the TV +" + plan.add.size() + " −" + plan.remove.size()
-                        + ", " + s.ops.size() + " to send");
+                        + ", " + s.waiting() + " to send");
             }
             return !plan.add.isEmpty() || !plan.remove.isEmpty();
         }

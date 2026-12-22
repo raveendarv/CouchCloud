@@ -75,6 +75,14 @@ public final class SimklSyncTest {
             posts.add(line.substring(5, line.indexOf('?')) + " " + body);
             boolean on = line.startsWith("POST /sync/history?");
             Map<?, ?> o = Simkl.map(Releases.json(body));
+            if (!on) {   // a title without episodes would be deleted, with its rating
+                eq("[shows]", o.keySet().toString(), "only episodes are taken back");
+                for (Object t : (List<?>) o.get("shows")) {
+                    List<?> seasons = (List<?>) Simkl.map(t).get("seasons");
+                    eq(false, seasons.isEmpty(), "a season");
+                    for (Object s : seasons) eq(false, ((List<?>) Simkl.map(s).get("episodes")).isEmpty(), "an episode");
+                }
+            }
             for (Object t : o.containsKey("shows") ? (List<?>) o.get("shows") : Collections.emptyList()) {
                 int show = Integer.parseInt((String) Simkl.map(Simkl.map(t).get("ids")).get("tmdb"));
                 for (Object s : (List<?>) Simkl.map(t).get("seasons")) for (Object e : (List<?>) Simkl.map(s).get("episodes")) {
@@ -194,6 +202,20 @@ public final class SimklSyncTest {
         w.sync.sync(false);
         eq(new HashSet<>(Arrays.asList(ep(1, 1, 3), ep(1, 1, 4), ep(3, 2, 5), SimklState.film(603))), w.tv.marks, "and stays that way");
         eq(2, w.lib.posts.size(), "nothing sent twice");
+        // Films: one sent and taken back, one imported and taken back.
+        w.mark(SimklState.film(700), true);
+        w.sync.sync(false);
+        w.mark(SimklState.film(700), false);
+        w.mark(SimklState.film(603), false);
+        eq(0, w.sync.status().waiting, "a film taken back doesn't wait");
+        eq(false, w.sync.due(), "nor is anything due");
+        for (int i = 0; i < 3; i++) {
+            w.clock.now += HALF_HOUR + 60_000;
+            w.sync.sync(false);
+        }
+        eq("[603, 700]", w.lib.films.toString(), "Simkl keeps both");
+        eq(new HashSet<>(Arrays.asList(ep(1, 1, 3), ep(1, 1, 4), ep(3, 2, 5))), w.tv.marks, "the TV neither");
+        eq(3, w.lib.posts.size(), "only the mark was sent");
         w.fake.server.stop(0);
     }
 
