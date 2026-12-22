@@ -30,10 +30,10 @@ import java.util.Map;
  * that was asked, key included).
  */
 final class Services implements SetupServer.Page {
-    static final int TMDB = 0, ACCOUNT = 1, STREMIO = 2, JELLYFIN = 3, RADARR = 4, WATCHMODE = 5, COUNT = 6;
-    private static final String[] IDS = {"tmdb", "account", "stremio", "jellyfin", "radarr", "watchmode"};
+    static final int TMDB = 0, ACCOUNT = 1, STREMIO = 2, JELLYFIN = 3, RADARR = 4, WATCHMODE = 5, SIMKL = 6, COUNT = 7;
+    private static final String[] IDS = {"tmdb", "account", "stremio", "jellyfin", "radarr", "watchmode", "simkl"};
     private static final String[][] NAMES = {{"tmdb_key"}, {}, {"stremio_auth_key"}, {"jellyfin_url", "jellyfin_key"},
-            {"radarr_url", "radarr_key", "qbittorrent_url"}, {"watchmode_key"}};
+            {"radarr_url", "radarr_key", "qbittorrent_url"}, {"watchmode_key"}, {}};
     private static final String TMDB_V3 = "https://api.themoviedb.org/3", TMDB_V4 = "https://api.themoviedb.org/4";
 
     private final Context context;
@@ -57,6 +57,7 @@ final class Services implements SetupServer.Page {
             case STREMIO: return "Stremio";
             case JELLYFIN: return "Jellyfin";
             case RADARR: return "Radarr";
+            case SIMKL: return "Simkl";
             default: return "Watchmode";
         }
     }
@@ -68,11 +69,16 @@ final class Services implements SetupServer.Page {
             case STREMIO: return !Keys.stremio().isEmpty();
             case JELLYFIN: return !Keys.jellyfinUrl().isEmpty() && !Keys.jellyfin().isEmpty();
             case RADARR: return Recs.radarrSetUp();
+            case SIMKL: return SimklTv.get(c).connected();
             default: return !Keys.watchmode().isEmpty();
         }
     }
 
     static void disconnect(Context c, int service) throws IOException {
+        if (service == SIMKL) {
+            SimklTv.get(c).disconnect();
+            return;
+        }
         if (service == ACCOUNT) {
             Account.unlink(c);
         } else {
@@ -168,6 +174,12 @@ final class Services implements SetupServer.Page {
                 s.field("radarr_url", Ui.trf("Address, like {example}", "example", "192.168.1.50:7878"), "text").field("radarr_key", Ui.tr("API key"), "text")
                         .field("qbittorrent_url", Ui.trf("qBittorrent's address, like {example} (empty: without it)", "example", "192.168.1.50:8080"), "text");
                 break;
+            case SIMKL:   // its own page asks for the code the TV shows: nothing to type here
+                s.help = Ui.tr("What you watch, kept the same on the TV and on Simkl. Connect it from the TV: press OK on Simkl there.");
+                s.link = "https://simkl.com/";
+                s.linkText = "simkl.com";
+                s.button = "";
+                break;
             default:
                 s.help = Ui.tr("A pick opens at the title's own page in more apps. Free key at watchmode.com.");
                 s.link = "https://api.watchmode.com/";
@@ -178,7 +190,7 @@ final class Services implements SetupServer.Page {
 
     @Override public String post(Map<String, String> form) {
         int service = Arrays.asList(IDS).indexOf(form.get("service"));
-        if (service < 0) return "";
+        if (service < 0 || service == SIMKL) return "";   // Simkl has no form
         String error;
         boolean waiting = service == ACCOUNT && requestToken.isEmpty();   // "Start": nothing is connected yet
         try {

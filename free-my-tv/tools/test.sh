@@ -11,6 +11,8 @@ python3 -I tools/recs/tests/parity.py "$out"
 "$JAVAC" -nowarn -d "$out" app/src/io/freemytv/Profile.java app/src/io/freemytv/Scorer.java app/src/io/freemytv/Outbox.java app/src/io/freemytv/Titles.java \
     app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Jellyfin.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
     app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java app/src/io/freemytv/ProfileProcess.java app/src/io/freemytv/ProfileBuildPolicy.java app/src/io/freemytv/Related.java app/src/io/freemytv/Episodes.java \
+    app/src/io/freemytv/Simkl.java app/src/io/freemytv/SimklState.java app/src/io/freemytv/SimklSync.java \
+    tests/java/SimklTest.java tests/java/SimklStateTest.java tests/java/SimklSyncTest.java \
     app/src/io/freemytv/NewEpisodes.java app/src/io/freemytv/EpisodePlays.java tests/java/NewEpisodesTest.java tests/java/EpisodePlaysTest.java \
     app/src/io/freemytv/HomeNet.java app/src/io/freemytv/Qr.java app/src/io/freemytv/SetupServer.java app/src/io/freemytv/SetupPage.java \
     tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/JellyfinTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
@@ -38,4 +40,7 @@ python3 -I tools/recs/tests/parity.py "$out"
 "$JAVA" -cp "$out" io.freemytv.QrTest
 "$JAVA" -cp "$out" io.freemytv.SetupServerTest
 "$JAVA" -cp "$out" io.freemytv.FirstRunTest
+"$JAVA" -cp "$out" io.freemytv.SimklStateTest
+"$JAVA" -cp "$out" io.freemytv.SimklTest
+"$JAVA" -cp "$out" io.freemytv.SimklSyncTest
 python3 -I -m unittest discover -s tools/recs/tests -t tools/recs -p 'test_*.py'

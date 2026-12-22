@@ -679,7 +679,9 @@ public class SettingsActivity extends Activity {
                         if (e.getRepeatCount() == 0) backDown = true;
                     } else {
                         if (backDown && !e.isCanceled()) {
-                            if (guide > 0) {
+                            if (screen == SERVICES && simklSignIn != null) {   // back to the phone's page
+                                openSetup();
+                            } else if (guide > 0) {
                                 guideTo(screen == PICKER && pickFor == PICK_CITY ? guide : guide - 1);   // the cities found: to the city's step
                             } else if (screen == SHELF_EDIT && editingLanguages || screen == PICKER && pickFor == PICK_REGION) {
                                 backToSetting(moreRow0() + (editingLanguages ? 0 : 1));
@@ -1044,11 +1046,63 @@ public class SettingsActivity extends Activity {
             setupSays(Ui.tr("The page closed after 10 minutes. Press OK to open it again."));
         };
 
+        // Simkl: connected here, with its own code, instead of on the phone's page.
+        private SimklTv.SignIn simklSignIn;
+        private Simkl.Device simklCode;   // on screen now
+
+        private String simklState() {
+            SimklSync.Status s = SimklTv.get(getContext()).status();
+            if (s == null || s.state == Simkl.State.NONE) return Ui.tr("Not connected");
+            if (s.state == Simkl.State.SIGN_IN_AGAIN) return Ui.tr("Connect it again");
+            if (SimklTv.get(getContext()).busy() && s.synced == 0) return Ui.tr("Syncing…");
+            if (s.error.equals(SimklSync.LIMIT)) return Ui.tr("Today's limit reached, goes on tomorrow");
+            if (s.error.equals(SimklSync.OFFLINE)) return Ui.tr("Can't reach Simkl, will try again");
+            if (!s.error.isEmpty()) return Ui.tr("Simkl had a problem, will try again");
+            String on = s.synced == 0 ? Ui.tr("Connected") : Ui.trf("Synced {when}", "when", ago(s.synced));
+            return s.waiting == 0 ? on : on + " · " + Ui.plural("plural|one:{n} to send|other:{n} to send", s.waiting);
+        }
+
+        private void startSimkl() {
+            closeSetup();
+            setupSays(Ui.tr("Asking Simkl for a code…"));
+            simklSignIn = SimklTv.get(getContext()).signIn(d -> {
+                simklCode = d;
+                try {
+                    setupCode = qrBitmap(d.link);
+                } catch (IllegalArgumentException e) {   // longer than a code we can draw: typed, then
+                    setupCode = null;
+                }
+                setKeepScreenOn(true);
+                setupSays(Ui.tr("Scan it with your phone's camera and allow the TV, or go to simkl.com/pin and type this code."));
+                announceForAccessibility(d.userCode);
+            }, why -> {
+                if (why == null) {
+                    serviceConnected();
+                    openSetup();
+                    return;
+                }
+                closeSetup();
+                setupSays(why);
+            });
+        }
+
+        private void askSimkl() {
+            AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Simkl").setMessage(simklState())
+                    .setPositiveButton(Ui.tr("Sync now"), (d, which) -> SimklTv.get(getContext()).syncNow())
+                    .setNeutralButton(Ui.tr("Disconnect"), (d, which) -> askDisconnect(Services.SIMKL))
+                    .setNegativeButton(Ui.tr("Cancel"), null)
+                    .show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
+        }
+
         private void readServices() {
+            SimklTv.get(getContext()).refreshStatus();
             for (int i = 0; i < serviceOn.length; i++) serviceOn[i] = Services.connected(getContext(), i);
         }
 
         private String serviceState(int i) {
+            if (i == Services.SIMKL) return simklState();
             return serviceOn[i] ? Ui.tr("Connected") : Ui.tr("Not connected");
         }
 
@@ -1107,6 +1161,9 @@ public class SettingsActivity extends Activity {
 
         private void closeSetup() {
             setupTurn++;
+            if (simklSignIn != null) simklSignIn.cancel();
+            simklSignIn = null;
+            simklCode = null;
             handler.removeCallbacks(setupEnd);
             setKeepScreenOn(false);
             if (setup != null) setup.close();
@@ -1166,7 +1223,7 @@ public class SettingsActivity extends Activity {
             float cx = 500 * k, y = 640 * k;
             if (setupCode != null) {
                 float bottom = drawCode(c, setupCode, 170 * k);
-                c.drawText(setupAddress, cx, bottom + 56 * k, subtitle);
+                if (simklCode == null) c.drawText(setupAddress, cx, bottom + 56 * k, subtitle);
                 y = bottom + 92 * k;
             } else {
                 Symbols.draw(getContext(), c, "sparkles", cx, 400 * k, 150 * k, 0xEBFFFFFF);
@@ -1176,6 +1233,12 @@ public class SettingsActivity extends Activity {
                 c.translate(cx - setupText.getWidth() / 2f, y);
                 setupText.draw(c);
                 c.restore();
+            }
+            if (simklCode != null) {
+                y += setupText.getHeight() + 70 * k;
+                c.drawText(simklCode.userCode, cx, y, title);
+                long left = Math.max(0, simklCode.expiresAt - System.currentTimeMillis()) / 1000;
+                c.drawText(Ui.trf("It works for {time} more", "time", String.format(Ui.locale(), "%d:%02d", left / 60, left % 60)), cx, y + 48 * k, subtitle);
             }
             c.drawText(Ui.tr("Connected Services"), LIST_X * k + 30 * k, (LIST_TOP - 24) * k, listTitle);
             drawGuideStep(c);
@@ -1205,7 +1268,11 @@ public class SettingsActivity extends Activity {
                 c.translate(LIST_X * k + 30 * k, hy - 22 * k);
                 guideText.draw(c);
                 c.restore();
-            } else if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+            } else {
+                c.drawText(Ui.tr("Watched history synced with Simkl · simkl.com"), LIST_X * k + 30 * k, hy + 40 * k, rowSubHint());
+                if (focus == Services.SIMKL) c.drawText(serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+                else if (setup != null) c.drawText(serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+            }
         }
 
         /** A QR code in the left column, about 440 px wide; returns its foot. */
@@ -1592,6 +1659,10 @@ public class SettingsActivity extends Activity {
                 return;
             } else if (screen == SERVICES && focus == Services.COUNT) {
                 guideTo(guide + 1);
+                return;
+            } else if (screen == SERVICES && focus == Services.SIMKL) {
+                if (serviceOn[focus]) askSimkl();
+                else if (simklSignIn == null) startSimkl();
                 return;
             } else if (screen == SERVICES) {
                 if (setup == null) openSetup();
