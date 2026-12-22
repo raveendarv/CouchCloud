@@ -61,6 +61,16 @@ final class Jellyfin {
         return out;
     }
 
+    /** Connected Services: whether this address and key work, before they are saved (Radarr's states). */
+    static int check(String base, String key) {
+        try {
+            users(base, key);
+            return Radarr.OK;
+        } catch (Failure e) {
+            return e.state == UNREACHABLE ? Radarr.UNREACHABLE : e.state == UNAUTHORIZED ? Radarr.UNAUTHORIZED : Radarr.BAD_ANSWER;
+        }
+    }
+
     /** The only user, or the one chosen (while there still); null: several, and nobody has chosen. */
     static String user(List<String[]> users, String chosen) {
         if (users.size() == 1) return users.get(0)[0];
@@ -232,7 +242,9 @@ final class Jellyfin {
         if (!b.startsWith("http://") && !b.startsWith("https://")) throw new Failure(UNREACHABLE, "no address");
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(b + path).openConnection();
+            URL url = new URL(b + path);
+            HomeNet.check(url, b);
+            c = (HttpURLConnection) url.openConnection();
             c.setInstanceFollowRedirects(false);   // the key goes to this address alone
             c.setConnectTimeout(CONNECT);
             c.setReadTimeout(READ);

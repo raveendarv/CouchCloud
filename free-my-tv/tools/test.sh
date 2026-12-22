@@ -12,8 +12,10 @@ python3 -I tools/recs/tests/parity.py "$out"
     app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Jellyfin.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
     app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java app/src/io/freemytv/ProfileProcess.java app/src/io/freemytv/ProfileBuildPolicy.java app/src/io/freemytv/Related.java app/src/io/freemytv/Episodes.java \
     app/src/io/freemytv/NewEpisodes.java app/src/io/freemytv/EpisodePlays.java tests/java/NewEpisodesTest.java tests/java/EpisodePlaysTest.java \
+    app/src/io/freemytv/HomeNet.java app/src/io/freemytv/Qr.java app/src/io/freemytv/SetupServer.java app/src/io/freemytv/SetupPage.java \
     tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/JellyfinTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
-    tests/java/ProfileBuilderTest.java tests/java/LayersTest.java tests/java/ProfileProcessTest.java tests/java/ProfileBuildPolicyTest.java tests/java/RelatedTest.java tests/java/EpisodesTest.java
+    tests/java/ProfileBuilderTest.java tests/java/LayersTest.java tests/java/ProfileProcessTest.java tests/java/ProfileBuildPolicyTest.java tests/java/RelatedTest.java tests/java/EpisodesTest.java \
+    tests/java/HomeNetTest.java tests/java/QrTest.java tests/java/SetupServerTest.java
 "$JAVA" -cp "$out" io.freemytv.ScorerTest
 "$JAVA" -cp "$out" io.freemytv.OutboxTest
 "$JAVA" -cp "$out" io.freemytv.TitlesTest
@@ -31,4 +33,7 @@ python3 -I tools/recs/tests/parity.py "$out"
 "$JAVA" -cp "$out" io.freemytv.EpisodesTest
 "$JAVA" -cp "$out" io.freemytv.NewEpisodesTest
 "$JAVA" -cp "$out" io.freemytv.EpisodePlaysTest
+"$JAVA" -cp "$out" io.freemytv.HomeNetTest
+"$JAVA" -cp "$out" io.freemytv.QrTest
+"$JAVA" -cp "$out" io.freemytv.SetupServerTest
 python3 -I -m unittest discover -s tools/recs/tests -t tools/recs -p 'test_*.py'

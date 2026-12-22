@@ -2982,8 +2982,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (newest > seen) ui.edit().putLong("seenNotice", newest).apply();
                 if (Recs.hasKey(c) && ui.getLong("profileNoticeAt", 0) <= cutoff && !ProfileStore.file(c).exists()) {
                     String notice = Account.token(c) == null
-                            ? Ui.tr("Picks aren't personal yet: no TMDB account on the TV (run recs.py token)")
-                            : Account.tokenRefused(c) ? Ui.tr("Picks aren't personal yet: TMDB refused the TV's token (run recs.py token)") : "";
+                            ? Ui.tr("Picks aren't personal yet: no TMDB account on the TV (Free My TV → Connected Services)")
+                            : Account.tokenRefused(c) ? Ui.tr("Picks aren't personal yet: TMDB refused the TV's token (Free My TV → Connected Services)") : "";
                     if (!notice.isEmpty()) {
                         fresh.add(notice);
                         ui.edit().putLong("profileNoticeAt", now).apply();
@@ -3998,7 +3998,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** What the toast adds about TMDB: nothing when the token works, else why it waits. */
     private String accountNote() {
-        if (recs.tokenRefused()) return " · " + Ui.tr("TMDB refused its token: run recs.py token again");
+        if (recs.tokenRefused()) return " · " + Ui.tr("TMDB refused its token: connect the account again in Connected Services");
         if (!recs.hasAccount()) return " · " + Ui.tr("TMDB will get it once its token is on the TV");
         return "";
     }
@@ -9065,7 +9065,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (!downloads && token == Account.TokenState.MISSING) {
                 emptyList = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist");
             } else if (!downloads && token == Account.TokenState.REFUSED) {
-                emptyList = Ui.tr("TMDB refused its token: run recs.py token again");
+                emptyList = Ui.tr("TMDB refused its token: connect the account again in Connected Services");
             } else if (recs.showEmptyList(current, side, language)) {
                 if (!language.isEmpty()) emptyList = Ui.trf("Nothing in {language} here", "language", menuLabel("lang:" + language));
                 else emptyList = downloads ? Ui.tr("Nothing downloaded yet") : Ui.tr("Your watchlist is empty");
