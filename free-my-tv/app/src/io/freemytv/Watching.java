@@ -650,14 +650,11 @@ final class Watching {
         io.execute(() -> {
             int state = Jellyfin.OK;
             try {
-                String user = JellyfinUser.id();
-                if (user != null) {
-                    List<Entry> list = new ArrayList<>();
-                    for (Jellyfin.Item it : Jellyfin.resume(Keys.jellyfinUrl(), Keys.jellyfin(), user, MAX)) list.add(entry(it, source));
-                    writeEntries(jellyfinFile(context), list);   // the same list too: the file's time says until when Jellyfin knows better than a session
-                    synchronized (arts) { artFailed.clear(); }   // it answers: its pictures may come now
-                    notifyListener();
-                }
+                List<Entry> list = new ArrayList<>();
+                for (Jellyfin.Item it : Jellyfin.resume(Keys.jellyfinUrl(), Keys.jellyfin(), Keys.jellyfinUser(), MAX)) list.add(entry(it, source));
+                writeEntries(jellyfinFile(context), list);   // the same list too: the file's time says until when Jellyfin knows better than a session
+                synchronized (arts) { artFailed.clear(); }   // it answers: its pictures may come now
+                notifyListener();
                 jellyfinAt = android.os.SystemClock.elapsedRealtime();
             } catch (Jellyfin.Failure | RuntimeException e) {
                 state = e instanceof Jellyfin.Failure ? ((Jellyfin.Failure) e).state : Jellyfin.BAD_ANSWER;

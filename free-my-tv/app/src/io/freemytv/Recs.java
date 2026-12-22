@@ -1821,8 +1821,7 @@ final class Recs {
 
     private static final int LIBRARY_MAX = 40;
     private static final long LIBRARY_EVERY = 30 * 60_000L, LIBRARY_WAIT = 5 * 60_000L;   // opening the tab asks sooner (HomeView)
-    /** The answer to the last fetch of My library (Jellyfin.OK…), or NO_USER: several people use the server, none is picked. */
-    static final int NO_USER = -1;
+    /** The answer to the last fetch of My library (Jellyfin.OK…). */
     private volatile int libraryState = Jellyfin.OK;
 
     int libraryState() { return libraryState; }
@@ -1848,12 +1847,8 @@ final class Recs {
      */
     private List<Pick> fetchLibrary(String id) throws IOException {
         int source = JellyfinUser.source();
-        String user = JellyfinUser.id();
+        String user = Keys.jellyfinUser();
         List<Pick> list = new ArrayList<>();
-        if (user == null) {
-            libraryState = NO_USER;
-            return list;
-        }
         Map<String, Pick> known = new HashMap<>();
         List<Pick> old = lists.get(id);
         if (old != null) for (Pick p : old) known.put(key(p), p);

@@ -4650,7 +4650,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             boolean has;
             try {
                 // Radarr notices a deleted file only at its next disk scan; Jellyfin at once, and Jellyfin is what plays it
-                has = JellyfinUser.on() ? Jellyfin.find(Keys.jellyfinUrl(), Keys.jellyfin(), JellyfinUser.id(), p.kind, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null
+                has = JellyfinUser.on() ? Jellyfin.find(Keys.jellyfinUrl(), Keys.jellyfin(), Keys.jellyfinUser(), p.kind, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null
                         : Radarr.library(base, key, id).hasFile;
             } catch (Throwable t) {
                 has = false;
@@ -4695,7 +4695,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         DOWNLOADS.execute(() -> {
             String item;
             try {
-                item = Jellyfin.find(base, key, JellyfinUser.id(), p.kind, id, imdb, title, year);
+                item = Jellyfin.find(base, key, Keys.jellyfinUser(), p.kind, id, imdb, title, year);
             } catch (Throwable t) {
                 item = null;
             }
@@ -9144,7 +9144,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (jellyfin && !Recs.WATCH.equals(recs.listSide())) {
             switch (recs.libraryState()) {
                 case Jellyfin.OK: if (!recs.libraryFetched()) return ""; break;
-                case Recs.NO_USER: return Ui.tr("Several people use this Jellyfin: choose yours in Home Settings");
                 case Jellyfin.UNREACHABLE: return Ui.tr("Jellyfin doesn't answer: its computer may be off or asleep");
                 case Jellyfin.UNAUTHORIZED: return Ui.tr("Jellyfin refused its key");
                 default: return Ui.tr("Jellyfin gave no usable answer");

@@ -144,8 +144,7 @@ The first values come from `config.properties`, created by the first build (Goog
 | `stremio_auth_key` | Optional: your Stremio session key, for Continue Watching. `python3 tools/stremio_login.py` writes it | empty |
 | `radarr_url`, `radarr_key` | Optional: your Radarr's address (`http://192.168.1.50:7878`) and API key, for Download on a movie's page | empty |
 | `qbittorrent_url` | Optional, with Radarr: qBittorrent's Web UI address, for a download's speed and to pause and resume it. Its Web UI must let your home network in without a password | empty |
-| `jellyfin_url`, `jellyfin_key` | Optional: your Jellyfin's address (`http://192.168.1.50:8096`) and API key, for the My library tab, Continue Watching and playing what you have | empty |
-| `jellyfin_user` | Optional: the only Jellyfin user the TV may show; the others are never offered in *Home Settings*. Empty: you choose there | empty |
+| `jellyfin_url` | Optional: your Jellyfin's address (`http://192.168.1.50:8096`). Then sign in on the TV: *Connected Services* → *Jellyfin* shows a code, and you approve it in Jellyfin where you are signed in already (your profile → *Quick Connect*). The TV gets that user's own access and shows only what they may see; no password or API key is kept | empty |
 | `latitude`, `longitude` | Your city, for the weather and the sunset | New York |
 | `city` | The name on the weather card | `Weather` |
 | `hide_animation` | Leave cartoons and anime out of the picks | `false` |

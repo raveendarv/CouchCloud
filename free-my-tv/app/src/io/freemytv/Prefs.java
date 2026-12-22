@@ -182,15 +182,6 @@ final class Prefs {
         setTabs(tabs);
     }
 
-    /** The Jellyfin user picked in Home Settings (its id, or its name), "" when none was. */
-    static String jellyfinUser() { return own().getString("jellyfinUser", ""); }
-    static String jellyfinUserName() { return own().getString("jellyfinUserName", ""); }
-
-    static void setJellyfinUser(String id, String name) {
-        own().edit().putString("jellyfinUserName", name).apply();
-        put(own(), "jellyfinUser", id);
-    }
-
     // MARK: - City
 
     // A build without a city (--generic) starts from the TV's time zone: its main city, and that city's country.

@@ -761,7 +761,6 @@ public class SettingsActivity extends Activity {
             if (dollar()) l.add(Ui.tr("Dollar"));
             for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.name()));
             if (alertsRow() >= 0) l.add(Ui.tr("New episode alerts"));
-            if (jellyfinRow() >= 0) l.add(Ui.tr("Jellyfin user"));
             l.add(Ui.tr("Languages you watch"));
             l.add(Ui.tr("Country for streaming"));
             l.add(Ui.tr("Tell me about new versions"));
@@ -779,14 +778,9 @@ public class SettingsActivity extends Activity {
             return Recs.hasKey(getContext()) ? tabRow0() + Tabs.offered().size() : -1;
         }
 
-        /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
-        private int jellyfinRow() {
-            return JellyfinUser.on() && (jellyfinUsers.size() > (People.first() ? 1 : 0) || (Config.JELLYFIN_USER.trim().isEmpty() && !Prefs.jellyfinUser().isEmpty())) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
-        }
-
         /** The last rows: the languages you watch, the country, new versions, the setup again. */
         private int moreRow0() {
-            return tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) + (jellyfinRow() >= 0 ? 1 : 0);
+            return tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0);
         }
 
         /** Home Settings with the focus on this row. */
@@ -795,33 +789,6 @@ public class SettingsActivity extends Activity {
             screen = HOME_SETTINGS;
             pickScroll = Math.max(0, row - rowCount() + 1);
             focus = row - pickScroll;
-        }
-
-        private final List<String[]> jellyfinUsers = new ArrayList<>();   // {id, name}
-
-        private void loadJellyfinUsers() {
-            if (!JellyfinUser.on()) return;
-            new Thread(() -> {
-                try {
-                    List<String[]> found = JellyfinUser.users();
-                    handler.post(() -> {
-                        jellyfinUsers.clear();
-                        jellyfinUsers.addAll(found);
-                        invalidate();
-                    });
-                } catch (Jellyfin.Failure e) {   // off: the row keeps the name it has
-                    AppLog.w("jellyfin users: " + e.getMessage());
-                }
-            }).start();
-        }
-
-        /** The next (or the one before) of the server's users. */
-        private void turnJellyfinUser(int dir) {
-            int n = jellyfinUsers.size(), at = -1;
-            if (n == 0) return;
-            for (int i = 0; i < n; i++) if (jellyfinUsers.get(i)[0].equals(Prefs.jellyfinUser())) at = i;
-            String[] next = jellyfinUsers.get(at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n);
-            Prefs.setJellyfinUser(next[0], next[1]);
         }
 
         private void toggleTab(int i) {
@@ -862,7 +829,6 @@ public class SettingsActivity extends Activity {
             v[moreRow0() + 1] = countryName(Prefs.region());
             v[moreRow0() + 2] = onOff(Prefs.updates());
             v[moreRow0() + 3] = "";
-            if (jellyfinRow() >= 0) v[jellyfinRow()] = Prefs.jellyfinUser().isEmpty() ? Ui.tr("Choose") : Prefs.jellyfinUserName();
             for (int i = tabRow0(); i < tabRow0() + offered.size(); i++) {
                 int at = ids.indexOf(offered.get(i - tabRow0()).id);
                 v[i] = at < 0 ? Ui.tr("Off") : Ui.trf("On, {n} of {total}", "n", at + 1, "total", ids.size());
@@ -961,10 +927,6 @@ public class SettingsActivity extends Activity {
                 default:
                     if (row == alertsRow()) {
                         Prefs.setNewEpisodes(!Prefs.newEpisodes());
-                        return;
-                    }
-                    if (row == jellyfinRow()) {
-                        turnJellyfinUser(dir);
                         return;
                     }
                     if (row >= moreRow0()) {   // OK opens the others
@@ -1108,6 +1070,22 @@ public class SettingsActivity extends Activity {
                 closeSetup();
                 setupSays(why);
             });
+        }
+
+        /** Its address is known: the code comes here, without the phone's page. */
+        private void startJellyfin() {
+            closeSetup();
+            final int turn = setupTurn;
+            final Context c = getContext().getApplicationContext();
+            setupSays(Ui.tr("Opening…"));
+            setKeepScreenOn(true);
+            new Thread(() -> {
+                String error = Services.signInJellyfin(c, Keys.jellyfinUrl(), () -> handler.post(() -> {
+                    serviceConnected();
+                    if (turn == setupTurn && running && screen == SERVICES) openSetup();
+                }));
+                handler.post(() -> { if (turn == setupTurn) setupSays(error != null ? error : Services.jellyfinHelp()); });
+            }, "jellyfin-sign-in").start();
         }
 
         private void askSimkl() {
@@ -1294,7 +1272,7 @@ public class SettingsActivity extends Activity {
                 c.restore();
             } else {
                 drawHint(c, Ui.tr("Watched history synced with Simkl · simkl.com"), LIST_X * k + 30 * k, hy + 40 * k, rowSubHint());
-                if (focus == Services.SIMKL) drawHint(c, serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
+                if (focus == Services.SIMKL || (focus == Services.JELLYFIN && !serviceOn[focus] && !Keys.jellyfinUrl().isEmpty())) drawHint(c, serviceOn[focus] ? Ui.tr("OK syncs now or disconnects it.") : Ui.tr("OK connects it, with a code for your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
                 else if (setup != null) drawHint(c, serviceOn[focus] ? Ui.tr("OK disconnects it. To change it, use the page on your phone.") : Ui.tr("Connect it from the page on your phone."), LIST_X * k + 30 * k, hy, rowSubHint());
             }
         }
@@ -1688,6 +1666,9 @@ public class SettingsActivity extends Activity {
                 if (serviceOn[focus]) askSimkl();
                 else if (simklSignIn == null) startSimkl();
                 return;
+            } else if (screen == SERVICES && focus == Services.JELLYFIN && !serviceOn[focus] && !Keys.jellyfinUrl().isEmpty()) {
+                startJellyfin();
+                return;
             } else if (screen == SERVICES) {
                 if (setup == null) openSetup();
                 else if (serviceOn[focus]) askDisconnect(focus);
@@ -1725,7 +1706,6 @@ public class SettingsActivity extends Activity {
                 pause();
                 activity.showPreview();
             } else if (focus == 2) {
-                loadJellyfinUsers();
                 screen = HOME_SETTINGS;
                 focus = 0;
                 pickScroll = 0;

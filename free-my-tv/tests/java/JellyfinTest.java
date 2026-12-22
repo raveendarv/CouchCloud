@@ -41,12 +41,15 @@ public class JellyfinTest {
 
     public static void main(String[] args) throws Exception {
         final Map<String, String> routes = new HashMap<>();
-        final List<String> seen = new CopyOnWriteArrayList<>();
+        final List<String> seen = new CopyOnWriteArrayList<>(), sent = new CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
         server.createContext("/", ex -> {
             seen.add(ex.getRequestURI().toString());
             // As Jellyfin 12 with its defaults: this header alone counts.
-            boolean ok = "MediaBrowser Token=\"secret\"".equals(ex.getRequestHeaders().getFirst("Authorization"));
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            boolean ok = "MediaBrowser Token=\"secret\"".equals(auth)
+                || (auth != null && auth.equals("MediaBrowser Client=\"Free My TV\", Device=\"TV\", DeviceId=\"tv-1\", Version=\"1.1\"") && ex.getRequestURI().getPath().contains("QuickConnect"));
+            sent.add(ex.getRequestMethod() + " " + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             String body = routes.get(ex.getRequestURI().getPath());
             byte[] out = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(!ok ? 401 : body == null ? 404 : 200, ok && out.length > 0 ? out.length : -1);
@@ -56,16 +59,28 @@ public class JellyfinTest {
         server.start();
         final String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
 
-        // Users
-        routes.put("/Users", "[{\"Name\":\"Ann\",\"Id\":\"u1\"},{\"Name\":\"Ben\",\"Id\":\"u2\"}]");
-        List<String[]> users = Jellyfin.users(base, "secret");
-        eq("[u1, Ann] [u2, Ben]", Arrays.toString(users.get(0)) + " " + Arrays.toString(users.get(1)), "users");
-        eq("u2", Jellyfin.user(users, "u2"), "the one chosen");
-        eq(null, Jellyfin.user(users, ""), "several, none chosen");
-        eq(null, Jellyfin.user(users, "u9"), "the one chosen is gone");
-        eq("u1", Jellyfin.user(users.subList(0, 1), "u9"), "the only one");
-        fails(Jellyfin.UNAUTHORIZED, () -> Jellyfin.users(base, "wrong"), "key refused");
-        fails(Jellyfin.ERROR, () -> Jellyfin.users(base, "sec\nret"), "a key that can't be a header");
+        // Signing in with a code
+        routes.put("/QuickConnect/Initiate", "{\"Authenticated\":false,\"Secret\":\"s&1\",\"Code\":\"123456\"}");
+        Jellyfin.Code code = Jellyfin.begin(base, "tv-1", "1.1");
+        eq("123456 POST ", code.code + " " + sent.get(0), "sign-in: a code");
+        routes.put("/QuickConnect/Connect", "{\"Authenticated\":false}");
+        eq(null, Jellyfin.finish(base, "tv-1", "1.1", code), "sign-in: not approved yet");
+        eq("/QuickConnect/Connect?secret=s%261", seen.get(1), "sign-in: asked with the secret");
+        eq(2, seen.size(), "sign-in: no token is asked for before");
+        routes.put("/QuickConnect/Connect", "{\"Authenticated\":true}");
+        routes.put("/Users/AuthenticateWithQuickConnect", "{\"User\":{\"Id\":\"u1\",\"Name\":\"Ann\"},\"AccessToken\":\"secret\"}");
+        eq("[secret, u1]", Arrays.toString(Jellyfin.finish(base, "tv-1", "1.1", code)), "sign-in: whoever approved it");
+        eq("POST {\"Secret\":\"s&1\"}", sent.get(3), "sign-in: the secret for the token");
+        routes.put("/Users/AuthenticateWithQuickConnect", "{\"AccessToken\":\"secret\"}");
+        fails(Jellyfin.BAD_ANSWER, () -> Jellyfin.finish(base, "tv-1", "1.1", code), "sign-in: nobody in the answer");
+        routes.remove("/QuickConnect/Connect");
+        fails(Jellyfin.ERROR, () -> Jellyfin.finish(base, "tv-1", "1.1", code), "sign-in: the code ran out");
+        fails(Jellyfin.UNAUTHORIZED, () -> Jellyfin.begin(base, "another", "1.1"), "sign-in: Quick Connect is off");
+        routes.put("/QuickConnect/Initiate", "{}");
+        fails(Jellyfin.BAD_ANSWER, () -> Jellyfin.begin(base, "tv-1", "1.1"), "sign-in: no code");
+        routes.put("/Sessions/Logout", "{}");
+        Jellyfin.signOut(base, "secret");
+        eq("/Sessions/Logout", seen.get(seen.size() - 1), "sign-out");
 
         // Recently added
         routes.put("/Items", "{\"Items\":["
@@ -113,7 +128,7 @@ public class JellyfinTest {
         Jellyfin.find(base, "secret", "u1", "tv", 603, null, "A Show", 0);
         eq("/Items?userId=u1&recursive=true&includeItemTypes=Series&fields=ProviderIds&limit=50&searchTerm=A+Show", seen.get(1), "find: a series");
         int asked = seen.size();
-        eq(null, Jellyfin.find(base, "secret", null, "movie", 603, null, "A Film", 2024), "find: nobody chosen, nothing told");
+        eq(null, Jellyfin.find(base, "secret", "", "movie", 603, null, "A Film", 2024), "find: nobody chosen, nothing told");
         eq(asked, seen.size(), "find: nobody chosen, not even asked");
         eq(null, Jellyfin.find(base, "wrong", "u1", "movie", 603, null, "A Film", 2024), "find: key refused");
         eq(null, Jellyfin.find("http://127.0.0.1:1", "secret", "u1", "movie", 603, null, "A Film", 2024), "find: unreachable");
@@ -132,7 +147,7 @@ public class JellyfinTest {
 
         // Off: the pictures don't each wait for it
         server.stop(0);
-        fails(Jellyfin.UNREACHABLE, () -> Jellyfin.users(base, "secret"), "off");
+        fails(Jellyfin.UNREACHABLE, () -> Jellyfin.recent(base, "secret", "u1", 1), "off");
         ServerAgain again = new ServerAgain(server.getAddress().getPort());
         fails(Jellyfin.UNREACHABLE, () -> { Jellyfin.image(base, "secret", film.wide, 500, none); return null; }, "off: a picture isn't even asked for");
         eq(0, again.asked, "off: no request");

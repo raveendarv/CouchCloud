@@ -248,7 +248,6 @@ public class RadarrTest {
         eq(Radarr.OK, Radarr.check(f.base() + "/", "k"), "check: Radarr");
         eq(Radarr.UNAUTHORIZED, Radarr.check(f.base(), "wrong"), "check: wrong key");
         eq(Radarr.OK, Radarr.checkQbittorrent(f.base()), "check: qBittorrent");
-        eq(Radarr.UNAUTHORIZED, Jellyfin.check(f.base(), "k"), "check: Jellyfin refuses");   // the fake wants Radarr's header
         f.route("GET /api/v3/system/status", 200, "{\"appName\":\"Sonarr\"}");
         f.route("GET /api/v2/app/version", 200, "<html>");
         eq(Radarr.BAD_ANSWER, Radarr.check(f.base(), "k"), "check: Sonarr isn't Radarr");
@@ -262,7 +261,6 @@ public class RadarrTest {
             if (ok) ex.getResponseBody().write(out);
             ex.close();
         });
-        eq(Radarr.OK, Jellyfin.check(f.base(), "j"), "check: Jellyfin");
         f.stop();
 
         // Nobody listens.

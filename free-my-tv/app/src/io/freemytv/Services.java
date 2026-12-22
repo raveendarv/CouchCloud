@@ -32,7 +32,7 @@ import java.util.Map;
 final class Services implements SetupServer.Page {
     static final int TMDB = 0, ACCOUNT = 1, STREMIO = 2, JELLYFIN = 3, RADARR = 4, WATCHMODE = 5, SIMKL = 6, COUNT = 7;
     private static final String[] IDS = {"tmdb", "account", "stremio", "jellyfin", "radarr", "watchmode", "simkl"};
-    private static final String[][] NAMES = {{"tmdb_key"}, {}, {"stremio_auth_key"}, {"jellyfin_url", "jellyfin_key"},
+    private static final String[][] NAMES = {{"tmdb_key"}, {}, {"stremio_auth_key"}, {"jellyfin_token", "jellyfin_user"},
             {"radarr_url", "radarr_key", "qbittorrent_url"}, {"watchmode_key"}, {}};
     private static final String TMDB_V3 = "https://api.themoviedb.org/3", TMDB_V4 = "https://api.themoviedb.org/4";
 
@@ -67,7 +67,7 @@ final class Services implements SetupServer.Page {
             case TMDB: return !Keys.tmdb().isEmpty();
             case ACCOUNT: return Account.token(c) != null && !Account.tokenRefused(c);
             case STREMIO: return !Keys.stremio().isEmpty();
-            case JELLYFIN: return !Keys.jellyfinUrl().isEmpty() && !Keys.jellyfin().isEmpty();
+            case JELLYFIN: return JellyfinUser.on();
             case RADARR: return !Keys.radarrUrl().isEmpty() && !Keys.radarr().isEmpty();
             case SIMKL: return SimklTv.get(c).connected();
             default: return !Keys.watchmode().isEmpty();
@@ -78,6 +78,13 @@ final class Services implements SetupServer.Page {
         if (service == SIMKL) {
             SimklTv.get(c).disconnect();
             return;
+        }
+        if (service == JELLYFIN) {
+            try {
+                Jellyfin.signOut(Keys.jellyfinUrl(), Keys.jellyfin());
+            } catch (IOException e) {
+                AppLog.w("connected services: " + e.getMessage());   // it is off: the token goes from here all the same
+            }
         }
         if (service == ACCOUNT) {
             Account.unlink(c);
@@ -124,7 +131,9 @@ final class Services implements SetupServer.Page {
             SetupPage.Service s = new SetupPage.Service(IDS[i], i == RADARR ? "Radarr · qBittorrent" : name(i), on, on ? Ui.tr("Connected") : Ui.tr("Not connected"));
             s.button = Ui.tr("Connect");
             describe(i, s);
-            if (i == noticeFor) {
+            if (i == JELLYFIN && !jellyfinCode.isEmpty()) {
+                s.notice = jellyfinHelp();
+            } else if (i == noticeFor) {
                 s.notice = notice;
                 s.failed = failed;
             }
@@ -166,8 +175,8 @@ final class Services implements SetupServer.Page {
                 s.field("email", Ui.tr("E-mail"), "email").field("password", Ui.tr("Password"), "password");
                 break;
             case JELLYFIN:
-                s.help = Ui.tr("Your own library on the home screen: what is new, and what you haven't finished. The key: Jellyfin's Dashboard → API Keys.");
-                s.field("jellyfin_url", Ui.trf("Address, like {example}", "example", "192.168.1.50:8096"), "text").field("jellyfin_key", Ui.tr("API key"), "text");
+                s.help = Ui.tr("Your own library on the home screen: what is new, and what you haven't finished. No password here: Jellyfin gives a code that you approve where you are signed in.");
+                s.field("jellyfin_url", Ui.trf("Address, like {example}", "example", "192.168.1.50:8096"), "text", Keys.jellyfinUrl());
                 break;
             case RADARR:
                 s.help = Ui.tr("Downloads from a movie's page. The key: Radarr's Settings → General → API Key. For qBittorrent (speed, pause and resume), let your home network in without a password: Tools → Options → Web UI → Bypass authentication for clients in whitelisted IP subnets.");
@@ -192,7 +201,7 @@ final class Services implements SetupServer.Page {
         int service = Arrays.asList(IDS).indexOf(form.get("service"));
         if (service < 0 || service == SIMKL) return "";   // Simkl has no form
         String error;
-        boolean waiting = service == ACCOUNT && requestToken.isEmpty();   // "Start": nothing is connected yet
+        boolean waiting = service == JELLYFIN || (service == ACCOUNT && requestToken.isEmpty());   // "Start": nothing is connected yet
         try {
             error = connect(service, form);
         } catch (IOException | JSONException | RuntimeException e) {
@@ -212,7 +221,7 @@ final class Services implements SetupServer.Page {
     /** Tries what was typed and saves it; null when it is saved, else what is wrong with it. */
     private String connect(int service, Map<String, String> form) throws IOException, JSONException {
         Map<String, String> save = new HashMap<>();
-        for (String name : NAMES[service]) {
+        for (String name : service == JELLYFIN ? new String[] {"jellyfin_url"} : NAMES[service]) {
             if (service == STREMIO) continue;   // Stremio's key isn't typed
             String v = form.getOrDefault(name, "").trim();
             if (name.endsWith("_url")) {
@@ -253,11 +262,8 @@ final class Services implements SetupServer.Page {
                 save.put("stremio_auth_key", key);
                 break;
             }
-            case JELLYFIN: {
-                String error = problem(name(JELLYFIN), Jellyfin.check(save.get("jellyfin_url"), save.get("jellyfin_key")));
-                if (error != null) return error;
-                break;
-            }
+            case JELLYFIN:
+                return signInJellyfin(context, save.get("jellyfin_url"), changed);
             case RADARR: {
                 String error = problem(name(RADARR), Radarr.check(save.get("radarr_url"), save.get("radarr_key")));
                 if (error != null) return error;
@@ -275,6 +281,64 @@ final class Services implements SetupServer.Page {
             }
         }
         Keys.save(save);
+        return null;
+    }
+
+    // MARK: - Jellyfin's code
+
+    private static final int JELLYFIN_TRIES = 200;   // every 3 s: ten minutes, as long as Jellyfin keeps a code
+    private static volatile String jellyfinCode = "";   // waiting to be approved
+    private static final java.util.concurrent.atomic.AtomicInteger jellyfinTurn = new java.util.concurrent.atomic.AtomicInteger();   // a newer code takes over
+
+    static String jellyfinHelp() {
+        return jellyfinCode.isEmpty() ? "" : Ui.trf("Your code: {code}. In Jellyfin on your phone or computer, signed in as yourself, open your profile → Quick Connect and enter it. The TV shows when it is connected.", "code", jellyfinCode);
+    }
+
+    /** Asks for a code and, in the background, waits until it is approved: then `done`. Null, or what went wrong. Off the UI thread. */
+    static String signInJellyfin(Context c, String url, Runnable done) {
+        final int turn = jellyfinTurn.incrementAndGet();
+        jellyfinCode = "";
+        final String device = "freemytv-" + android.provider.Settings.Secure.getString(c.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID) + "-" + People.me().id;
+        final String version = Updates.installed(c);
+        final Jellyfin.Code code;
+        try {
+            code = Jellyfin.begin(url, device, version);
+        } catch (Jellyfin.Failure e) {
+            return e.state == Jellyfin.UNAUTHORIZED ? Ui.tr("Quick Connect is off on this Jellyfin: turn it on in its Dashboard → General.")
+                    : problem(name(JELLYFIN), e.state == Jellyfin.UNREACHABLE ? Radarr.UNREACHABLE : Radarr.BAD_ANSWER);
+        }
+        jellyfinCode = code.code;
+        Thread wait = new Thread(() -> {
+            try {
+                for (int i = 0; i < JELLYFIN_TRIES && turn == jellyfinTurn.get(); i++) {
+                    Thread.sleep(3000);
+                    String[] got;
+                    try {
+                        got = Jellyfin.finish(url, device, version, code);
+                    } catch (Jellyfin.Failure e) {
+                        if (e.state == Jellyfin.UNREACHABLE) continue;
+                        throw e;
+                    }
+                    if (got == null) continue;
+                    if (turn != jellyfinTurn.get()) return;
+                    Map<String, String> save = new HashMap<>();
+                    save.put("jellyfin_url", url);
+                    save.put("jellyfin_token", got[0]);
+                    save.put("jellyfin_user", got[1]);
+                    Keys.save(save);
+                    jellyfinCode = "";
+                    applied(c, JELLYFIN);
+                    done.run();
+                    return;
+                }
+            } catch (IOException | InterruptedException | RuntimeException e) {
+                AppLog.w("connected services: jellyfin: " + e.getClass().getSimpleName());
+            } finally {
+                if (turn == jellyfinTurn.get()) jellyfinCode = "";
+            }
+        }, "jellyfin-code");
+        wait.setDaemon(true);
+        wait.start();
         return null;
     }
 

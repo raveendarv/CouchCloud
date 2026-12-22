@@ -22,21 +22,23 @@ final class Keys {
 
     /** The home's keys, and those that are the profile's own (OWN): the first one's are in the home's file, as ever. */
     private static final Store HOME = new Store(), MINE = new Store();
-    private static final String OWN = "stremio_auth_key";
+    private static final java.util.List<String> OWN = java.util.Arrays.asList("stremio_auth_key", "jellyfin_url", "jellyfin_token", "jellyfin_user");
     private static final long CHECK_MS = 2000;
 
     private Keys() {}
 
     static String tmdb() { return get("tmdb_key", Config.TMDB_KEY); }
     static String watchmode() { return get("watchmode_key", Config.WATCHMODE_KEY); }
-    static String stremio() { return get(OWN, People.first() ? Config.STREMIO_AUTH_KEY : ""); }
+    static String stremio() { return get("stremio_auth_key", People.first() ? Config.STREMIO_AUTH_KEY : ""); }
     static String radarrUrl() { return get("radarr_url", Config.RADARR_URL); }
     static String radarr() { return get("radarr_key", Config.RADARR_KEY); }
     static String qbittorrentUrl() { return get("qbittorrent_url", Config.QBITTORRENT_URL); }
     static String jellyfinUrl() { return get("jellyfin_url", Config.JELLYFIN_URL); }
-    static String jellyfin() { return get("jellyfin_key", Config.JELLYFIN_KEY); }
+    /** The signed-in user's token and id: from Jellyfin itself, never typed. */
+    static String jellyfin() { return get("jellyfin_token", ""); }
+    static String jellyfinUser() { return get("jellyfin_user", ""); }
 
-    private static Store store(String name) { return name.equals(OWN) && !People.first() ? MINE : HOME; }
+    private static Store store(String name) { return OWN.contains(name) && !People.first() ? MINE : HOME; }
 
     private static File dir(Store s) { return s == MINE ? People.dir(Prefs.context()) : Prefs.context().getFilesDir(); }
 
@@ -50,6 +52,13 @@ final class Keys {
             s.read(new File(dir(s), FILE));
         }
         return s.set.getProperty(name, first).trim();
+    }
+
+    /** A key another profile saved (deleting it), or "". */
+    static synchronized String of(File dir, String name) {
+        Store s = new Store();
+        s.read(new File(dir, FILE));
+        return s.set.getProperty(name, "");
     }
 
     /** The next look reads the files again if another process changed them. */

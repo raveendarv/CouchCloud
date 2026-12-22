@@ -49,33 +49,50 @@ final class Jellyfin {
         String wide = NO_IMAGE;        // the same, 16:9 where the item has one
     }
 
-    /** Whoever uses this server, as {id, name}. An API key belongs to nobody: what is half watched is asked for one of them. */
-    static List<String[]> users(String base, String key) throws Failure {
-        Object root = json(get(base, key, "/Users?isDisabled=false"));
-        if (!(root instanceof List)) throw new Failure(BAD_ANSWER, "no list of users");
-        List<String[]> out = new ArrayList<>();
-        for (Object o : (List<?>) root) {
-            String id = o instanceof Map ? str(((Map<?, ?>) o).get("Id")) : "";
-            if (!id.isEmpty()) out.add(new String[] {id, str(((Map<?, ?>) o).get("Name"))});
-        }
-        return out;
-    }
+    // MARK: - Signing in (Quick Connect: a code, approved where you are signed in already; no password here, and no API
+    // key, which would read everybody's library)
 
-    /** Connected Services: whether this address and key work, before they are saved (Radarr's states). */
-    static int check(String base, String key) {
-        try {
-            users(base, key);
-            return Radarr.OK;
-        } catch (Failure e) {
-            return e.state == UNREACHABLE ? Radarr.UNREACHABLE : e.state == UNAUTHORIZED ? Radarr.UNAUTHORIZED : Radarr.BAD_ANSWER;
+    /** What the server answers to a sign-in just begun: the code to approve, and the secret that asks for the outcome. */
+    static final class Code {
+        final String code, secret;
+
+        Code(String code, String secret) {
+            this.code = code;
+            this.secret = secret;
         }
     }
 
-    /** The only user, or the one chosen (while there still); null: several, and nobody has chosen. */
-    static String user(List<String[]> users, String chosen) {
-        if (users.size() == 1) return users.get(0)[0];
-        for (String[] u : users) if (u[0].equals(chosen)) return u[0];
-        return null;
+    /** Asks for a code; UNAUTHORIZED: Quick Connect is off there. `device`: this TV's id, one per profile. */
+    static Code begin(String base, String device, String version) throws Failure {
+        Map<?, ?> o = map(json(text(call(base, hello(device, version), "POST", "/QuickConnect/Initiate", null, "application/json", MAX_JSON))));
+        Code c = new Code(str(o.get("Code")), str(o.get("Secret")));
+        if (c.code.isEmpty() || c.secret.isEmpty()) throw new Failure(BAD_ANSWER, "no code");
+        return c;
+    }
+
+    /** {token, user id} once somebody approved the code; null: not yet. ERROR: it ran out. */
+    static String[] finish(String base, String device, String version, Code c) throws Failure {
+        String auth = hello(device, version);
+        if (!Boolean.TRUE.equals(map(json(text(call(base, auth, "GET", "/QuickConnect/Connect?secret=" + encode(c.secret), null, "application/json", MAX_JSON)))).get("Authenticated"))) return null;
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("Secret", c.secret);
+        Map<?, ?> o = map(json(text(call(base, auth, "POST", "/Users/AuthenticateWithQuickConnect", SimklState.json(body), "application/json", MAX_JSON))));
+        String token = str(o.get("AccessToken")), user = str(map(o.get("User")).get("Id"));
+        if (token.isEmpty() || user.isEmpty()) throw new Failure(BAD_ANSWER, "no token");
+        return new String[] {token, user};
+    }
+
+    /** The server forgets this token. */
+    static void signOut(String base, String token) throws Failure {
+        call(base, bearer(token), "POST", "/Sessions/Logout", null, "application/json", MAX_JSON);
+    }
+
+    private static String hello(String device, String version) {
+        return "MediaBrowser Client=\"Free My TV\", Device=\"TV\", DeviceId=\"" + device + "\", Version=\"" + version + "\"";
+    }
+
+    private static String bearer(String token) {
+        return "MediaBrowser Token=\"" + token.replace("\"", "") + "\"";
     }
 
     private static final String LIGHT = "&enableTotalRecordCount=false&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb&fields=ProviderIds";
@@ -93,10 +110,10 @@ final class Jellyfin {
 
     /**
      * The id of a TMDB title in Jellyfin (its /Items, by name and year, matched as `Releases.jellyfinId` does), or
-     * null: not there, not for this user (null: nobody chosen yet), not reachable, or the key refused. `kind`: "movie" or "tv".
+     * null: not there, not for this user ("": nobody signed in), not reachable, or the key refused. `kind`: "movie" or "tv".
      */
     static String find(String base, String key, String user, String kind, int tmdbId, String imdbId, String title, int year) {
-        if (user == null) return null;
+        if (user.isEmpty()) return null;
         try {
             String path = "/Items?userId=" + encode(user) + "&recursive=true&includeItemTypes=" + ("tv".equals(kind) ? "Series" : "Movie") + "&fields=ProviderIds&limit=50&searchTerm=" + encode(title)
                 + (year > 0 ? "&years=" + (year - 1) + "," + year + "," + (year + 1) : "");   // TMDB's year and the file's can differ by one
@@ -133,7 +150,7 @@ final class Jellyfin {
         String[] p = path.split("-");
         if (p.length != 4) throw new Failure(ERROR, "no picture");
         if (isOff(trim(base))) throw new Failure(UNREACHABLE, "off");
-        byte[] picture = call(base, key, "/Items/" + p[1] + "/Images/" + p[2] + "?tag=" + p[3] + "&quality=90&maxWidth=" + width, "image/*", MAX_IMAGE);
+        byte[] picture = call(base, bearer(key), "GET", "/Items/" + p[1] + "/Images/" + p[2] + "?tag=" + p[3] + "&quality=90&maxWidth=" + width, null, "image/*", MAX_IMAGE);
         File part = new File(to.getPath() + ".part");
         try (OutputStream out = new FileOutputStream(part)) {
             out.write(picture);
@@ -235,10 +252,14 @@ final class Jellyfin {
     }
 
     private static String get(String base, String key, String path) throws Failure {
-        return new String(call(base, key, path, "application/json", MAX_JSON), StandardCharsets.UTF_8);
+        return text(call(base, bearer(key), "GET", path, null, "application/json", MAX_JSON));
     }
 
-    private static byte[] call(String base, String key, String path, String accept, int max) throws Failure {
+    private static String text(byte[] b) {
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] call(String base, String auth, String method, String path, String body, String accept, int max) throws Failure {
         String b = trim(base);
         if (!b.startsWith("http://") && !b.startsWith("https://")) throw new Failure(UNREACHABLE, "no address");
         HttpURLConnection c = null;
@@ -249,11 +270,20 @@ final class Jellyfin {
             c.setInstanceFollowRedirects(false);   // the key goes to this address alone
             c.setConnectTimeout(CONNECT);
             c.setReadTimeout(READ);
-            c.setRequestProperty("Authorization", "MediaBrowser Token=\"" + key.replace("\"", "") + "\"");
+            c.setRequestMethod(method);
+            c.setRequestProperty("Authorization", auth);
             c.setRequestProperty("Accept", accept);
+            if (method.equals("POST")) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = c.getOutputStream()) {
+                    if (body != null) out.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+            }
             int code = c.getResponseCode();
             offBase = "";
             if (code == 401 || code == 403) throw new Failure(UNAUTHORIZED, "key refused");
+            if (code == 204) return new byte[0];
             if (code != 200) throw new Failure(ERROR, "HTTP " + code);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (InputStream in = c.getInputStream()) {

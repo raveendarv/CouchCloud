@@ -118,6 +118,12 @@ final class People {
         } catch (IOException | RuntimeException e) {
             AppLog.w("profiles: Simkl: " + e.getClass().getSimpleName());
         }
+        String token = Keys.of(dir, "jellyfin_token");
+        try {
+            if (!token.isEmpty()) Jellyfin.signOut(Keys.of(dir, "jellyfin_url"), token);
+        } catch (IOException e) {
+            AppLog.w("profiles: " + e.getMessage());   // it is off: the token is gone from here all the same
+        }
         remove(dir);
         for (String name : Household.OWN_PREFS) c.deleteSharedPreferences(Household.prefs(name, id));
         return !dir.exists();

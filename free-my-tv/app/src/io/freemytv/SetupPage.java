@@ -12,7 +12,7 @@ final class SetupPage {
         final boolean on;
         String help = "", link = "", linkText = "", button = "", notice = "";
         boolean failed;
-        final List<String[]> fields = new ArrayList<>();   // {name, label, input type}
+        final List<String[]> fields = new ArrayList<>();   // {name, label, input type, what is in it}
 
         Service(String id, String name, boolean on, String state) {
             this.id = id;
@@ -22,7 +22,11 @@ final class SetupPage {
         }
 
         Service field(String name, String label, String type) {
-            fields.add(new String[] {name, label, type});
+            return field(name, label, type, "");
+        }
+
+        Service field(String name, String label, String type, String value) {
+            fields.add(new String[] {name, label, type, value});
             return this;
         }
     }
@@ -44,7 +48,7 @@ final class SetupPage {
                 b.append("<form method=\"post\"><input type=\"hidden\" name=\"service\" value=\"").append(esc(s.id)).append("\">");
                 for (String[] f : s.fields) {
                     b.append("<label>").append(esc(f[1])).append("<input name=\"").append(esc(f[0])).append("\" type=\"").append(esc(f[2]))
-                            .append("\" autocomplete=\"off\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\"></label>");
+                            .append("\" value=\"").append(esc(f[3])).append("\" autocomplete=\"off\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\"></label>");
                 }
                 b.append("<button>").append(esc(s.button)).append("</button></form>");
             }
