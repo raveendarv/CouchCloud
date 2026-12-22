@@ -4704,9 +4704,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     String sub = q.releasedAt > now ? Ui.trf("Coming {date}", "date", shortDate(q.releasedAt))
                             : q.year > 0 ? String.valueOf(q.year) : "";
                     if (q.releasedAt <= now && !q.starText.isEmpty()) sub = sub.isEmpty() ? q.starText : sub + " · " + q.starText;
-                    if (q.releasedAt > now && rSub.measureText(sub) > R_W * k) sub = shortDate(q.releasedAt);   // a poster is narrow: the date alone, not into the next card's line
-                    relSubs[row][i] = cut(sub, rSub, R_W * k);
-                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : r.franchise ? null : Ui.trf("Part {n}", "n", r.parts.size() - from - i);   // a franchise's films have no number: their year is under the name
+                    // A poster is narrow: the date alone, not into the next card's line. The row's last card has room to its right
+                    // (the screen's edge is 68 px from it when the row is longer than the screen).
+                    float room = (R_W + (i < list.size() - 1 ? 0 : list.size() < 9 ? R_GAP + R_W : 48)) * k;
+                    if (q.releasedAt > now && rSub.measureText(sub) > room) sub = shortDate(q.releasedAt);
+                    relSubs[row][i] = cut(sub, rSub, room);
+                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : r.franchise ? null : Ui.trf("Part {n}", "n", from + i + 1);   // a franchise's films have no number: their year is under the name
                     if (i < 9) recs.thumb(q, true);   // the first ones on screen: ready before Down slides them in
                 }
             }
