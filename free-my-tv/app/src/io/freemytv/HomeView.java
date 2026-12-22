@@ -138,6 +138,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Map<String, HomeApps.Item> watchTiles = new HashMap<>();   // an app's tile, for a card without a picture
     private final Map<String, LinearGradient> watchGradients = new HashMap<>();   // a card's brand gradient, one per app
     private final Watching watching;
+    private final SeriesWatch series;   // new episodes, and how far you got in each
     private Paint wTitle, wMeta;
     private LinearGradient wScrim;   // unit gradient under a card's progress bar, placed with shaderMatrix
     private static final String REMOVE_WATCH = "remove-watch";
@@ -180,7 +181,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (dlIndex != i) a11yFocus(id);
                     dlSend();
                 }
-            } else if (infoOpen) infoAct();
+            } else if (infoOpen && epOpen) episodeAct();
+            else if (infoOpen && epIn) epListAct();
+            else if (infoOpen) infoAct();
             else activate();
         }
         @Override public boolean clickable(int id) { return (id - 1) / 1000 != WIDGETS; }
@@ -325,7 +328,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     // focused episode's panel from the right (its picture, what happens in it, play it, mark it watched).
     private static final String EPISODE = "episode", EPISODES = "episodes";   // the first action pills: on to your next episode; the list of them all
     private static final String E_STREMIO = "stremio", E_APP = "app", E_MARK = "mark", E_UPTO = "upto", E_REMIND = "remind";
-    private static final float E_W = 320, E_H = 180, EP_W = 760, EL_X = 500, EL_TOP = 236, EL_STEP = 216, EL_ROWS = 4, ES_STEP = 84;   // the list: rows right of the seasons' column
+    private static final float E_W = 320, E_H = 180, EP_W = 760, EL_X = 500, EL_TOP = 236, EL_STEP = 216, EL_ROWS = 4, ES_STEP = 84, ES_H = 74;   // the list: rows right of the seasons' column
     private boolean epOn, epIn, epOnChip, epOpen, epNone;   // a series' page; the list is open; the focus is on its seasons; the panel is open; the season has no episodes
     private int epSeasonAt;   // the season under the focus (the one shown is epSeason)
     private StaticLayout[] epOver = new StaticLayout[0];
@@ -333,9 +336,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Spring epView = new Spring(0.3f, 1f, 0);
     private List<Recs.Episode> eps = new ArrayList<>();
     private List<Recs.Season> epSeasons = new ArrayList<>();
+    private int epWant;   // a notice's episode (season × 10000 + episode) to open once its season is in; 0: none
     private int epSeason = -1, epIndex, epNext = -1, epAct;   // epSeason: into epSeasons, -1 until they are in; epNext: the first you haven't watched
     private String[] epNames = new String[0], epFull = new String[0], epSubs = new String[0];
     private boolean[] epSeen = new boolean[0];
+    private float[] epPart = new float[0];   // how far you got in each, 0 to 1 (0: not known, or not begun)
     private Spring[] epFocus = new Spring[0];
     private final Spring epSlide = new Spring(0.36f, 0.9f, 0), epChip = new Spring(0.26f, 0.85f, 0), epPan = new Spring(0.3f, 0.85f, 0);
     private final Spring[] epActFocus = new Spring[4];
@@ -427,7 +432,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     {
         for (int i = 0; i < dlFilterRects.length; i++) dlFilterRects[i] = new RectF();
     }
-    // Notifications (the bell): a movie downloaded, a reminded title out. OK opens the title, Right is its Clear, Up is Clear all
+    // Notifications (the bell): a movie downloaded, a reminded title out, a series' new episodes. OK opens the title, Right is its Clear, Up is Clear all
     private static final float N_TOP = 196, N_ROW_H = 112, N_STEP = 126;
     private List<Inbox.Note> inbox = new ArrayList<>();   // newest first, kept in home-ui
     private final Spring n = new Spring(0.3f, 0.85f, 0), nFocus = new Spring(0.26f, 0.85f, 0), nScroll = new Spring(0.34f, 1f, 0);
@@ -705,6 +710,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             data.refreshIfStale();
             recs.refreshIfStale();
             watching.refreshStremioIfStale();
+            series.tick();
             updateWatching();
             checkNotices();
             updatePalette();
@@ -774,6 +780,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer.setVisibility(INVISIBLE);
         watchLayer.setVisibility(INVISIBLE);
         watching = Watching.get(a);
+        series = new SeriesWatch(a, recs, () -> {   // a position or an automatic mark came in
+            if (!infoOpen || !epOn) return;
+            layoutEpisodes();
+            if (epOpen && epIndex < eps.size()) fillEpisode();
+            invalidateOverlays();
+            wake();
+            if (epIn) spoken.focusMoved();
+        });
         watching.setListener(() -> {   // a picture is ready, or Stremio's list came in
             if (!running) return;
             watchDirty = true;
@@ -848,6 +862,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         Photos.importInbox(getContext(), ownReady);   // photos a computer just sent
         updateWatching();   // what was played while an app was open
         watching.refreshStremioIfStale();
+        series.tick();
         if (tvInputs != null) tvInputs.registerCallback(inputCallback, handler);
         handler.postDelayed(tick, 15_000);
         if (qOpen || SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
@@ -2950,6 +2965,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 long now = System.currentTimeMillis(), cutoff = now - 24 * 3600_000L;
                 final List<String> fresh = new ArrayList<>();
                 final List<String[]> due = dueReminders();
+                final List<NewEpisodes.Notice> aired = series.notices();
                 for (String[] d : due) fresh.add(Ui.trf("Out now: {title}", "title", d[1]));
                 for (int i = list == null ? -1 : list.length() - 1; i >= 0; i--) {   // the list comes newest first
                     JSONObject o = list.optJSONObject(i);
@@ -2969,8 +2985,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         ui.edit().putLong("profileNoticeAt", now).apply();
                     }
                 }
-                if (!fresh.isEmpty()) handler.post(() -> {
+                if (!fresh.isEmpty() || !aired.isEmpty()) handler.post(() -> {
                     try {
+                        noteEpisodes(aired);
                         for (String[] d : due) note(Inbox.OUT, d[0], d[1]);
                         for (String t : fresh) showToast(t, NOTE_INFO);
                     } catch (Exception e) {
@@ -3945,6 +3962,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return due;
     }
 
+    /** New episodes into the bell, each once. Said one by one up to two series, together beyond. */
+    private void noteEpisodes(List<NewEpisodes.Notice> aired) {
+        int told = 0;
+        List<String> say = new ArrayList<>();
+        for (NewEpisodes.Notice e : aired) {
+            if (!series.take(e)) continue;
+            told++;
+            inbox = Inbox.addEpisodes(inbox, "tv:" + e.show, e.title, e.episode, e.count, System.currentTimeMillis());
+            say.add(e.count > 1 ? Ui.trf("{count}: {title}", "count", newEpisodes(e.count), "title", e.title)
+                    : Ui.trf("New episode: {title} S{s} · E{e}", "title", e.title, "s", e.episode / 10000, "e", e.episode % 10000));
+        }
+        if (told == 0) return;
+        saveInbox();
+        if (told > 2) showToast(Ui.plural("plural|one:New episodes of {n} series|other:New episodes of {n} series", told), NOTE_INFO);
+        else for (String t : say) showToast(t, NOTE_INFO);
+    }
+
+    private static String newEpisodes(int n) {
+        return Ui.plural("plural|one:{n} new episode|other:{n} new episodes", n);
+    }
+
     /** What the toast adds about TMDB: nothing when the token works, else why it waits. */
     private String accountNote() {
         if (recs.tokenRefused()) return " · " + Ui.tr("TMDB refused its token: run recs.py token again");
@@ -4443,7 +4481,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         epSeasons = new ArrayList<>();
         epFocus = new Spring[0];
         epSeason = epNext = -1;
-        epIndex = 0;
+        epIndex = epWant = 0;
         epPill = Ui.tr("Play");
         // Where to watch first (the TV's apps, then Stremio), then the trailer, then your verdict.
         if (p.pkg != null) {
@@ -4850,6 +4888,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 counts[i] = epSeasons.get(i).count;
             }
             epSeason = recs.watched().season(p.id, numbers, counts);
+            for (int i = 0; i < numbers.length; i++) if (numbers[i] == epWant / 10000) epSeason = i;
         }
         List<Recs.Episode> list = recs.episodes(p, epSeasons.get(epSeason).number);
         if (list != null) {
@@ -4862,7 +4901,31 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (list != null) {
             epIndex = Math.max(0, epNext >= 0 ? epNext : eps.size() - 1);   // on your next episode
             aimEp(true);
+            showWanted();
+            spoken.focusMoved();
         }
+    }
+
+    /** The page just opened goes on to this episode. */
+    private void wantEpisode(int code) {
+        epWant = code;
+        epSeason = -1;
+        eps = new ArrayList<>();
+        epFocus = new Spring[0];
+        epNone = false;
+        loadEpisodes();
+    }
+
+    /** Its season is in: the list on it with its panel, unless you have moved on the page meanwhile. */
+    private void showWanted() {
+        int want = epWant, at = -1;
+        epWant = 0;
+        if (want == 0) return;
+        for (int i = 0; i < eps.size(); i++) if (eps.get(i).season == want / 10000 && eps.get(i).number == want % 10000) at = i;
+        if (at < 0 || !infoOpen || epIn || relRow >= 0 || infoName >= 0 || infoIndex != 0 || dlOpen || menuOpen) return;
+        epIndex = at;
+        enterEp();
+        if (eps.get(at).out()) openEpisode();
     }
 
     /** The row's texts, the pill's and which episodes you watched (when they come and after every mark: nothing is built per frame). */
@@ -4877,7 +4940,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < epSeasonNames.length; i++) {
             Recs.Season s = epSeasons.get(i);
             epSeasonNames[i] = cut(s.name.isEmpty() ? Ui.trf("Season {n}", "n", s.number) : s.name, iChip, (EL_X - MARGIN - 120) * k);
-            epSeasonNotes[i] = Ui.plural("plural|one:{n} episode|other:{n} episodes", s.count) + (s.year.isEmpty() ? "" : " · " + s.year);
+            int done = Math.min(s.count, seen.count(p.id, s.number));
+            epSeasonNotes[i] = (done > 0 ? Ui.trf("{seen} of {out} watched", "seen", done, "out", s.count)
+                    : Ui.plural("plural|one:{n} episode|other:{n} episodes", s.count)) + (s.year.isEmpty() ? "" : " · " + s.year);
         }
         if (epNames.length != n) {
             epOver = new StaticLayout[n];
@@ -4885,6 +4950,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             epFull = new String[n];
             epSubs = new String[n];
             epSeen = new boolean[n];
+            epPart = new float[n];
         }
         epNext = -1;
         Recs.Episode coming = null;
@@ -4900,6 +4966,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             epSubs[i] = Ui.trf("S{s} E{e}", "s", e.season, "e", e.number) + " · "
                     + (e.out() ? (e.airedAt > 0 ? shortDate(e.airedAt) + (e.runtime > 0 ? " · " : "") : "") + (e.runtime > 0 ? Ui.trf("{n} min", "n", e.runtime) : "")
                     : e.airedAt > 0 ? Ui.trf("Coming {date}", "date", shortDate(e.airedAt)) : Ui.tr("No date yet"));
+            EpisodePlays.Play play = epSeen[i] ? null : series.play(p.id, e.season, e.number);
+            epPart[i] = play == null ? 0 : play.part();
+            if (epPart[i] > 0) epSubs[i] += " · " + span(play.duration - play.position, true);
             epOver[i] = e.overview.isEmpty() ? null : foldWords(e.overview, ePanBody, Math.max(1, Math.round(textW)), 2, 0);
         }
         int[] last = seen.last(p.id);   // the one you last opened: Continue goes on from it (after it, once it is marked)
@@ -4921,8 +4990,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             Recs.Episode next = epNext < 0 ? null : eps.get(epNext);
             epPill = next == null ? Ui.tr("All watched")
                     : !next.out() ? (next.airedAt > 0 ? Ui.trf("E{e} on {date}", "e", next.number, "date", shortDate(next.airedAt)) : Ui.tr("All watched"))
-                    : watched > 0 || last != null ? Ui.trf("Continue S{s} · E{e}", "s", next.season, "e", next.number)
+                    : watched > 0 || last != null || epPart[epNext] > 0 ? Ui.trf("Continue S{s} · E{e}", "s", next.season, "e", next.number)
                     : Ui.trf("Play S{s} · E{e}", "s", next.season, "e", next.number);
+            if (next != null && next.out() && epPart[epNext] > 0) {
+                EpisodePlays.Play play = series.play(p.id, next.season, next.number);
+                if (play != null) epPill += " · " + span(play.duration - play.position, true);
+            }
         }
         layoutInfoPills();   // the pill's label grew or shrank
     }
@@ -4951,6 +5024,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(epHead + (epIndex < epFull.length ? ". " + epFull[epIndex] : ""));
         invalidateOverlays();
         wake();
+        spoken.focusMoved();
     }
 
     private void leaveEp() {
@@ -4962,6 +5036,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(infoLabel(infoIndex));
         invalidateOverlays();
         wake();
+        spoken.focusMoved();
     }
 
     private boolean epKey(KeyEvent e, boolean down) {
@@ -5010,15 +5085,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (e.getRepeatCount() == 0 && !okDown) menuOkDown = true;
                 } else {
                     if (okDown) okDown = okHeld = false;
-                    else if (menuOkDown && !e.isCanceled()) {
-                        if (epOnChip) pickSeason(); else if (epIndex < eps.size()) openEpisode();
-                    }
+                    else if (menuOkDown && !e.isCanceled() && spoken.keyClick()) epListAct();
                     menuOkDown = false;
                 }
                 return true;
             default:
                 return false;
         }
+    }
+
+    /** OK in the list. */
+    private void epListAct() {
+        if (epOnChip) pickSeason(); else if (epIndex < eps.size()) openEpisode();
     }
 
     /** OK or Right on a season: its episodes (they load in place), and the focus goes over to them. */
@@ -5038,6 +5116,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(epChipText);
         invalidateOverlays();
         wake();
+        spoken.focusMoved();
     }
 
     private void openEpisode() {
@@ -5051,6 +5130,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(epFull[epIndex] + ". " + epMeta + ". " + e.overview + (epLabels.isEmpty() ? "" : ". " + epLabels.get(0)));
         epLayer.invalidate();
         wake();
+        spoken.focusMoved();
     }
 
     private void closeEpisode() {
@@ -5060,6 +5140,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         announceForAccessibility(epFull[epIndex]);
         epLayer.invalidate();
         wake();
+        spoken.focusMoved();
     }
 
     /** The panel's texts and what it offers: an episode that is out plays and takes a mark; one to come, a reminder. */
@@ -5150,7 +5231,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (e.getRepeatCount() == 0 && !okDown) menuOkDown = true;
                 } else {
                     if (okDown) okDown = okHeld = false;
-                    else if (menuOkDown && !e.isCanceled()) episodeAct();
+                    else if (menuOkDown && !e.isCanceled() && spoken.keyClick()) episodeAct();
                     menuOkDown = false;
                 }
                 return true;
@@ -5168,7 +5249,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int x = Math.round(left), y = Math.round(top), bw = Math.round((EP_W - 120) * k), bh = Math.round(E_BTN * k);
         click.open();
         if (a.equals(E_STREMIO) || a.equals(E_APP)) {   // opened: the page's first pill goes on from here
-            recs.watched().opened(p.id, e.season, e.number);
+            recs.watched().opened(p.id, e.season, e.number, System.currentTimeMillis());
             recs.watchedChanged();
             layoutEpisodes();
         }
@@ -5204,6 +5285,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fillEpisode();
         invalidateOverlays();
         wake();
+        spoken.focusMoved();
+    }
+
+    /** A long-running show: the seasons' column follows the focus. */
+    private float seasonTop(int i) {
+        return (EL_TOP + (i - Math.max(0, epSeasonAt - 9)) * ES_STEP) * k;
     }
 
     /** The episodes' list, over the whole page: the series and how far you are, the seasons on the left, a row per episode. */
@@ -5219,10 +5306,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.drawText(relCrumb, left, 112 * k, rCrumb);
         c.drawText(epHeadNote.isEmpty() ? epHead : epHead + " · " + epHeadNote, left, 160 * k, rHeadNote);
         // The seasons: the one shown on a faint pill, the one in focus white
-        float sh = 74 * k, sw = (EL_X - MARGIN - 70) * k, sf = Ui.clamp(epChip.value);
-        float sTop = top - Math.max(0, epSeasonAt - 9) * ES_STEP * k;   // a long-running show: the column follows the focus
+        float sh = ES_H * k, sw = (EL_X - MARGIN - 70) * k, sf = Ui.clamp(epChip.value);
         for (int i = 0; i < epSeasonNames.length; i++) {
-            float y = sTop + i * ES_STEP * k, f = i == epSeasonAt ? sf : 0;
+            float y = seasonTop(i), f = i == epSeasonAt ? sf : 0;
             if (y + sh < top - 1 || y > h) continue;
             tmp.set(left, y, left + sw, y + sh);
             if (i == epSeason || f > 0.01f) {
@@ -5277,6 +5363,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!out) {   // to come: its picture dimmed (the line beside it says when)
             fill.setColor(0x99000000);
             c.drawRoundRect(still, cr, cr, fill);
+        }
+        if (epPart[i] > 0) {   // how far you got: a thin bar at the picture's foot
+            float bh = 5 * k, by = still.bottom - 14 * k - bh;
+            tmp.set(still.left + 14 * k, by, still.right - 14 * k, by + bh);
+            fill.setColor(0x99000000);
+            c.drawRoundRect(tmp, bh / 2, bh / 2, fill);
+            fill.setColor(0xF7FFFFFF);
+            tmp.right = tmp.left + Math.max(bh, tmp.width() * epPart[i]);
+            c.drawRoundRect(tmp, bh / 2, bh / 2, fill);
         }
         border.setColor(0x14FFFFFF);
         c.drawRoundRect(still, cr, cr, border);
@@ -7356,7 +7451,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < count; i++) {
             Inbox.Note o = inbox.get(i);
             titles[i] = cut(o.title, dName, inner);
-            String what = Inbox.GOT.equals(o.kind) ? Ui.tr("Downloaded · ready in Jellyfin") : Ui.tr("Out now");
+            String what = Inbox.GOT.equals(o.kind) ? Ui.tr("Downloaded · ready in Jellyfin")
+                    : o.episode > 0 ? newEpisodes(o.count) + " · " + Ui.trf("S{s} E{e}", "s", o.episode / 10000, "e", o.episode % 10000) : Ui.tr("Out now");
             lines[i] = cut(what + " · " + agoText(now - o.at), dMeta, inner);
         }
         nTitles = titles;
@@ -7508,6 +7604,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         saveInbox();
         closeInbox(true);
         final String key = o.key, title = o.title;
+        final int episode = o.episode;
         LOADER.execute(() -> {
             Recs.Pick p;
             try {
@@ -7519,6 +7616,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             handler.post(() -> {
                 if (!running) return;
                 if (found == null) showToast(Ui.trf("Couldn't open {app}.", "app", title), NOTE_ERROR);
+                else if (episode > 0) recs.details(found, full -> {   // where to play it, too
+                    if (!running || infoOpen) return;
+                    openInfo(full != null ? full : found);
+                    wantEpisode(episode);
+                });
                 else if (!infoOpen) openInfo(found);
             });
         });
@@ -8397,6 +8499,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int GRID = 9, WIDGETS = 8;
     /** The Search page: 0 the field, 1 the mic, 2 + i the results. The info page: its row of buttons. */
     private static final int SEARCH = 7, INFO_ROW = 6;
+    /** A series' list: its seasons, its episodes, and what the episode's panel offers. */
+    private static final int EP_SEASONS = 12, EP_ROWS = 13, EP_ACTIONS = 14;
 
     private static int a11yId(int group, int index) {
         return group * 1000 + index + 1;
@@ -8409,6 +8513,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void a11yItems(List<Integer> out) {
         if (dlOpen) {
             for (int i = 0; i < dlItems.size(); i++) out.add(a11yId(DOWNLOAD_ROWS, i));
+            return;
+        }
+        if (infoOpen && epOpen) {
+            for (int i = 0; i < epActions.size(); i++) out.add(a11yId(EP_ACTIONS, i));
+            return;
+        }
+        if (infoOpen && epIn) {
+            if (epSeasons.size() > 1) for (int i = 0; i < epSeasonNames.length; i++) out.add(a11yId(EP_SEASONS, i));
+            for (int i = 0; i < eps.size(); i++) out.add(a11yId(EP_ROWS, i));
             return;
         }
         if (infoOpen) {
@@ -8453,6 +8566,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 return Ui.trf("{name}, tab {i} of {n}", "name", tabs()[i], "i", i + 1, "n", nTabs());
             case Z_CARDS: return i < visible() ? pickText(cards.get(cardAt(i))) : "";
             case INFO_ROW: return i < infoActions.size() ? infoLabel(i) : "";
+            case EP_SEASONS: return i < epSeasonNames.length ? epSeasonNames[i] + ", " + epSeasonNotes[i] : "";
+            case EP_ROWS: return i < eps.size() && i < epFull.length ? epFull[i] + ", " + epSubs[i] + (epSeen[i] ? ", " + Ui.tr("Watched") : i == epNext && eps.get(i).out() ? ", " + epNextTag : "") : "";
+            case EP_ACTIONS: return i < epActions.size() ? epLabels.get(i) + (epNotes.get(i).isEmpty() ? "" : ", " + epNotes.get(i)) : "";
             case DOWNLOAD_ROWS: return i < dlItems.size() ? dlRowText(i) : "";
             case SEARCH:
                 if (i == 0) return field.getText().length() == 0 ? Ui.tr("Search for a film or a show") : field.getText().toString();
@@ -8507,6 +8623,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (!dlOpen || i >= dlItems.size()) return false;
                 dlRowRect(i, dlScroll.target, a11yRect);
                 if (a11yRect.bottom <= 270 * k || a11yRect.top >= 1010 * k) return false;
+                dy = 0;
+                break;
+            }
+            case EP_SEASONS:
+                if (!infoOpen || !epIn || i >= epSeasonNames.length) return false;
+                a11yRect.set(MARGIN * k, seasonTop(i), (EL_X - 70) * k, seasonTop(i) + ES_H * k);
+                dy = 0;
+                break;
+            case EP_ROWS: {
+                if (!infoOpen || !epIn || i >= eps.size()) return false;
+                float y = (EL_TOP + (i - epSlide.target) * EL_STEP) * k;
+                a11yRect.set(EL_X * k, y, w - MARGIN * k, y + E_H * k);
+                dy = 0;
+                break;
+            }
+            case EP_ACTIONS: {
+                if (!infoOpen || !epOpen || i >= epActions.size()) return false;
+                float y = epBtnTop + i * E_BTN_STEP * k;
+                a11yRect.set(w - (EP_W - 60) * k, y, w - 60 * k, y + E_BTN * k);
                 dy = 0;
                 break;
             }
@@ -8567,6 +8702,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private int a11yFocused() {
         if (dlOpen) return dlItems.isEmpty() ? -1 : a11yId(DOWNLOAD_ROWS, dlIndex);
+        if (infoOpen && epOpen) return epActions.isEmpty() ? -1 : a11yId(EP_ACTIONS, epAct);
+        if (infoOpen && epIn) return epOnChip ? a11yId(EP_SEASONS, epSeasonAt) : eps.isEmpty() ? -1 : a11yId(EP_ROWS, epIndex);
         if (infoOpen) return infoActions.isEmpty() ? -1 : a11yId(INFO_ROW, infoIndex);
         if (searchOpen) return a11yId(SEARCH, sZone == S_RESULTS ? 3 + sIndex : sZone == S_CLEAR ? 2 : sZone == S_KIND ? 900 : sZone == S_LANG ? 901 : sZone == S_RECENT ? 910 + sIndex : sZone);
         if (sheetOpen) return others.isEmpty() ? -1 : a11yId(GRID, gridIndex);
@@ -8608,6 +8745,23 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 dlScrollTo();
                 click.move();
             }
+            return;
+        }
+        if (group == EP_SEASONS || group == EP_ROWS || group == EP_ACTIONS) {
+            if (!infoOpen || !epIn || epOpen != (group == EP_ACTIONS)) return;
+            if (group == EP_ACTIONS) {
+                if (i >= epActions.size()) return;
+                epAct = i;
+                aim(epActFocus, epAct, false);
+            } else {
+                if (i >= (group == EP_SEASONS ? epSeasons : eps).size()) return;
+                epOnChip = group == EP_SEASONS;
+                if (epOnChip) epSeasonAt = i; else epIndex = i;
+                aimEp(false);
+            }
+            click.move();
+            epLayer.invalidate();
+            spoken.focusMoved();   // the list slid: the other rows' places changed
             return;
         }
         if (group == INFO_ROW) {

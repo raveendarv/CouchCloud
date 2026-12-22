@@ -24,9 +24,9 @@ final class Backup {
     /** Relative to the app's data folder. Not the caches, photos or the ADB key (a new one is approved after a clear). */
     private static final String[] FILES = {
             "files/recs/tmdb-token", "files/recs/profile.json", "files/recs/outbox.json", "files/recs/feedback.json",
-            "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", STATE, "files/remote-keys.txt", "files/keys.properties",
+            "files/recs/account.json", "files/recs/shown.json", "files/recs/episodes.txt", "files/recs/new-episodes.txt", STATE, "files/remote-keys.txt", "files/keys.properties",
             "files/watching/sessions.json", "files/watching/stremio.json", "files/watching/hidden.json",
-            "files/watching/launched.json", "shared_prefs/settings.xml", "shared_prefs/home-ui.xml",
+            "files/watching/launched.json", "files/watching/played.json", "files/watching/stremio-series.json", "shared_prefs/settings.xml", "shared_prefs/home-ui.xml",
     };
     private static final String MARKER = "files/backup-marker";
     private static final long EVERY_MS = 60 * 60_000L, RETRY_MS = 2 * 60_000L;

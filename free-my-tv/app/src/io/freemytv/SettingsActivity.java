@@ -694,12 +694,18 @@ public class SettingsActivity extends Activity {
             l.add("Solana");
             if (dollar()) l.add(Ui.tr("Dollar"));
             for (Tabs.Tab t : Tabs.ALL) l.add(Ui.trf("{name} tab", "name", t.watchlist ? t.name() : t.label));
+            if (Recs.hasKey(getContext())) l.add(Ui.tr("New episode alerts"));   // the last row: see alertsRow
             return l.toArray(new String[0]);
         }
 
         /** The first of the tab rows (one per Tabs.ALL, after the coins): ← → turn a tab on or off, OK moves it up. */
         private int tabRow0() {
             return COIN_ROWS + 3 + (dollar() ? 1 : 0);
+        }
+
+        /** After the tabs, with a TMDB key only. */
+        private int alertsRow() {
+            return tabRow0() + Tabs.ALL.length;
         }
 
         private void toggleTab(int i) {
@@ -736,7 +742,8 @@ public class SettingsActivity extends Activity {
             // No quotes widget, nowhere to show prices: the coins read as off (and stay locked) until it is back on.
             for (int i = COIN_ROWS; i < tabRow0(); i++) v[i] = onOff(Prefs.quotes() && Prefs.coin(i - COIN_ROWS));
             List<String> ids = Tabs.ids(Prefs.tabs());
-            for (int i = tabRow0(); i < v.length; i++) {
+            if (v.length > alertsRow()) v[alertsRow()] = onOff(Prefs.newEpisodes());
+            for (int i = tabRow0(); i < alertsRow(); i++) {
                 int at = ids.indexOf(Tabs.ALL[i - tabRow0()].id);
                 v[i] = at < 0 ? Ui.tr("Off") : Ui.trf("On, {n} of {total}", "n", at + 1, "total", ids.size());
             }
@@ -832,6 +839,10 @@ public class SettingsActivity extends Activity {
                 case CITY_ROW: return;
                 case 7: Prefs.setQuotes(!Prefs.quotes()); break;
                 default:
+                    if (row >= alertsRow()) {
+                        Prefs.setNewEpisodes(!Prefs.newEpisodes());
+                        return;
+                    }
                     if (row >= tabRow0()) {
                         toggleTab(row - tabRow0());
                         break;
@@ -1079,7 +1090,7 @@ public class SettingsActivity extends Activity {
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
                 float f = drawRowBackground(c, i);
                 rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
-                boolean locked = !keys && from + i >= COIN_ROWS && !Prefs.quotes();
+                boolean locked = !keys && from + i >= COIN_ROWS && from + i < tabRow0() && !Prefs.quotes();
                 rowValue.setColor(blend(locked ? 0x59FFFFFF : 0xB3FFFFFF, locked ? 0x591C1C1E : 0xB31C1C1E, f));
                 if (locked) rowLabel.setColor(blend(0x73FFFFFF, 0x731C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
@@ -1144,7 +1155,7 @@ public class SettingsActivity extends Activity {
             } else if (screen == HOME_SETTINGS && pickScroll + focus == CITY_ROW) {
                 askCity();
                 return;
-            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0()) {
+            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0() && pickScroll + focus < alertsRow()) {
                 moveTabUp(pickScroll + focus - tabRow0());
                 invalidate();
                 return;

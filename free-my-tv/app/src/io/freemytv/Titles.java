@@ -36,6 +36,40 @@ final class Titles {
         return s.replaceAll("\\s{2,}", " ").trim();
     }
 
+    private static final Pattern NUMBERS = Pattern.compile(
+            "(?i)(?<![A-Za-z0-9])(?:Season\\s*|S)(\\d{1,2})\\s*[.:,·-]?\\s*(?:Episode\\s*|Ep\\.?\\s*|E)(\\d{1,3})(?![A-Za-z0-9])");
+
+    /** The episode a session names, in its title or its subtitle, as {season, episode}; null when it names none, or two. */
+    static int[] episode(String title, String subtitle) {
+        int[] out = null;
+        for (String text : new String[] {title, subtitle}) {
+            Matcher m = NUMBERS.matcher(text == null ? "" : text);
+            while (m.find()) {
+                int[] found = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))};
+                if (found[0] == 0 || found[1] == 0 || (out != null && !java.util.Arrays.equals(out, found))) return null;
+                out = found;
+            }
+        }
+        return out;
+    }
+
+    /** Stremio's id of an episode by IMDb ("tt0903747:1:2") as {season, episode}; null for a film, a special or another catalogue. */
+    static int[] stremioEpisode(String video) {
+        Matcher m = Pattern.compile("tt\\d+:(\\d{1,4}):(\\d{1,4})").matcher(video == null ? "" : video);
+        if (!m.matches()) return null;
+        int[] out = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))};
+        return out[0] == 0 || out[1] == 0 ? null : out;
+    }
+
+    /** The session's title is this very series ("Dark S1 E2", "Dark - Secrets"), not one whose name only holds it ("Dark Matter"). */
+    static boolean isOf(String title, String series) {
+        String want = plain(series);
+        if (title == null || want.isEmpty()) return false;
+        Matcher m = EPISODE.matcher(title);
+        String bare = withoutEpisode(title);
+        return want.equals(plain(bare)) || want.equals(plain(SEPARATOR.split(bare)[0])) || (m.find() && want.equals(plain(title.substring(0, m.start()))));
+    }
+
     /** The series' name in a JioHotstar web address ("bigg-boss-tamil" → "bigg boss tamil"), or null. */
     static String hotstarShow(String uri) {
         if (uri == null) return null;

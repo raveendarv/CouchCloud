@@ -66,6 +66,18 @@ public class TitlesTest {
             System.out.println(failures + " failed");
             System.exit(1);
         }
+        for (String t : new String[] {"Dark S2 E3", "S02E03 Dark", "Dark: Season 2, Episode 3", "Dark S2 · E3", "Season 2 Ep. 3"}) {
+            int[] e = Titles.episode(t, null);
+            if (e == null || e[0] != 2 || e[1] != 3) throw new AssertionError("episode of " + t);
+        }
+        if (Titles.episode("Episode 3", "Dark") != null) throw new AssertionError("no season: not known");
+        if (Titles.episode("Dark S2 E3", "S2 E4") != null) throw new AssertionError("two episodes: not known");
+        if (Titles.episode("Dark", "S2 E4")[1] != 4) throw new AssertionError("the subtitle's");
+        if (Titles.stremioEpisode("tt0903747:1:2")[1] != 2 || Titles.stremioEpisode("kitsu:12:3") != null || Titles.stremioEpisode("tt1") != null
+                || Titles.stremioEpisode("tt1:0:2") != null) throw new AssertionError("stremio's episode ids");
+        if (!Titles.isOf("Dark S1 E2", "Dark") || !Titles.isOf("Dark - Secrets", "Dark") || !Titles.isOf("Star Trek: Discovery S1 E2 Battle", "Star Trek: Discovery")
+                || !Titles.isOf("Dark", "dark")) throw new AssertionError("this series");
+        if (Titles.isOf("Dark Matter S1 E2", "Dark") || Titles.isOf("S1 E2", "Dark") || Titles.isOf("Dark", "") || Titles.isOf(null, "Dark")) throw new AssertionError("not this series");
         System.out.println("TitlesTest: ok");
     }
 }
