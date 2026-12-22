@@ -146,12 +146,9 @@ final class Prefs {
             String migrated = saved == null ? firstTabs() : Rows.migrateMyList(saved);
             own().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
         }
-        // My library joins at the end once Jellyfin is connected; after the tabs were changed with it there, the list says it all.
-        String csv = own().getString("tabs", Config.TABS);
-        return JellyfinUser.on() && !own().getBoolean("tabsLibrary", false) ? Rows.withTab(csv, "library") : csv;
+        return own().getString("tabs", Config.TABS);
     }
     static void setTabs(String csv) {
-        if (JellyfinUser.on()) own().edit().putBoolean("tabsLibrary", true).apply();
         put(own(), "tabs", csv);
     }
 

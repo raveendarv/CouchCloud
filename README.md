@@ -151,7 +151,7 @@ top of upstream:
 - **Picks that learn.** Cards for films and shows from TMDB, with *Watched*, *Add to watchlist* and *Remove* verdicts
   that sync to the TMDB account, so ratings survive a reinstall and feed the recommendations.
 - **Continue Watching** across apps, read from the TV's own media sessions.
-- **Your Jellyfin on the home screen**: a *My library* tab with what you added last, half-watched titles in Continue
+- **Your Jellyfin on the home screen**: a *Watchlist / My library* tab with what you added last, half-watched titles in Continue
   Watching, and a Jellyfin button on any title you already have.
 - **Series**: every episode with its watched mark, and a notice when a new one is out.
 - **Profiles** for up to five people, with a **kids mode** behind a PIN, and watched history synced with

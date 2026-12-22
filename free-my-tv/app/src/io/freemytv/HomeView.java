@@ -246,7 +246,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> menuActions = new ArrayList<>();
     private int menuIndex;
     private final Spring menu = new Spring(0.3f, 0.85f, 0);
-    private static final int MENU_MAX = 3 + Languages.MAX, INFO_MAX = 10;   // New & upcoming and My list: two sides, all languages and each; Trending: lists, kinds and windows; Info: tiles and pills
+    private static final int MENU_MAX = 5 + Languages.MAX, INFO_MAX = 10;   // Watchlist / My library: two sides, two kinds, all languages and each; Trending: lists, kinds and windows; Info: tiles and pills
     private final Spring[] menuFocus = new Spring[MENU_MAX];
     private final RectF[] menuRects = new RectF[MENU_MAX];
     private final String[] menuLabels = new String[MENU_MAX];
@@ -1075,14 +1075,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 String name = t.name();
                 if (t.trending && Recs.rated(recs.trendingWindow())) name = Ui.tr("Top rated");   // the tab is named after the list it shows
                 if (t.other && !recs.otherWhen().isEmpty()) name = menuLabel("when:" + recs.otherWhen());   // one side only: its name
+                if (t.watchlist && !recs.listSide().isEmpty()) name = menuLabel("side:" + recs.listSide());
                 if (i == tab && t.trending) name += " · " + menuLabel(recs.trendingWindow());
                 if (i == tab && t.pan && !recs.panLanguage().isEmpty()) name += " · " + Ui.contentLanguage(recs.panLanguage());
                 if (i == tab && t.kind == null && !recs.tabKind(t).isEmpty()) name += " · " + menuLabel("kind:" + recs.tabKind(t));
                 if (i == tab && t.other && !recs.otherLanguage().isEmpty()) name += " · " + menuLabel("lang:" + recs.otherLanguage());
-                if (t.watchlist) {
-                    String language = recs.listLanguage();
-                    if (i == tab && !language.isEmpty()) name = Ui.trf("{side} · {language}", "side", name, "language", menuLabel("lang:" + language));
-                }
+                if (i == tab && t.watchlist && !recs.listLanguage().isEmpty()) name += " · " + menuLabel("lang:" + recs.listLanguage());
                 tabs[i] = name;
             }
             tabsGeneration = Ui.generation;
@@ -1098,11 +1096,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Home Settings (another process) changed the tabs: read them again; the selected tab stays if it is still there. */
     private void refreshTabs() {
-        if (Prefs.version == tabsVersion && JellyfinUser.on() == tabsJellyfin) return;
+        boolean jellyfin = JellyfinUser.on();   // My library comes and goes with it
+        if (Prefs.version == tabsVersion && jellyfin == tabsJellyfin) return;
         tabsVersion = Prefs.version;
-        tabsJellyfin = JellyfinUser.on();   // My library comes and goes with it
         List<Tabs.Tab> list = Tabs.enabled();
-        if (list.equals(tabList)) return;
+        if (list.equals(tabList) && jellyfin == tabsJellyfin) return;
+        tabsJellyfin = jellyfin;
         String current = tab < tabList.size() ? tabList.get(tab).id : "";
         tabList = list;
         tabs = null;
@@ -3450,7 +3449,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case LANGUAGES: return recs.panLanguage();
             case KINDS: return both("kind:", recs.tabKind(t), "movie", "tv");
             case OTHERS: return both("when:", recs.otherWhen(), Recs.OUT, Recs.SOON) + ",lang:" + recs.otherLanguage();
-            case MY_LIST: return "lang:" + recs.listLanguage();
+            case MY_LIST: return (JellyfinUser.on() ? both("side:", recs.listSide(), Recs.WATCH, Recs.LIBRARY) + "," : "") + both("kind:", recs.tabKind(t), "movie", "tv") + ",lang:" + recs.listLanguage();
             default: return "";
         }
     }
@@ -3491,7 +3490,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void sidePills(Tabs.Tab t) {
         menuActions.clear();
-        if (!t.watchlist) {
+        if (t.watchlist) {
+            if (JellyfinUser.on()) {
+                menuActions.add("side:" + Recs.WATCH);
+                menuActions.add("side:" + Recs.LIBRARY);
+            }
+            menuActions.add("kind:movie");
+            menuActions.add("kind:tv");
+        } else {
             menuActions.add("when:" + Recs.OUT);
             menuActions.add("when:" + Recs.SOON);
         }
@@ -3529,6 +3535,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void togglePill(String a) {
         click.open();
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
+        else if (a.startsWith("side:")) recs.setListSide(toggled(recs.listSide(), a.substring("side:".length()), Recs.WATCH, Recs.LIBRARY));
         else {
             String pressed = a.substring("when:".length()), now = recs.otherWhen();
             recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
@@ -3765,12 +3772,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /**
      * The row of a tab menu's entry: the Trending tab's lists above, movies and series under them, their windows below;
-     * the New & upcoming and My list tabs' sides above their languages (a second row past seven); every other menu is one row.
+     * the New & upcoming and Watchlist / My library tabs' sides (and kinds) above their languages (a second row past seven); every other menu is one row.
      */
     private int menuRow(int i) {
         String a = menuActions.get(i);
         if (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG) return i;   // a drop-down: one per row
-        if (menuPills == OTHERS || menuPills == MY_LIST) return !a.startsWith("lang:") ? 0 : (menuPills == OTHERS ? 1 : 0) + (i - menuActions.indexOf("lang:") < 7 ? 0 : 1);
+        if (menuPills == OTHERS || menuPills == MY_LIST) return !a.startsWith("lang:") ? 0 : i - menuActions.indexOf("lang:") < 7 ? 1 : 2;
         if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
     }
@@ -3882,7 +3889,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             switchList(a.equals("mode:rated"));
             return;
         }
-        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:"))) {
+        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:") || a.startsWith("side:"))) {
             togglePill(a);
             return;
         }
@@ -4085,6 +4092,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:10": return Ui.tr("Loved it");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
+            case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
+            case "side:" + Recs.LIBRARY: return Ui.tr("My library");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "day": return Ui.tr("Today");
@@ -7013,7 +7022,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (it.tmdbId > 0) note(Inbox.GOT, "movie:" + it.tmdbId, it.year > 0 ? it.title + " (" + it.year + ")" : it.title);
             if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
         }
-        if (!r.ready.isEmpty() && tab < nTabs() && tabList.get(tab).library) reloadTab(1);   // it is in it now; without the click of OK
+        if (!r.ready.isEmpty() && tab < nTabs() && tabList.get(tab).watchlist) reloadTab(1);   // it is in it now; without the click of OK
         layoutQueue();
         for (int i = 0; i < qRows.size(); i++) {
             if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
@@ -9084,19 +9093,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
         emptyList = "";
         if (current.watchlist && cards.isEmpty()) {
-            String language = recs.listLanguage();
-            Account.TokenState token = Account.tokenState();
-            if (token == Account.TokenState.MISSING) {
-                emptyList = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist");
-            } else if (token == Account.TokenState.REFUSED) {
-                emptyList = Ui.tr("TMDB refused its token: connect the account again in Connected Services");
-            } else if (recs.showEmptyList(current, language)) {
-                if (!language.isEmpty()) emptyList = Ui.trf("Nothing in {language} here", "language", menuLabel("lang:" + language));
-                else emptyList = Ui.tr("Your watchlist is empty");
-            }
-            if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
-        } else if (current.library && cards.isEmpty()) {
-            emptyList = libraryNote(current);
+            emptyList = listNote(current);
             if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
         }
         rowMoved();   // this tab's cards first...
@@ -9136,15 +9133,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         spoken.focusMoved();    // new picks under the focused card
     }
 
-    /** Why My library shows no cards; "" while that isn't known. */
-    private String libraryNote(Tabs.Tab t) {
-        switch (recs.libraryState()) {
-            case Jellyfin.OK: return !recs.libraryFetched() ? "" : recs.tabKind(t).isEmpty() ? Ui.tr("Your Jellyfin library is empty") : Ui.tr("Nothing of this kind in your library");
-            case Recs.NO_USER: return Ui.tr("Several people use this Jellyfin: choose yours in Home Settings");
-            case Jellyfin.UNREACHABLE: return Ui.tr("Jellyfin doesn't answer: its computer may be off or asleep");
-            case Jellyfin.UNAUTHORIZED: return Ui.tr("Jellyfin refused its key");
-            default: return Ui.tr("Jellyfin gave no usable answer");
+    /** Why the Watchlist / My library tab shows no cards; "" while that isn't known. */
+    private String listNote(Tabs.Tab t) {
+        boolean jellyfin = JellyfinUser.on(), library = Recs.LIBRARY.equals(recs.listSide());
+        if (!library) {
+            Account.TokenState token = Account.tokenState();
+            if (token == Account.TokenState.MISSING) return Ui.tr("No TMDB account token on the TV yet.");
+            if (token == Account.TokenState.REFUSED) return Ui.tr("TMDB refused its token: connect the account again in Connected Services");
         }
+        if (jellyfin && !Recs.WATCH.equals(recs.listSide())) {
+            switch (recs.libraryState()) {
+                case Jellyfin.OK: if (!recs.libraryFetched()) return ""; break;
+                case Recs.NO_USER: return Ui.tr("Several people use this Jellyfin: choose yours in Home Settings");
+                case Jellyfin.UNREACHABLE: return Ui.tr("Jellyfin doesn't answer: its computer may be off or asleep");
+                case Jellyfin.UNAUTHORIZED: return Ui.tr("Jellyfin refused its key");
+                default: return Ui.tr("Jellyfin gave no usable answer");
+            }
+        }
+        if (!recs.tabKind(t).isEmpty() || !recs.listLanguage().isEmpty()) return Ui.tr("Nothing here with these filters");
+        return library ? Ui.tr("Your Jellyfin library is empty") : recs.watchlistFetched() ? Ui.tr("Your watchlist is empty") : "";
     }
 
     private static final long SETTLE_MS = 120_000;   // time since power on before the other tabs' photos are built
@@ -9172,7 +9179,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
         if (t.watchlist) reloadTab(30_000);
-        else if (t.library) reloadTab(10 * 60_000);
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();

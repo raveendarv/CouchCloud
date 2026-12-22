@@ -17,7 +17,7 @@ final class Tabs {
         final boolean trending;         // TMDB's trending or top rated titles (hold OK picks the list and its window), any language
         final boolean other;            // movies just out and coming, per language (Recs.fetchOther; hold OK picks the side and the language)
         final boolean watchlist;
-        final boolean library;          // your own Jellyfin's newest; there only while Jellyfin is connected
+        final boolean library;          // your own Jellyfin's newest (MY_LIBRARY)
         final boolean language;         // one language's movies and series
 
         Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, boolean watchlist, String... languages) {
@@ -33,7 +33,7 @@ final class Tabs {
             this.language = !pan && !other && languages.length == 1;
         }
 
-        String name() { return watchlist ? Ui.tr("My list") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
+        String name() { return watchlist ? JellyfinUser.on() ? Ui.tr("Watchlist") + " / " + Ui.tr("My library") : Ui.tr("Watchlist") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
                 : pan ? Ui.tr("Pan-India") : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
 
         /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
@@ -45,12 +45,12 @@ final class Tabs {
     }
 
     private static final Tab TRENDING = new Tab("trending", "Trending", null, false, true, false, false),
-            MY_LIST = new Tab("mylist", "My list", null, false, false, false, true),
-            LIBRARY = new Tab("library", "My library", null, false, false, false, false);
+            MY_LIST = new Tab("mylist", "Watchlist / My library", null, false, false, false, true);
+    static final Tab MY_LIBRARY = new Tab("library", "My library", null, false, false, false, false);   // not a tab on screen: the list MY_LIST shows beside the watchlist
     /** Trending, then by language (movies and series; hold OK on the tab filters: Recs.tabKind), then what the TV's apps lack. */
     private static final Tab[] FIRST = {
         TRENDING, language("ta"), language("en"), pan(Languages.PAN),
-        other(java.util.Arrays.asList("en", "ta", "ml", "te", "hi", "kn")), MY_LIST, LIBRARY,
+        other(java.util.Arrays.asList("en", "ta", "ml", "te", "hi", "kn")), MY_LIST,
     };
     /** The most tabs there can be: a language each, and the six others. */
     static final int MAX = Languages.MAX + 6;
@@ -85,7 +85,6 @@ final class Tabs {
             if (!pan.isEmpty()) out.add(pan(pan));
             out.add(other(languages));
             out.add(MY_LIST);
-            out.add(LIBRARY);
             chosen = out.toArray(new Tab[0]);
             chosenFor = languages;
         }
@@ -117,6 +116,7 @@ final class Tabs {
     }
 
     static Tab byId(String id) {
+        if (id.equals(MY_LIBRARY.id)) return MY_LIBRARY;
         for (Tab t : all()) if (t.id.equals(id)) return t;
         return null;
     }
@@ -132,10 +132,14 @@ final class Tabs {
         return out;
     }
 
-    /** The tabs there are to show: all, or all but My library without Jellyfin. */
-    static List<Tab> offered() {
-        List<Tab> out = new ArrayList<>();
-        for (Tab t : all()) if (!t.library || JellyfinUser.on()) out.add(t);
+    /** The tabs there are to show. */
+    static List<Tab> offered() { return new ArrayList<>(java.util.Arrays.asList(all())); }
+
+    /** The lists behind the tabs on the home screen: theirs, and your Jellyfin's right after the watchlist. */
+    static List<Tab> sources() {
+        List<Tab> out = enabled();
+        int at = out.indexOf(MY_LIST);
+        if (at >= 0 && JellyfinUser.on()) out.add(at + 1, MY_LIBRARY);
         return out;
     }
 

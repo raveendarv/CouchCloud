@@ -444,7 +444,7 @@ final class Recs {
         try {
             Profile profile = ProfileStore.get(context);
             JSONObject perTab = new JSONObject();
-            for (Tabs.Tab t : Tabs.enabled()) {
+            for (Tabs.Tab t : Tabs.sources()) {
                 List<Pick> list = lists.get(t.id);
                 perTab.put(t.id, list == null ? 0 : list.size());
             }
@@ -464,11 +464,8 @@ final class Recs {
     /** The refresh is running (the home screen shows placeholder cards for a tab that has nothing yet). */
     boolean fetching() { return fetching; }
 
-    boolean showEmptyList(Tabs.Tab tab, String language) {
-        List<Pick> fetched = lists.get(tab.id);
-        boolean failed = myListFailedAt.containsKey(tab.id);
-        return language.isEmpty() ? Rows.showEmptyWatchlist(fetched, failed) : fetched != null && !failed;
-    }
+    /** The watchlist side has been fetched, whatever it holds. */
+    boolean watchlistFetched() { return Rows.showEmptyWatchlist(lists.get("mylist"), myListFailedAt.containsKey("mylist")); }
 
     static String periodLabel() {
         int p = period(System.currentTimeMillis());
@@ -511,7 +508,9 @@ final class Recs {
 
     private List<Pick> all() {
         List<Pick> out = new ArrayList<>();
-        for (Tabs.Tab t : Tabs.all()) {
+        List<Tabs.Tab> from = Tabs.offered();
+        from.add(Tabs.MY_LIBRARY);
+        for (Tabs.Tab t : from) {
             List<Pick> l = lists.get(t.id);
             if (l != null) for (Pick p : l) if (p.id > 0 && Kids.may(p)) out.add(p);   // one only Jellyfin knows stays in its tab: not on the screensaver, nor in the profile
         }
@@ -590,17 +589,17 @@ final class Recs {
     private List<Pick> fitting(Tabs.Tab tab) {
         List<Pick> list = new ArrayList<>();
         List<Pick> source = lists.get(tab.id);
+        if (tab.watchlist) {   // the watchlist, then the library's others; hold OK narrows it
+            String side = listSide(), language = listLanguage(), only = tabKind(tab);
+            Set<String> have = new HashSet<>(), watchlist = Account.watchlist(context);
+            if (!side.equals(LIBRARY) && source != null) for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop) && have.add(key(p))) list.add(p);
+            List<Pick> library = JellyfinUser.on() && !side.equals(WATCH) ? lists.get(LIBRARY) : null;
+            if (library != null) for (Pick p : library) if (have.add(key(p))) list.add(p);
+            if (!only.isEmpty()) list.removeIf(p -> !only.equals(p.kind));
+            return Rows.filterListLanguage(list, language, p -> p.lang);
+        }
         if (source == null) return list;
-        if (tab.watchlist) {
-            Set<String> watchlist = Account.watchlist(context);
-            for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop)) list.add(p);
-            return Rows.filterListLanguage(list, listLanguage(), p -> p.lang);
-        }
-        if (tab.library) {
-            String only = tabKind(tab);
-            for (Pick p : source) if (only.isEmpty() || only.equals(p.kind)) list.add(p);
-            return list;
-        }
+        if (tab.library) return new ArrayList<>(source);
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, language = tab.pan ? panLanguage() : "", kind = tabKind(tab);
         String when = tab.other ? otherWhen() : "", otherLanguage = tab.other ? otherLanguage() : "";
@@ -623,7 +622,7 @@ final class Recs {
     /** A row belongs to its tab and the choices made on it: another window, language, kind or side is another row. */
     String rowKey(Tabs.Tab tab) {
         return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + (tab.pan ? panLanguage() : "") + "|" + tabKind(tab)
-                + "|" + (tab.other ? otherWhen() + "|" + otherLanguage() : tab.watchlist ? "|" + listLanguage() : "");
+                + "|" + (tab.other ? otherWhen() + "|" + otherLanguage() : tab.watchlist ? listSide() + "|" + listLanguage() : "");
     }
 
     private void saveRow(String rk, List<Pick> row) {
@@ -780,7 +779,7 @@ final class Recs {
     void fresh(Tabs.Tab tab) {
         if (tab == null) return;
         if (tab.own()) {
-            if (tab.library) myListFailedAt.remove(tab.id);   // OK on the tab: you may have just turned the computer on
+            if (tab.watchlist) myListFailedAt.remove(LIBRARY);   // OK on the tab: you may have just turned the computer on
             reload(tab, 0);
             return;
         }
@@ -1085,24 +1084,30 @@ final class Recs {
      */
     boolean reload(Tabs.Tab tab, long olderThan) {
         if (tab == null) return false;
-        String id = tab.id;
+        if (tab.watchlist && !myListInBackoff(tab.id)) Account.pullSoon();
+        boolean asked = expire(tab.id, olderThan);
+        // The library: opening the tab asks again after ten minutes; OK, or a download that just came in, at once.
+        if (tab.watchlist && JellyfinUser.on()) asked |= expire(LIBRARY, olderThan < 30_000 ? olderThan : 10 * 60_000);
+        if (asked || tab.watchlist) refreshIfStale();
+        return asked;
+    }
+
+    private boolean expire(String id, long olderThan) {
         if (myListInBackoff(id)) return false;
-        if (tab.watchlist) Account.pullSoon();
         Long at = fetchedAt.get(id);
         long now = System.currentTimeMillis();
-        if (at != null && now - at < olderThan && now >= at) {
-            if (tab.watchlist) refreshIfStale();
-            return false;
-        }
+        if (at != null && now - at < olderThan && now >= at) return false;
         listAts.remove(id);
-        refreshIfStale();
         return true;
     }
 
     /** reload()'s list hasn't come yet. */
     boolean reloading(Tabs.Tab tab) {
         if (tab == null) return false;
-        String id = tab.id;
+        return waiting(tab.id) || (tab.watchlist && JellyfinUser.on() && waiting(LIBRARY));
+    }
+
+    private boolean waiting(String id) {
         return !myListInBackoff(id) && !listAts.containsKey(id);
     }
 
@@ -1175,7 +1180,7 @@ final class Recs {
         int p = period(now);
         boolean all = newKey || p != period || !fetchedLanguage.equals(Ui.language);
         List<Tabs.Tab> stale = new ArrayList<>();
-        for (Tabs.Tab t : Tabs.enabled()) {
+        for (Tabs.Tab t : Tabs.sources()) {
             String id = t.id;
             if (t.own() && myListInBackoff(id)) continue;
             long at = listAts.getOrDefault(id, 0L);
@@ -1192,7 +1197,7 @@ final class Recs {
         Profile profile = ProfileStore.get(context);
         List<Pick> toDetail = new ArrayList<>();
         if (!profile.isEmpty()) {   // the scorer needs every candidate's details, not just this hour's
-            for (Tabs.Tab t : Tabs.enabled()) {
+            for (Tabs.Tab t : Tabs.sources()) {
                 List<Pick> l = lists.get(t.id);
                 if (l != null) for (Pick pick : l) if (!pick.detailed && !failedLately("d:" + key(pick), DETAILS_WAIT)) toDetail.add(pick);
             }
@@ -1211,6 +1216,7 @@ final class Recs {
                 List<Tabs.Tab> order = new ArrayList<>(stale);
                 Tabs.Tab shown = current != null ? current : Tabs.enabled().get(0);
                 if (order.remove(shown)) order.add(0, shown);
+                if (shown.watchlist && order.remove(Tabs.MY_LIBRARY)) order.add(order.contains(shown) ? 1 : 0, Tabs.MY_LIBRARY);
                 int listFailures = 0;
                 String listError = "";
                 for (int i = 0; i < order.size(); i++) {
@@ -1237,7 +1243,7 @@ final class Recs {
                 if (!stale.contains(shown)) detailTab(shown);   // its list was here already: its row's details, if any are missing, first
                 if (!stale.isEmpty()) {
                     StringBuilder sizes = new StringBuilder("lists:");
-                    for (Tabs.Tab t : Tabs.enabled()) {
+                    for (Tabs.Tab t : Tabs.sources()) {
                         List<Pick> list = lists.get(t.id);
                         sizes.append(' ').append(t.id).append(' ').append(list == null ? 0 : list.size());
                     }
@@ -1250,7 +1256,7 @@ final class Recs {
                 for (Pick pick : wanted()) if (pick.detailed) findLink(pick);
                 if (!profile.isEmpty()) {   // the scorer needs every candidate's details, not just this hour's
                     List<Pick> candidates = new ArrayList<>();
-                    for (Tabs.Tab t : Tabs.enabled()) {
+                    for (Tabs.Tab t : Tabs.sources()) {
                         List<Pick> l = lists.get(t.id);
                         if (l == null) continue;
                         for (Pick pick : l) {
@@ -1540,7 +1546,7 @@ final class Recs {
 
     /** A movies-and-series tab's filter: "movie", "tv" or "" for both. Kept across restarts. */
     String tabKind(Tabs.Tab tab) {
-        return tab.watchlist || tab.kind != null ? "" : cache.getString("kind:" + tab.id, "");
+        return tab.kind != null ? "" : cache.getString("kind:" + tab.id, "");
     }
 
     void setTabKind(Tabs.Tab tab, String kind) {
@@ -1695,8 +1701,21 @@ final class Recs {
         chosen();
     }
 
+    /** What the Watchlist / My library tab shows: one of these, or "" for both together. Kept across restarts. */
+    static final String WATCH = "watch", LIBRARY = "library";
+
+    String listSide() {
+        String side = cache.getString("listSide", "");
+        return JellyfinUser.on() && (side.equals(WATCH) || side.equals(LIBRARY)) ? side : "";
+    }
+
+    void setListSide(String side) {
+        cache.edit().putString("listSide", side).apply();
+        chosen();
+    }
+
     String listLanguage() {
-        return Tabs.filter("other", cache.getString("listLanguage", ""));   // My list offers the same ones
+        return Tabs.filter("other", cache.getString("listLanguage", ""));   // it offers the same ones
     }
 
     void setListLanguage(String language) {
@@ -1800,7 +1819,6 @@ final class Recs {
         return list;
     }
 
-    private static final String LIBRARY = "library";
     private static final int LIBRARY_MAX = 40;
     private static final long LIBRARY_EVERY = 30 * 60_000L, LIBRARY_WAIT = 5 * 60_000L;   // opening the tab asks sooner (HomeView)
     /** The answer to the last fetch of My library (Jellyfin.OK…), or NO_USER: several people use the server, none is picked. */
@@ -1848,6 +1866,13 @@ final class Recs {
             if (!have.add(key(p))) continue;   // a second copy
             if (Kids.on() && (!tmdb || !Kids.check(this, key(p)))) continue;
             if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
+            if (tmdb && p.lang.isEmpty()) {   // the language filter can't wait for the details
+                try {
+                    p.lang = get("/" + p.kind + "/" + p.id).optString("original_language");
+                } catch (IOException | org.json.JSONException e) {
+                    AppLog.w("library " + key(p) + ": " + e.getMessage());
+                }
+            }
             if (!tmdb || !p.detailed) {
                 p.title = it.name;
                 p.year = it.year;
