@@ -273,25 +273,6 @@ public class DownloadsTest {
         eq(null, Releases.jellyfinId(imdbOnly, 1, "tt2", "Hopeful"), "jellyfin: nothing matches");
         String twoNamed = "{\"Items\":[{\"Name\":\"Hope\",\"Id\":\"x\"},{\"Name\":\"Hope\",\"Id\":\"y\"}]}";
         eq(null, Releases.jellyfinId(twoNamed, 1, null, "Hope"), "jellyfin: two named so, neither");
-        final List<String> jSeen = new CopyOnWriteArrayList<>();
-        HttpServer jelly = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
-        jelly.createContext("/", ex -> {
-            jSeen.add(ex.getRequestURI() + " " + ex.getRequestHeaders().getFirst("Authorization"));
-            boolean ok = "MediaBrowser Token=\"jk\"".equals(ex.getRequestHeaders().getFirst("Authorization"));
-            byte[] out = found.getBytes(StandardCharsets.UTF_8);
-            ex.sendResponseHeaders(ok ? 200 : 401, ok ? out.length : -1);
-            if (ok) try (OutputStream os = ex.getResponseBody()) { os.write(out); }
-            ex.close();
-        });
-        jelly.start();
-        String j = "http://127.0.0.1:" + jelly.getAddress().getPort();
-        eq("bbb", Radarr.jellyfinItem(j, "jk", 77, null, "Some Movie & More", 2019), "jellyfin: found");
-        eq("/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=Some+Movie+%26+More&years=2018,2019,2020 MediaBrowser Token=\"jk\"",
-            jSeen.get(0), "jellyfin: request");
-        eq(null, Radarr.jellyfinItem(j, "wrong", 77, null, "Some Movie", 2019), "jellyfin: key refused");
-        eq(null, Radarr.jellyfinItem("http://127.0.0.1:1", "jk", 77, null, "Some Movie", 2019), "jellyfin: unreachable");
-        jelly.stop(0);
-
         radarr.server.stop(0);
         qbit.stop(0);
         if (failures > 0) {

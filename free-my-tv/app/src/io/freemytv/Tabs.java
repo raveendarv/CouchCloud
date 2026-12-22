@@ -16,6 +16,7 @@ final class Tabs {
         final boolean trending;         // TMDB's trending or top rated titles (hold OK picks the list and its window), any language
         final boolean other;            // movies just out and coming, per language (Recs.fetchOther; hold OK picks the side and the language)
         final boolean watchlist;
+        final boolean library;          // your own Jellyfin's newest; there only while Jellyfin is connected
 
         Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, boolean watchlist, String... languages) {
             this.id = id;
@@ -25,10 +26,14 @@ final class Tabs {
             this.trending = trending;
             this.other = other;
             this.watchlist = watchlist;
+            this.library = id.equals("library");
             this.languages = languages;
         }
 
-        String name() { return watchlist ? Ui.tr("My list") : Ui.tr(label); }
+        String name() { return watchlist ? Ui.tr("My list") : library ? Ui.tr("My library") : Ui.tr(label); }
+
+        /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
+        boolean own() { return watchlist || library; }
 
         String[] kinds() {
             return kind == null ? new String[] {"movie", "tv"} : new String[] {kind};
@@ -43,6 +48,7 @@ final class Tabs {
         new Tab("pan", "Pan-India", "movie", true, false, false, false, "ml", "te", "hi", "kn"),
         new Tab("other", "New & upcoming", "movie", false, false, true, false, "en", "ta", "ml", "te", "hi", "kn"),
         new Tab("mylist", "My list", null, false, false, false, true),
+        new Tab("library", "My library", null, false, false, false, false),
     };
 
     private Tabs() {}
@@ -63,10 +69,24 @@ final class Tabs {
         return out;
     }
 
+    /** The tabs there are to show: all, or all but My library without Jellyfin. */
+    static List<Tab> offered() {
+        List<Tab> out = new ArrayList<>();
+        for (Tab t : ALL) if (!t.library || JellyfinUser.on()) out.add(t);
+        return out;
+    }
+
+    /** Those of `ids` that are offered (the setting keeps the others). */
+    static List<String> shown(List<String> ids) {
+        List<String> out = new ArrayList<>();
+        for (String id : ids) if (offered().contains(byId(id))) out.add(id);
+        return out;
+    }
+
     /** The tabs on the home screen, in order; never empty (the first built-in tab when the setting names none). */
     static List<Tab> enabled() {
         List<Tab> out = new ArrayList<>();
-        for (String id : ids(Prefs.tabs())) out.add(byId(id));
+        for (String id : shown(ids(Prefs.tabs()))) out.add(byId(id));
         if (out.isEmpty()) out.add(ALL[0]);
         return out;
     }
