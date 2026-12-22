@@ -250,6 +250,30 @@ public class RadarrTest {
         for (String s : f.seen) eq(false, s.startsWith("POST"), "no root folder: no POST (" + s + ")");
         f.stop();
 
+        // Connected Services: an address and a key are tried before they are saved.
+        f = new Fake();
+        f.route("GET /api/v3/system/status", 200, "{\"appName\":\"Radarr\",\"version\":\"5.1\"}");
+        f.route("GET /api/v2/app/version", 200, "v5.0.2");
+        eq(Radarr.OK, Radarr.check(f.base() + "/", "k"), "check: Radarr");
+        eq(Radarr.UNAUTHORIZED, Radarr.check(f.base(), "wrong"), "check: wrong key");
+        eq(Radarr.OK, Radarr.checkQbittorrent(f.base()), "check: qBittorrent");
+        eq(Radarr.UNAUTHORIZED, Radarr.checkJellyfin(f.base(), "k"), "check: Jellyfin refuses");   // the fake wants Radarr's header
+        f.route("GET /api/v3/system/status", 200, "{\"appName\":\"Sonarr\"}");
+        f.route("GET /api/v2/app/version", 200, "<html>");
+        eq(Radarr.BAD_ANSWER, Radarr.check(f.base(), "k"), "check: Sonarr isn't Radarr");
+        eq(Radarr.BAD_ANSWER, Radarr.checkQbittorrent(f.base()), "check: a web page isn't qBittorrent");
+        f.route("GET /api/v2/app/version", 403, "Forbidden");
+        eq(Radarr.UNAUTHORIZED, Radarr.checkQbittorrent(f.base()), "check: qBittorrent wants a password");
+        f.server.createContext("/System/Info", ex -> {
+            boolean ok = "MediaBrowser Token=\"j\"".equals(ex.getRequestHeaders().getFirst("Authorization"));
+            byte[] out = "{\"ProductName\":\"Jellyfin Server\",\"Version\":\"10.10.0\"}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(ok ? 200 : 401, ok ? out.length : -1);
+            if (ok) ex.getResponseBody().write(out);
+            ex.close();
+        });
+        eq(Radarr.OK, Radarr.checkJellyfin(f.base(), "j"), "check: Jellyfin");
+        f.stop();
+
         // Nobody listens.
         int port;
         try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {

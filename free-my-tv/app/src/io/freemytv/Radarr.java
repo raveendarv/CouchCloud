@@ -213,6 +213,36 @@ final class Radarr {
         }
     }
 
+    // MARK: - Connected Services: whether an address and a key work, before they are saved (a state: OK, UNAUTHORIZED…)
+
+    static int check(String base, String key) {
+        return check(base, key, "/api/v3/system/status", "appName", "Radarr");
+    }
+
+    static int checkJellyfin(String base, String key) {
+        return check(base, "MediaBrowser Token=\"" + key.replace("\"", "") + "\"", "/System/Info", "ProductName", "Jellyfin");
+    }
+
+    /** qBittorrent lets this TV in without a password (or it says 403). */
+    static int checkQbittorrent(String base) {
+        try {
+            return call(trim(base), "", "GET", "/api/v2/app/version", null, READ, null).trim().matches("v?[0-9][^\\s<]*") ? OK : BAD_ANSWER;
+        } catch (Failure f) {
+            return f.state;
+        }
+    }
+
+    private static int check(String base, String key, String path, String field, String name) {
+        try {
+            Object o = Releases.json(call(trim(base), key, "GET", path, null, READ, null));
+            return o instanceof java.util.Map && String.valueOf(((java.util.Map<?, ?>) o).get(field)).contains(name) ? OK : BAD_ANSWER;
+        } catch (Failure f) {
+            return f.state;
+        } catch (RuntimeException e) {
+            return BAD_ANSWER;
+        }
+    }
+
     static final int STOP = 0, START = 1, FORCE = 2;
 
     /** qBittorrent 5: stop (pause), start (resume) or start now, whatever the queue says. */
@@ -260,7 +290,9 @@ final class Radarr {
         if (!base.startsWith("http://") && !base.startsWith("https://")) throw new Failure(UNREACHABLE, "");
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(base + path).openConnection();
+            URL url = new URL(base + path);
+            HomeNet.check(url, base);
+            c = (HttpURLConnection) url.openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(5000);
             c.setReadTimeout(readTimeout);
