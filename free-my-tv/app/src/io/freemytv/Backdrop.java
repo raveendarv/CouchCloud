@@ -193,8 +193,7 @@ final class Backdrop {
 
     /**
      * `poster`: the title's poster, for the tall card (a tall cut of a wide photo often misses its subject); recycled here.
-     * `titled`: the photo is key art with the title on it: the wide card is cut around its middle (around faces, a
-     * title at the bottom was cut off). `logo`: the title's logo, laid over the wide card's lower left; recycled here.
+     * `titled`: the photo is key art with the title on it: the wide card shows all of it (`wholeWide`). `logo`: the title's logo, laid over the wide card's lower left; recycled here.
      */
     static Backdrop make(Bitmap src, boolean forLight, boolean own, Bitmap poster, boolean titled, Bitmap logo) {
         // Cropped to 16:9 at the source's resolution first, then filtered down (no step over 2×).
@@ -211,9 +210,10 @@ final class Backdrop {
         if (forLight) {
             // Light design: everything comes from the photo without scrims (the lightened and darkened versions later).
             float[] focus = subject(out);   // the faces: a card cut from a plain photo is cut around them, not around the middle
-            Bitmap wide = wideCard(out, titled ? MIDDLE : focus, logo), tall = poster != null ? card(poster, TALL_W, TALL_H, MIDDLE) : card(out, TALL_W, TALL_H, focus);
-            if (poster != null) poster.recycle();
             int[] frost = reduce(out, FW, FH, 3, 3);
+            Bitmap wide = titled ? wholeWide(out, frost) : wideCard(out, focus, logo), tall = poster != null ? card(poster, TALL_W, TALL_H, MIDDLE) : card(out, TALL_W, TALL_H, focus);
+            if (poster != null) poster.recycle();
+            if (titled && logo != null) logo.recycle();
             int[] glass = reduce(out, GW, GH, 2, 2);
             if (own) {
                 int[] sharp = reduce(out, GW, GH, 1, 1);
@@ -304,6 +304,35 @@ final class Backdrop {
         return out == full ? gpu(full.copy(Bitmap.Config.ARGB_8888, false)) : gpu(out);
     }
 
+    /**
+     * Key art whole on the wide card: the card is flatter than the art (it fits 72% of its height), and any cut took
+     * the heads at the top or the title at the bottom. The art sits on the right at the card's height; the room left of
+     * it is the art's blur mirrored at its left edge, which the art fades into.
+     */
+    private static Bitmap wholeWide(Bitmap full, int[] frost) {
+        int pw = Math.min(WIDE_W, Math.round(WIDE_H * (float) full.getWidth() / full.getHeight())), left = WIDE_W - pw;
+        Bitmap art = Ui.downscale(full, pw, WIDE_H), blur = Bitmap.createBitmap(frost, FW, FH, Bitmap.Config.ARGB_8888);
+        Bitmap out = Bitmap.createBitmap(WIDE_W, WIDE_H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        android.graphics.RectF at = new android.graphics.RectF(left, 0, WIDE_W, WIDE_H);
+        c.drawBitmap(blur, null, at, p);   // under the fading edge
+        c.save();
+        c.scale(-1, 1, left, 0);
+        c.drawBitmap(blur, null, at, p);
+        c.restore();
+        blur.recycle();
+        float fade = pw * 0.14f;
+        c.saveLayer(at, null);
+        c.drawBitmap(art, null, at, p);
+        p.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN));
+        p.setShader(new LinearGradient(left, 0, left + fade, 0, 0, 0xFF000000, Shader.TileMode.CLAMP));
+        c.drawRect(left, 0, left + fade, WIDE_H, p);
+        c.restore();
+        if (art != full) art.recycle();
+        return gpu(out);
+    }
+
     /** The wide card, with the title's logo over its lower left on a soft shade (dark under a light logo, light under a dark one). */
     private static Bitmap wideCard(Bitmap full, float[] focus, Bitmap logo) {
         if (logo == null) return card(full, WIDE_W, WIDE_H, focus);
@@ -369,6 +398,8 @@ final class Backdrop {
             if (small != full) small.recycle();
             android.media.FaceDetector.Face[] faces = new android.media.FaceDetector.Face[6];
             int n = new android.media.FaceDetector(sw, sh, faces.length).findFaces(rgb, faces);
+            int[] px = new int[sw * sh];
+            rgb.getPixels(px, 0, sw, 0, 0, sw, sh);
             rgb.recycle();
             android.graphics.PointF mid = new android.graphics.PointF();
             android.media.FaceDetector.Face big = null;
@@ -376,7 +407,12 @@ final class Backdrop {
                 if (faces[i].confidence() < 0.4f) continue;
                 if (big == null || faces[i].eyesDistance() > big.eyesDistance()) big = faces[i];
             }
-            if (big == null) return null;
+            if (big == null) {   // no face: a wide card keeps the top, unless the top is empty (people sitting low under a big sky: È andata così)
+                float empty = Rows.emptyTop(px, sw, sh);
+                if (empty < 0.1f) return null;
+                AppLog.w("cards cut under an empty top of " + Math.round(empty * 100) + "%");
+                return new float[] {0.5f, empty + 0.32f};
+            }
             big.getMidPoint(mid);
             // A tall card shows ~43% of a 16:9 photo's width: the faces within that of the biggest one come along.
             float reach = sw * (float) TALL_W / TALL_H * sh / sw * 0.5f, lo = mid.x, hi = mid.x, ys = 0;
@@ -391,9 +427,11 @@ final class Backdrop {
                 ys += mid.y;
                 used++;
             }
-            // Down: the face a little above the window's middle, and never past 40% (the window still reaches ~76%, so a
-            // low face shows): a false face low in a drawn scene (Hexed) cut off the real heads at the top.
-            float fx = (lo + hi) / 2 / sw, fy = Math.min(0.4f, (used == 0 ? 0.3f : ys / used / sh) + 0.08f);
+            // Down: the face a little above the window's middle. One face alone never past 40% (the window still reaches
+            // ~76%, so a low face shows): a false face low in a drawn scene (Hexed) cut off the real heads at the top.
+            // Several faces are believed wherever they are: people sitting low under a big sky (È andata così) lost their heads.
+            float fx = (lo + hi) / 2 / sw, fy = (used == 0 ? 0.3f : ys / used / sh) + 0.08f;
+            if (used < 2) fy = Math.min(0.4f, fy);
             AppLog.w("cards cut around " + used + " of " + n + " faces at " + Math.round(fx * 100) + "%, " + Math.round(fy * 100) + "%");
             return new float[] {fx, fy};
         } catch (RuntimeException | OutOfMemoryError e) {

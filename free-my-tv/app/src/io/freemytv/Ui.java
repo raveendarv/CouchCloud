@@ -227,7 +227,7 @@ final class Ui {
     /** The language of films and series, in the menus' language: from the catalogue, else as Android names it. */
     static String contentLanguage(String code) {
         String english = Languages.name(code), t = tr(english);
-        if (!t.equals(english) || language.equals("en")) return t;
+        if (!t.equals(english) || (language.equals("en") && Languages.known(code))) return t;   // a language not in our list ("af"): Android names it
         String name = Locale.forLanguageTag(code).getDisplayLanguage(locale);
         return name.isEmpty() ? english : name.substring(0, 1).toUpperCase(locale) + name.substring(1);
     }

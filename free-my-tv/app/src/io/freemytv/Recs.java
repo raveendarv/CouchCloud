@@ -48,6 +48,8 @@ final class Recs {
         int id;
         String kind;            // "movie" or "tv"
         String title, backdrop, meta = "", app, pkg;
+        String langMeta, langMetaOf;   // the home card's line with the language first, and the `meta` it was made from (not saved)
+        int langMetaAt;
         String link;            // opens the title in its app (JustWatch, Watchmode), or null: the app's home
         /** The title's other services on the TV ({app, pkg}), and their links (app → link, "" = none): "Watch on" picks one. */
         List<String[]> alts = new ArrayList<>();
@@ -100,7 +102,7 @@ final class Recs {
         long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in the region (TMDB release_dates), 0 = unknown
 
         boolean upcoming() { return other && SOON.equals(window); }
-        boolean art;            // the backdrop is key art with the title on it: the wide card is cut around its middle, not around faces
+        boolean art;            // the backdrop is key art with the title on it: the wide card shows all of it, not a cut around faces
         String logo;            // TMDB's title logo, laid over the wide card when the backdrop has no title on it (non-English titles)
         String poster;          // TMDB's poster: the narrow card's picture (made for that shape); in Search, the picture of a title without a backdrop
 
@@ -396,18 +398,18 @@ final class Recs {
                 dropped = true;
             }
             int otherFormat = cache.getInt("otherFormat", 0);
-            if (otherFormat < 3) {   // it had the watchlist and the downloads as sides: tabs of their own now
+            if (otherFormat < 4) {   // it had the watchlist and the downloads as sides (3), then movies alone (4): fetched again
                 lists.remove("other");
                 listAts.remove("other");
                 String when = savedWhen();
-                cache.edit().putInt("otherFormat", 3).putString("otherWhen", when.equals(OUT) || when.equals(SOON) ? when : "").apply();
+                cache.edit().putInt("otherFormat", 4).putString("otherWhen", when.equals(OUT) || when.equals(SOON) ? when : "").apply();
                 dropped = true;
             }
-            if (cache.getInt("panFormat", 0) != 2) {   // Pan-India gained Malayalam (and 12 titles per language): fetched again
+            if (cache.getInt("panFormat", 0) != 3) {   // Pan-India gained Malayalam (2), then series (3): fetched again
                 lists.remove("pan");
                 listAts.remove("pan");
                 lists.remove("ml");
-                cache.edit().putInt("panFormat", 2).apply();
+                cache.edit().putInt("panFormat", 3).apply();
                 dropped = true;
             }
             period = cache.getInt("period", -1);
@@ -589,29 +591,31 @@ final class Recs {
     private List<Pick> fitting(Tabs.Tab tab) {
         List<Pick> list = new ArrayList<>();
         List<Pick> source = lists.get(tab.id);
-        if (tab.watchlist) {   // the watchlist, then the library's others; hold OK narrows it
-            String side = listSide(), language = listLanguage(), only = tabKind(tab);
+        if (tab.watchlist) {   // the watchlist, then the library's others; its filters narrow it
+            String side = listSide(), language = tabLanguages(tab), only = tabKind(tab);
             Set<String> have = new HashSet<>(), watchlist = Account.watchlist(context);
             if (!side.equals(LIBRARY) && source != null) for (Pick p : source) if (watchlist.contains(key(p)) && Rows.watchlistHasArt(p.backdrop) && have.add(key(p))) list.add(p);
             List<Pick> library = JellyfinUser.on() && !side.equals(WATCH) ? lists.get(LIBRARY) : null;
             if (library != null) for (Pick p : library) if (have.add(key(p))) list.add(p);
             if (!only.isEmpty()) list.removeIf(p -> !only.equals(p.kind));
+            String genres = tabGenres(tab);
+            list.removeIf(p -> !Genres.fits(genres, p.kind, p.features));
             return Rows.filterListLanguage(list, language, p -> p.lang);
         }
         if (source == null) return list;
         if (tab.library) return new ArrayList<>(source);
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
-        String window = tab.trending ? trendingWindow() : null, language = tab.pan ? panLanguage() : "", kind = tabKind(tab);
-        String when = tab.other ? otherWhen() : "", otherLanguage = tab.other ? otherLanguage() : "";
+        String window = tab.trending ? trendingWindow() : null, languages = tabLanguages(tab), kind = tabKind(tab), genres = tabGenres(tab);
+        String when = tab.other ? otherWhen() : "";
         for (Pick p : source) {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
             if ((tab.other || tab.pan) && !Arrays.asList(tab.languages).contains(p.lang)) continue;   // a language no longer watched
-            if (tab.other && !otherLanguage.isEmpty() && !p.lang.equals(otherLanguage)) continue;
             if (tab.other && !when.isEmpty() && !when.equals(p.window)) continue;
-            if (!language.isEmpty() && !p.lang.equals(language)) continue;
+            if (!Rows.speaks(languages, p.lang)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
+            if (!Genres.fits(genres, p.kind, p.features)) continue;
             // Whether its details are in doesn't matter here: the row must not change as they arrive (they fill the card in
             // place). Any service: Stremio finds a stream for what the TV's apps lack.
             list.add(p);
@@ -619,10 +623,10 @@ final class Recs {
         return list;
     }
 
-    /** A row belongs to its tab and the choices made on it: another window, language, kind or side is another row. */
+    /** A row belongs to its tab and the choices made on it: another window, language, kind, genre or side is another row. */
     String rowKey(Tabs.Tab tab) {
-        return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + (tab.pan ? panLanguage() : "") + "|" + tabKind(tab)
-                + "|" + (tab.other ? otherWhen() + "|" + otherLanguage() : tab.watchlist ? listSide() + "|" + listLanguage() : "");
+        return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + tabLanguages(tab) + "|" + tabKind(tab)
+                + "|" + (tab.other ? otherWhen() : tab.watchlist ? listSide() : "") + "|" + tabGenres(tab);
     }
 
     private void saveRow(String rk, List<Pick> row) {
@@ -672,7 +676,7 @@ final class Recs {
         }
         fresh.addAll(popular);
         fresh.addAll(others);   // only when the new and popular ones don't fill the set
-        int perLanguage = plain && tab.pan && langs.size() > 1 && panLanguage().isEmpty() ? CARDS - 2 : Integer.MAX_VALUE;
+        int perLanguage = plain && tab.pan && langs.size() > 1 ? CARDS - 2 : Integer.MAX_VALUE;
         List<Pick> out = new ArrayList<>();
         for (Pick p : fresh) {
             if (out.size() >= CARDS) break;
@@ -934,55 +938,60 @@ final class Recs {
         Set<String> skip = seenKeys();
         List<Pick> found = new ArrayList<>();
         String common = "&language=" + lang() + "&include_adult=false" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "");
-        String kindOnly = tabKind(tab);
+        String kindOnly = tabKind(tab), genres = tabGenres(tab);
         if (tab.trending) {   // the next page of the window on screen
-            String window = trendingWindow(), dk = "trending:" + window;
-            int page = depths.getOrDefault(dk, 1) + 1;
+            String window = trendingWindow(), dk = "trending:" + window + ":" + genres;
+            int page = depths.getOrDefault(dk, genres.isEmpty() ? 1 : 0) + 1;   // the list itself was read without a genre
             if (page > 500) return false;
             for (String kind : new String[] {"movie", "tv"}) {
                 if (!kindOnly.isEmpty() && !kindOnly.equals(kind)) continue;
-                JSONArray a = get(trendingPath(window, kind) + "&page=" + page).getJSONArray("results");
+                String path = trendingPath(window, kind), with = withGenres(genres, kind);
+                if (with == null) continue;
+                JSONArray a = get(path + (path.startsWith("/discover/") ? with : "") + "&page=" + page).getJSONArray("results");
                 for (int i = 0; i < a.length(); i++) add(found, a.getJSONObject(i), kind, a.getJSONObject(i).optString("original_language", ""), false, skip);
             }
             depths.put(dk, page);
             return addToPool(tab, found, window) > 0;
         }
         if (tab.other) {   // the next stretch of days, further back or further ahead, up to a year
-            String when = otherWhen(), only = otherLanguage();
+            String when = otherWhen(), only = tabLanguages(tab);
             for (String side : new String[] {OUT, SOON}) {
                 if (!when.isEmpty() && !when.equals(side)) continue;
-                int span = side.equals(OUT) ? OTHER_OUT_DAYS : OTHER_SOON_DAYS, step = depths.getOrDefault("other:" + side, 0) + 1;
+                int span = side.equals(OUT) ? OTHER_OUT_DAYS : OTHER_SOON_DAYS, step = depths.getOrDefault("other:" + side + ":" + genres, genres.isEmpty() ? 0 : -1) + 1;
                 if (span * step >= 365) continue;
                 int from = span * step + 1, to = Math.min(365, span * (step + 1));
-                String dates = side.equals(OUT) ? "&primary_release_date.gte=" + day(-to) + "&primary_release_date.lte=" + day(-from)
-                        : "&primary_release_date.gte=" + day(from) + "&primary_release_date.lte=" + day(to);
                 for (String language : tab.languages) {
-                    if (!only.isEmpty() && !only.equals(language)) continue;
-                    List<Pick> l = new ArrayList<>();
-                    JSONArray a = get("/discover/movie?with_original_language=" + language + "&sort_by=popularity.desc" + common + dates).getJSONArray("results");
-                    for (int i = 0; i < a.length(); i++) add(l, a.getJSONObject(i), "movie", language, false, skip);
-                    for (Pick x : l) {
-                        x.window = side;
-                        x.other = side.equals(SOON);
+                    if (!Rows.speaks(only, language)) continue;
+                    for (String kind : tab.kinds()) {
+                        String with = withGenres(genres, kind);
+                        if (with == null || (!kindOnly.isEmpty() && !kindOnly.equals(kind))) continue;
+                        List<Pick> l = new ArrayList<>();
+                        String dates = side.equals(OUT) ? premiered(kind, -to, -from) : premiered(kind, from, to);
+                        JSONArray a = get("/discover/" + kind + "?with_original_language=" + language + "&sort_by=popularity.desc" + common + dates + with).getJSONArray("results");
+                        for (int i = 0; i < a.length(); i++) add(l, a.getJSONObject(i), kind, language, false, skip);
+                        for (Pick x : l) {
+                            x.window = side;
+                            x.other = side.equals(SOON);
+                        }
+                        found.addAll(l);
                     }
-                    found.addAll(l);
                 }
-                depths.put("other:" + side, step);
+                depths.put("other:" + side + ":" + genres, step);
             }
             return addToPool(tab, found, null) > 0;
         }
-        String only = tab.pan ? panLanguage() : "";
+        String only = tabLanguages(tab);
         List<String> languages = new ArrayList<>(), kinds = new ArrayList<>();
-        for (String language : tab.languages) if (only.isEmpty() || only.equals(language)) languages.add(language);
-        for (String kind : tab.kinds()) if (kindOnly.isEmpty() || kindOnly.equals(kind)) kinds.add(kind);
+        for (String language : tab.languages) if (Rows.speaks(only, language)) languages.add(language);
+        for (String kind : tab.kinds()) if ((kindOnly.isEmpty() || kindOnly.equals(kind)) && withGenres(genres, kind) != null) kinds.add(kind);
         for (String language : languages) {
-            boolean strict = tab.pan && !language.equals("ml");
             boolean english = language.equals("en");
             for (String kind : kinds) {
-                boolean movie = kind.equals("movie");
-                String base = "/discover/" + kind + "?with_original_language=" + language + common, dk = "deep:" + tab.id + ":" + language + ":" + kind;
+                boolean movie = kind.equals("movie"), strict = tab.pan && movie && !language.equals("ml");
+                String base = "/discover/" + kind + "?with_original_language=" + language + common + withGenres(genres, kind),
+                        dk = "deep:" + tab.id + ":" + language + ":" + kind + (genres.isEmpty() ? "" : ":" + genres);
                 int minVotes = strict ? Config.PAN_MIN_VOTES : movie ? 10 : SERIES_MIN_VOTES;
-                if (need[0]) found.addAll(page(base + "&sort_by=popularity.desc&vote_count.gte=" + minVotes, dk + ":p", 1, kind, language, strict, skip, Rows.POPULAR));   // from page 2: the list itself stops at the first page that fills it
+                if (need[0]) found.addAll(page(base + "&sort_by=popularity.desc&vote_count.gte=" + minVotes, dk + ":p", genres.isEmpty() ? 1 : 0, kind, language, strict, skip, Rows.POPULAR));   // from page 2: the list itself stops at the first page that fills it
                 // The best rated of all time: with enough votes for the average to mean something in that language
                 int topVotes = english ? (movie ? 1000 : 300) : (movie ? 50 : 10);
                 if (need[1]) found.addAll(page(base + "&sort_by=vote_average.desc&vote_count.gte=" + topVotes, dk + ":t", 0, kind, language, false, skip, Rows.TOP));
@@ -1039,6 +1048,9 @@ final class Recs {
                     if (window != null) p.window = window;
                     list.add(p);
                     have.put(key(p), p);
+                    n++;
+                } else if (h.features.isEmpty() && !p.features.isEmpty()) {   // saved before titles came with their genres
+                    h.features = p.features;
                     n++;
                 } else if (window != null && !inWindow(h.window, window)) {
                     h.window += "," + window;
@@ -1502,8 +1514,9 @@ final class Recs {
         for (String language : tab.languages) {
             // The Pan-India thresholds are for Telugu, Hindi and Kannada (TMDB's crowds there); Malayalam, which had its
             // own tab before joining, keeps the plain ones (20 votes left it with next to nothing).
-            boolean strict = tab.pan && !language.equals("ml");
+            // They are for movies: next to no Indian series has that many votes.
             for (String kind : tab.kinds()) {
+                boolean strict = tab.pan && kind.equals("movie") && !language.equals("ml");
                 // Series get far fewer TMDB votes than movies (JioHotstar's Tamil shows sit at 2 to 7): a lower bar for them.
                 int minVotes = strict ? Config.PAN_MIN_VOTES : kind.equals("tv") ? SERIES_MIN_VOTES : 10;
                 String base = "/discover/" + kind + "?with_original_language=" + language + "&vote_count.gte=" + minVotes + common;
@@ -1520,7 +1533,7 @@ final class Recs {
         // New first (what to see this month), then the popular ones, round-robin over languages and kinds, up to 24.
         List<Pick> list = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        int max = tab.pan ? 18 * tab.languages.length : LIST_SIZE;   // Pan-India filtered to one language still has 18
+        int max = tab.pan ? 36 * tab.languages.length : LIST_SIZE;   // Pan-India filtered to one language and kind still has 18
         roundRobin(list, seen, fresh, max);
         roundRobin(list, seen, popular, max);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
@@ -1567,14 +1580,48 @@ final class Recs {
         });
     }
 
-    /** The Pan-India tab's language filter: a TMDB code ("te") or "" for all of them. Kept across restarts. */
-    String panLanguage() {
-        return Tabs.filter("pan", cache.getString("panLanguage", ""));
+    /** A tab's language filter: TMDB codes, comma separated ("ta,te"), or "" for all of them. Kept across restarts. */
+    String tabLanguages(Tabs.Tab tab) {
+        return Tabs.filter(tab, cache.getString(languagesKey(tab), ""));
     }
 
-    void setPanLanguage(String language) {
-        cache.edit().putString("panLanguage", language).apply();
+    void setTabLanguages(Tabs.Tab tab, String languages) {
+        cache.edit().putString(languagesKey(tab), languages).apply();
         chosen();
+    }
+
+    /** A tab's genre filter: Genres.ALL's names, comma separated, or "" for any. Kept across restarts. */
+    String tabGenres(Tabs.Tab tab) {
+        List<String> out = new ArrayList<>(Genres.offered(tabKind(tab)));
+        out.retainAll(Arrays.asList(cache.getString("genres:" + tab.id, "").split(",")));
+        return String.join(",", out);
+    }
+
+    void setTabGenres(Tabs.Tab tab, String genres) {
+        cache.edit().putString("genres:" + tab.id, genres).apply();
+        chosen();
+    }
+
+    /** What the tab's genre filter offers: on My list only what is in it (and what is chosen), elsewhere TMDB has more of each. */
+    List<String> genreChoices(Tabs.Tab tab) {
+        List<String> out = Genres.offered(tabKind(tab));
+        if (!tab.watchlist) return out;
+        List<Pick> mine = new ArrayList<>();
+        for (String id : new String[] {tab.id, LIBRARY}) if (lists.get(id) != null) mine.addAll(lists.get(id));
+        List<String> on = Arrays.asList(tabGenres(tab).split(","));
+        out.removeIf(g -> !on.contains(g) && mine.stream().noneMatch(p -> Genres.fits(g, p.kind, p.features)));
+        return out;
+    }
+
+    /** The genre filter in a /discover query; null when TMDB has none of the chosen genres for this kind. */
+    private static String withGenres(String genres, String kind) {
+        if (genres.isEmpty()) return "";
+        String ids = Genres.query(genres, kind);
+        return ids.isEmpty() ? null : "&with_genres=" + ids.replace("|", "%7C");
+    }
+
+    private static String languagesKey(Tabs.Tab tab) {
+        return tab.pan ? "panLanguage" : tab.other ? "otherLanguage" : "listLanguage";
     }
 
     /** TMDB's trending titles today and this week: the Trending tab shows one window at a time (OK on the switch). */
@@ -1588,7 +1635,7 @@ final class Recs {
     }
 
     /**
-     * The Trending tab's lists (hold OK on the tab): trending today, this week, this month and popular overall (TREND), or
+     * The Trending tab's lists: trending today, this week, this month and popular overall (TREND), or
      * the best rated of the month, the year and all time (RATED). Pick.window holds the ones a title is in, comma separated.
      */
     static final String[] TREND = {"day", "week", "month", "all"}, RATED = {"r-month", "r-year", "r-all"};
@@ -1615,8 +1662,8 @@ final class Recs {
         List<Pick> old = lists.get(tab.id);
         Map<String, Pick> known = new HashMap<>();
         if (old != null) for (Pick x : old) known.put(key(x), x);
+        depths.keySet().removeIf(k -> k.startsWith("trending:"));
         for (String window : WINDOWS) {
-            depths.remove("trending:" + window);
             List<List<Pick>> perKind = new ArrayList<>();
             for (String kind : new String[] {"movie", "tv"}) {
                 String path = trendingPath(window, kind);
@@ -1660,7 +1707,13 @@ final class Recs {
         return "&" + field + ".gte=" + day(days) + "&" + field + ".lte=" + day(0);
     }
 
-    /** The New & upcoming tab: per language, this many movies coming out in the next this many days, and as many out in the past this many. */
+    /** Out (a movie) or on for the first time (a series) between these days from today. */
+    private static String premiered(String kind, int from, int to) {
+        String field = kind.equals("movie") ? "primary_release_date" : "first_air_date";
+        return "&" + field + ".gte=" + day(from) + "&" + field + ".lte=" + day(to);
+    }
+
+    /** The New & upcoming tab: per language and kind, this many titles coming out in the next this many days, and as many out in the past this many. */
     private static final int OTHER_SOON = 12, OTHER_SOON_DAYS = 90, OTHER_OUT_DAYS = 60;
     /** The New & upcoming tab's titles' window (Pick.window): not out yet, or just out. */
     static final String SOON = "soon", OUT = "out";
@@ -1691,17 +1744,7 @@ final class Recs {
         chosen();
     }
 
-    /** The New & upcoming tab's language filter: a TMDB code ("ta") or "" for all of them. Kept across restarts. */
-    String otherLanguage() {
-        return Tabs.filter("other", cache.getString("otherLanguage", ""));
-    }
-
-    void setOtherLanguage(String language) {
-        cache.edit().putString("otherLanguage", language).apply();
-        chosen();
-    }
-
-    /** What the Watchlist / My library tab shows: one of these, or "" for both together. Kept across restarts. */
+    /** What the My list tab shows: one of these, or "" for both together. Kept across restarts. */
     static final String WATCH = "watch", LIBRARY = "library";
 
     String listSide() {
@@ -1714,43 +1757,32 @@ final class Recs {
         chosen();
     }
 
-    String listLanguage() {
-        return Tabs.filter("other", cache.getString("listLanguage", ""));   // it offers the same ones
-    }
-
-    void setListLanguage(String language) {
-        cache.edit().putString("listLanguage", language).apply();
-        chosen();
-    }
-
     /**
-     * The New & upcoming tab: the most popular movies in each of its languages out in the past OTHER_OUT_DAYS days and
-     * coming out in the next OTHER_SOON_DAYS (the dates on the card come with the details), one of each in turn so a row
-     * shows both; hold OK on the tab picks a side (or both) and a language. An upcoming card opens the info page
+     * The New & upcoming tab: the most popular movies and new series in each of its languages out in the past OTHER_OUT_DAYS
+     * days and coming out in the next OTHER_SOON_DAYS (the dates on the card come with the details), one of each in turn so
+     * a row shows them all; its filters pick a side, a kind and languages. An upcoming card opens the info page
      * (trailer, "Remind me": your TMDB watchlist).
      */
     private void fetchOther(Tabs.Tab tab, int p, long ageOffset) throws Exception {
         Set<String> skip = seenKeys();
-        depths.remove("other:" + OUT);
-        depths.remove("other:" + SOON);
+        depths.keySet().removeIf(k -> k.startsWith("other:"));
         List<Pick> old = lists.get(tab.id);
         Map<String, Pick> known = new HashMap<>();
         if (old != null) for (Pick x : old) known.put(key(x), x);
         String common = "&language=" + lang() + "&include_adult=false&sort_by=popularity.desc" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "");
-        String out = "&primary_release_date.gte=" + day(-OTHER_OUT_DAYS) + "&primary_release_date.lte=" + day(0);
-        String soon = "&primary_release_date.gte=" + day(1) + "&primary_release_date.lte=" + day(OTHER_SOON_DAYS);
         List<List<Pick>> groups = new ArrayList<>();
         for (String language : tab.languages) {
-            for (String window : new String[] {OUT, SOON}) {
+            for (String kind : tab.kinds()) for (String window : new String[] {OUT, SOON}) {
                 List<Pick> l = new ArrayList<>();
-                JSONArray a = get("/discover/movie?with_original_language=" + language + common + (window.equals(OUT) ? out : soon)).getJSONArray("results");
-                for (int i = 0; i < a.length() && l.size() < OTHER_SOON; i++) add(l, a.getJSONObject(i), "movie", language, false, skip);
+                String dates = window.equals(OUT) ? premiered(kind, -OTHER_OUT_DAYS, 0) : premiered(kind, 1, OTHER_SOON_DAYS);
+                JSONArray a = get("/discover/" + kind + "?with_original_language=" + language + common + dates).getJSONArray("results");
+                for (int i = 0; i < a.length() && l.size() < OTHER_SOON; i++) add(l, a.getJSONObject(i), kind, language, false, skip);
                 for (Pick x : l) x.window = window;
                 groups.add(l);
             }
         }
         List<Pick> list = new ArrayList<>();
-        roundRobin(list, new HashSet<>(), groups, 2 * OTHER_SOON * tab.languages.length);
+        roundRobin(list, new HashSet<>(), groups, 4 * OTHER_SOON * tab.languages.length);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         for (int i = 0; i < list.size(); i++) {
             Pick x = list.get(i), k = known.get(key(x));
@@ -1861,9 +1893,11 @@ final class Recs {
             if (!have.add(key(p))) continue;   // a second copy
             if (Kids.on() && (!tmdb || !Kids.check(this, key(p)))) continue;
             if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
-            if (tmdb && p.lang.isEmpty()) {   // the language filter can't wait for the details
+            if (tmdb && (p.lang.isEmpty() || p.features.isEmpty())) {   // the language and genre filters can't wait for the details
                 try {
-                    p.lang = get("/" + p.kind + "/" + p.id).optString("original_language");
+                    JSONObject o = get("/" + p.kind + "/" + p.id);
+                    p.lang = o.optString("original_language");
+                    p.features = genres(o);
                 } catch (IOException | org.json.JSONException e) {
                     AppLog.w("library " + key(p) + ": " + e.getMessage());
                 }
@@ -1984,7 +2018,17 @@ final class Recs {
         p.popularity = o.optDouble("popularity", 0);
         p.setScore(o.optDouble("vote_average", 0));
         p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
+        p.features = genres(o);
         return p;
+    }
+
+    /** A title's genres as features ("g:28"), from a list ("genre_ids") or its own page ("genres"): the genre filter can't wait for the details. */
+    private static List<String> genres(JSONObject o) {
+        List<String> out = new ArrayList<>();
+        JSONArray ids = o.optJSONArray("genre_ids"), own = o.optJSONArray("genres");
+        for (int i = 0; ids != null && i < ids.length(); i++) out.add("g:" + ids.optInt(i));
+        for (int i = 0; own != null && i < own.length(); i++) out.add("g:" + own.optJSONObject(i).optInt("id"));
+        return out;
     }
 
     /** "2026-03-14" → epoch ms (0 when empty or odd). */
@@ -3027,7 +3071,7 @@ final class Recs {
     private volatile boolean searching;
     private volatile String searchQuery = "", searchError = "", resultsQuery = "";
     /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
-    volatile String searchKind = "", searchLang = "";
+    volatile String searchKind = "", searchLang = "", searchGenres = "";   // genres: several, comma separated (Genres.ALL)
 
     /**
      * Looks the name up (movies and series, in the TV's language), shows what TMDB found at once, then fills in each
@@ -3049,7 +3093,7 @@ final class Recs {
         searchIo.execute(() -> {
             try {
                 if (seq != searchSeq) return;   // more letters came while it waited
-                final String onlyKind = searchKind, onlyLang = searchLang;
+                final String onlyKind = searchKind, onlyLang = searchLang, onlyGenres = searchGenres;
                 // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
                 // every unknown "Aya"), so 8 pages of each kind are read at once and ranked here.
                 String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
@@ -3064,7 +3108,7 @@ final class Recs {
                     for (int n = 0; n < pages.size(); n++) {
                         if ((n % SEARCH_PAGES == 0) != (pass == 0)) continue;
                         try {
-                            take(pages.get(n).get().getJSONArray("results"), kinds[n / SEARCH_PAGES], q, null, onlyKind, onlyLang, yours, found);
+                            take(pages.get(n).get().getJSONArray("results"), kinds[n / SEARCH_PAGES], q, null, onlyKind, onlyLang, onlyGenres, yours, found);
                             answered++;
                         } catch (Exception e) {   // a page lost: the others still count
                             failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
@@ -3077,7 +3121,7 @@ final class Recs {
                 if (person != null) {   // an actor's or a director's name: their best known titles
                     try {
                         JSONObject who = person.get();
-                        if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, yours, found);
+                        if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
                     } catch (Exception e) {
                         AppLog.w("search by person “" + q + "”: " + e.getMessage());
                     }
@@ -3089,7 +3133,7 @@ final class Recs {
                     List<Future<JSONObject>> again = askPages(looser, kinds, 2);
                     for (int n = 0; n < again.size(); n++) {
                         try {
-                            take(again.get(n).get().getJSONArray("results"), kinds[n / 2], looser, null, onlyKind, onlyLang, yours, found);
+                            take(again.get(n).get().getJSONArray("results"), kinds[n / 2], looser, null, onlyKind, onlyLang, onlyGenres, yours, found);
                         } catch (Exception e) {
                             AppLog.w("search “" + looser + "”: " + e.getMessage());
                         }
@@ -3140,13 +3184,19 @@ final class Recs {
      * TMDB's titles into `found`, ranked: by their own name, or by `person`'s (their credits; each says its kind).
      * A title found both ways keeps its better place.
      */
-    private void take(JSONArray a, String pageKind, String q, String person, String onlyKind, String onlyLang, Set<String> yours, Map<String, Pick> found) throws org.json.JSONException {
+    private void take(JSONArray a, String pageKind, String q, String person, String onlyKind, String onlyLang, String onlyGenres, Set<String> yours, Map<String, Pick> found) throws org.json.JSONException {
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.getJSONObject(i);
             String kind = pageKind != null ? pageKind : o.optString("media_type");
             if (!kind.equals("movie") && !kind.equals("tv")) continue;
             if (!onlyKind.isEmpty() && !onlyKind.equals(kind)) continue;
             if (!onlyLang.isEmpty() && !onlyLang.equals(o.optString("original_language"))) continue;
+            if (!onlyGenres.isEmpty()) {
+                List<String> genres = new ArrayList<>();
+                JSONArray ids = o.optJSONArray("genre_ids");
+                for (int g = 0; ids != null && g < ids.length(); g++) genres.add("g:" + ids.optInt(g));
+                if (!Genres.fits(onlyGenres, kind, genres)) continue;
+            }
             if (Config.HIDE_ANIMATION && animated(o)) continue;
             Pick p = new Pick();
             p.id = o.optInt("id");
@@ -3235,6 +3285,7 @@ final class Recs {
                 if (p.id < 0 || !p.detailed || p.upcoming() || seen.contains(key(p)) || found.containsKey(key(p))) continue;
                 if (!searchKind.isEmpty() && !searchKind.equals(p.kind)) continue;
                 if (!searchLang.isEmpty() && !searchLang.equals(p.lang)) continue;
+                if (!Genres.fits(searchGenres, p.kind, p.features)) continue;
                 p.rank = Titles.searchRank("", p.title, "", p.imdbVotes, p.popularity, p.releasedAt, now);
                 found.put(key(p), p);
             }

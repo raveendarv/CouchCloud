@@ -1,6 +1,7 @@
 package io.freemytv;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
 
@@ -48,11 +49,25 @@ final class Rows {
 
     static final String WATCH = "list";
 
-    static <T> List<T> filterListLanguage(List<T> ordered, String language, Function<T, String> originalLanguage) {
-        if (language.isEmpty()) return ordered;
+    static <T> List<T> filterListLanguage(List<T> ordered, String languages, Function<T, String> originalLanguage) {
+        if (languages.isEmpty()) return ordered;
         List<T> filtered = new ArrayList<>();
-        for (T title : ordered) if (language.equals(originalLanguage.apply(title))) filtered.add(title);
+        for (T title : ordered) if (speaks(languages, originalLanguage.apply(title))) filtered.add(title);
         return filtered;
+    }
+
+    /** Is `language` among the ones chosen (`languages`: TMDB codes, comma separated; empty means all of them)? */
+    static boolean speaks(String languages, String language) {
+        return languages.isEmpty() || Arrays.asList(languages.split(",")).contains(language);
+    }
+
+    /** `languages` with `language` put in or taken out, in the order of `offered`; every one of them, or none, is "" (all). */
+    static String toggled(String languages, String language, List<String> offered) {
+        List<String> on = languages.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(languages.split(",")));
+        if (!on.remove(language)) on.add(language);
+        List<String> out = new ArrayList<>(offered);
+        out.retainAll(on);
+        return out.size() == offered.size() ? "" : String.join(",", out);
     }
 
     static float tabPad(float textTotal, int n, float room, float pad, float gap, float minPad) {
@@ -129,6 +144,25 @@ final class Rows {
     /** Shown at `shownAt` (null: never), after coming back `comebacks` times from a rest: still to be kept out of new cards? */
     static boolean away(Long shownAt, long now, int comebacks) {
         return shownAt != null && now - shownAt < AWAY << Math.min(Math.max(comebacks, 0), 2) && now >= shownAt;
+    }
+
+    /**
+     * How much of a picture's top is empty (0 to 1): a plain sky, a black bar. `px` is ARGB, `w` × `h`. A row is empty
+     * when it has under an eighth of the detail (green, two pixels apart) of the average row of the lower half.
+     */
+    static float emptyTop(int[] px, int w, int h) {
+        long[] detail = new long[h];
+        long lower = 0;
+        for (int y = 0; y < h; y++) {
+            long d = 0;
+            for (int x = 0, at = y * w; x + 2 < w; x += 2) d += Math.abs(((px[at + x + 2] >> 8) & 255) - ((px[at + x] >> 8) & 255));
+            detail[y] = d;
+            if (y >= h / 2) lower += d;
+        }
+        long limit = lower / Math.max(1, h - h / 2) / 8;
+        int empty = 0;
+        while (empty < h && detail[empty] < limit) empty++;
+        return empty / (float) h;
     }
 
     /** May a title be the row's card number `place` (0 = first)? `score` 0 = no votes yet: not held against it. */

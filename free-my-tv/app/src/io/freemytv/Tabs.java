@@ -14,8 +14,8 @@ final class Tabs {
         final String id, label, kind;   // kind: null = movies and series, "movie", "tv"
         final String[] languages;       // TMDB original_language codes
         final boolean pan;              // several languages with a quota, above the pan_india thresholds
-        final boolean trending;         // TMDB's trending or top rated titles (hold OK picks the list and its window), any language
-        final boolean other;            // movies just out and coming, per language (Recs.fetchOther; hold OK picks the side and the language)
+        final boolean trending;         // TMDB's trending or top rated titles (the filter panel picks the list and its window), any language
+        final boolean other;            // movies and series just out and coming, per language (Recs.fetchOther)
         final boolean watchlist;
         final boolean library;          // your own Jellyfin's newest (MY_LIBRARY)
         final boolean language;         // one language's movies and series
@@ -33,7 +33,7 @@ final class Tabs {
             this.language = !pan && !other && languages.length == 1;
         }
 
-        String name() { return watchlist ? JellyfinUser.on() ? Ui.tr("Watchlist") + " / " + Ui.tr("My library") : Ui.tr("Watchlist") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
+        String name() { return watchlist ? JellyfinUser.on() ? Ui.tr("My list") : Ui.tr("Watchlist") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
                 : pan ? Ui.tr("Pan-India") : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
 
         /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
@@ -45,9 +45,9 @@ final class Tabs {
     }
 
     private static final Tab TRENDING = new Tab("trending", "Trending", null, false, true, false, false),
-            MY_LIST = new Tab("mylist", "Watchlist / My library", null, false, false, false, true);
+            MY_LIST = new Tab("mylist", "My list", null, false, false, false, true);
     static final Tab MY_LIBRARY = new Tab("library", "My library", null, false, false, false, false);   // not a tab on screen: the list MY_LIST shows beside the watchlist
-    /** Trending, then by language (movies and series; hold OK on the tab filters: Recs.tabKind), then what the TV's apps lack. */
+    /** Trending, then by language (movies and series: Recs.tabKind), then what the TV's apps lack. */
     private static final Tab[] FIRST = {
         TRENDING, language("ta"), language("en"), pan(Languages.PAN),
         other(java.util.Arrays.asList("en", "ta", "ml", "te", "hi", "kn")), MY_LIST,
@@ -65,11 +65,11 @@ final class Tabs {
     }
 
     private static Tab pan(List<String> languages) {
-        return new Tab("pan", "Pan-India", "movie", true, false, false, false, languages.toArray(new String[0]));
+        return new Tab("pan", "Pan-India", null, true, false, false, false, languages.toArray(new String[0]));
     }
 
     private static Tab other(List<String> languages) {
-        return new Tab("other", "New & upcoming", "movie", false, false, true, false, languages.toArray(new String[0]));
+        return new Tab("other", "New & upcoming", null, false, false, true, false, languages.toArray(new String[0]));
     }
 
     /** Every tab there is, for the languages chosen. The same objects until the languages change. */
@@ -109,10 +109,17 @@ final class Tabs {
         return new ArrayList<>(out);
     }
 
-    /** `language`, or "" when the tab no longer has it: a filter saved before the languages were changed. */
-    static String filter(String tab, String language) {
-        Tab t = byId(tab);
-        return t != null && java.util.Arrays.asList(t.languages).contains(language) ? language : "";
+    /** The languages a tab's filter offers (My list: the ones of New & upcoming); none on a tab without that filter. */
+    static List<String> choices(Tab t) {
+        Tab from = t.watchlist ? byId("other") : t;
+        return from != null && (from.pan || from.other) ? java.util.Arrays.asList(from.languages) : new ArrayList<>();
+    }
+
+    /** Those of `languages` (comma separated) the tab still offers: a filter may be saved before the languages were changed. */
+    static String filter(Tab t, String languages) {
+        List<String> out = new ArrayList<>(choices(t));
+        out.retainAll(java.util.Arrays.asList(languages.split(",")));
+        return String.join(",", out);
     }
 
     static Tab byId(String id) {

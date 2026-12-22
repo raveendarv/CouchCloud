@@ -18,6 +18,21 @@ public final class RowsTest {
         eq("ta,other,mylist", Rows.migrateMyList("ta,other"), "append to a nonblank saved order");
         List<String> newestFirst = Arrays.asList("c", "b", "a");
         eq(Arrays.asList("c", "a"), Rows.filterListLanguage(newestFirst, "ta", title -> title.equals("b") ? "en" : "ta"), "Tamil titles stay newest first");
+        eq(Arrays.asList("c", "b", "a"), Rows.filterListLanguage(newestFirst, "en,ta", title -> title.equals("b") ? "en" : "ta"), "two languages together");
+        eq("28|35", Genres.query("action,comedy", "movie"), "any of the genres, by TMDB's numbers");
+        eq("10759", Genres.query("action,horror", "tv"), "a series has no Horror on TMDB");
+        eq(false, Genres.offered("tv").contains("horror"), "so it isn't offered for series");
+        eq(true, Genres.fits("", "tv", new java.util.ArrayList<>()), "no genre chosen: any title");
+        eq(true, Genres.fits("horror,crime", "tv", Arrays.asList("l:ta", "g:80")), "one of them is enough");
+        eq(false, Genres.fits("horror", "tv", Arrays.asList("g:80")), "none of them");
+        List<String> offered = Arrays.asList("en", "ta", "te");
+        eq("te", Rows.toggled("", "te", offered), "the first language chosen narrows to it");
+        eq("ta,te", Rows.toggled("te", "ta", offered), "another joins it, in the offered order");
+        eq("te", Rows.toggled("ta,te", "ta", offered), "again takes it out");
+        eq("", Rows.toggled("te", "te", offered), "none left is all");
+        eq("", Rows.toggled("ta,te", "en", offered), "every one is all");
+        eq(true, Rows.speaks("", "hi"), "no choice: any language");
+        eq(false, Rows.speaks("ta,te", "hi"), "not among the chosen");
         eq(Arrays.asList("c", "b", "a"), Rows.filterListLanguage(newestFirst, "", title -> title.equals("b") ? "en" : "ta"), "all languages restore the whole row");
         eq(26f, Rows.tabPad(1000, 6, 1500, 26, 4, 10), "plenty of room");
         eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");
@@ -72,6 +87,11 @@ public final class RowsTest {
         eq(true, Rows.good(40, 3.9, now - 400 * day, now, true), "someone you like is in it");
         eq(true, Rows.good(40, 3.9, now - 30 * day, now, false), "a new release");
         eq(true, Rows.good(40, 0, 0, now, false), "no votes yet");
+        int[] sky = new int[40 * 20];   // 12 flat rows, then 8 of stripes
+        for (int y = 12; y < 20; y++) for (int x = 0; x < 40; x++) sky[y * 40 + x] = (x / 2) % 2 == 0 ? 0xFFFFFFFF : 0xFF000000;
+        eq(0.6f, Rows.emptyTop(sky, 40, 20), "the sky over the people");
+        for (int x = 0; x < 40; x++) sky[x] = (x / 2) % 2 == 0 ? 0xFFFFFFFF : 0xFF000000;
+        eq(0f, Rows.emptyTop(sky, 40, 20), "something at the very top");
         System.out.println("RowsTest: ok");
     }
 }

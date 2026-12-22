@@ -9,7 +9,7 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 python3 -I tools/recs/tests/parity.py "$out"
 "$JAVAC" -nowarn -d "$out" app/src/io/freemytv/Profile.java app/src/io/freemytv/Scorer.java app/src/io/freemytv/Outbox.java app/src/io/freemytv/Titles.java \
-    app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Jellyfin.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
+    app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Jellyfin.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java app/src/io/freemytv/Genres.java \
     app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java app/src/io/freemytv/ProfileProcess.java app/src/io/freemytv/ProfileBuildPolicy.java app/src/io/freemytv/Related.java app/src/io/freemytv/Episodes.java \
     app/src/io/freemytv/Simkl.java app/src/io/freemytv/SimklState.java app/src/io/freemytv/SimklSync.java \
     tests/java/SimklTest.java tests/java/SimklStateTest.java tests/java/SimklSyncTest.java \
