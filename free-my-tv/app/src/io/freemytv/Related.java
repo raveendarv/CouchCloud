@@ -69,6 +69,23 @@ final class Related {
         return false;
     }
 
+    /** A film's franchise name: without its subtitle and "The" ("Resident Evil: Apocalypse" → "resident evil"). */
+    static String franchise(String title) {
+        String s = title == null ? "" : title;
+        int colon = s.indexOf(':');
+        return plain(colon > 0 ? s.substring(0, colon) : s);
+    }
+
+    /** A TMDB collection's franchise name: "The Avengers Collection", "Resident Evil (Animated) Collection". Its subtitle stays ("Batman: Knightfall"). */
+    static String collection(String name) {
+        return plain(plain(name).replaceAll(" collection$", "").replaceAll("\\s*\\([^)]*\\)$", ""));
+    }
+
+    private static String plain(String s) {
+        s = s == null ? "" : s.trim().toLowerCase(java.util.Locale.ROOT);
+        return s.startsWith("the ") ? s.substring(4) : s;
+    }
+
     private static int countIn(String lang, List<Item> items) {
         int n = 0;
         for (Item it : items) if (it.lang.equals(lang)) n++;

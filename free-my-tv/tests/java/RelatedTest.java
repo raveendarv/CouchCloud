@@ -35,6 +35,12 @@ public final class RelatedTest {
         List<Related.Item> kept = Related.keep("ta", action, recs, g(99));
         eq(Arrays.asList(2, 4, 1, 6), ids(kept), "own language first, a shared genre, no cartoon, no repeat");
         eq(Arrays.asList(4, 1, 6), ids(Related.keep("ta", action, recs, g(2))), "excluded: itself, the collection, the hidden ones");
+        eq("resident evil", Related.franchise("Resident Evil: Welcome to Raccoon City"), "a film's franchise: no subtitle");
+        eq("avengers", Related.franchise("The Avengers"), "a film's franchise: no The");
+        eq("resident evil", Related.collection("Resident Evil (Animated) Collection"), "a collection's franchise: no qualifier");
+        eq("avengers", Related.collection("The Avengers Collection"), "a collection's franchise: no The");
+        eq("batman: knightfall", Related.collection("Batman: Knightfall Collection"), "another story's collection isn't Batman's");
+        eq("alien sharks", Related.collection("Alien Sharks Collection"), "a longer name isn't Alien's");
         eq(true, Related.wantsTopUp("ta", kept), "2 Tamil titles: top up");
         eq(false, Related.wantsTopUp("en", kept), "English: never topped up");
         eq(false, Related.wantsTopUp("", kept), "no language known: not topped up");

@@ -3099,6 +3099,7 @@ final class Recs {
                 String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
                 List<Future<JSONObject>> pages = askPages(q, kinds, SEARCH_PAGES);
                 Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
+                Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(() -> byKeyword(q, kinds, onlyLang, onlyGenres));
                 Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
                 Map<String, Pick> found = new LinkedHashMap<>();
                 Exception failed = null;
@@ -3124,6 +3125,25 @@ final class Recs {
                         if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
                     } catch (Exception e) {
                         AppLog.w("search by person “" + q + "”: " + e.getMessage());
+                    }
+                }
+                if (theme != null) {   // a theme TMDB tags titles with ("bank robbery", "slice of life"): its best known ones
+                    try {
+                        JSONObject what = theme.get();
+                        if (what != null) {
+                            String name = what.getString("name");
+                            Map<String, Pick> themed = new LinkedHashMap<>();
+                            take(what.getJSONArray("results"), null, name, name, onlyKind, onlyLang, onlyGenres, yours, themed);
+                            for (Pick p : themed.values()) {
+                                p.rank -= 3 * (Titles.fit(name, name) - 1);   // as a title with the words in its name: one named so, or starting so, stays ahead
+                                p.named = false;
+                                Pick had = found.get(key(p));
+                                if (had == null || had.rank < p.rank) found.put(key(p), p);
+                            }
+                            AppLog.w("search by theme “" + name + "”: " + themed.size());
+                        }
+                    } catch (Exception e) {
+                        AppLog.w("search by theme “" + q + "”: " + e.getMessage());
                     }
                 }
                 String looser = Titles.looser(q);
@@ -3249,6 +3269,35 @@ final class Recs {
         return new JSONObject().put("name", who.optString("name")).put("results", top);
     }
 
+    private static final int THEME_TITLES = 9;   // of the 15 shown: room stays for the titles named so
+
+    /**
+     * The TMDB keyword named as the words, or starting with them ("bank robber" finds "bank robbery"), as {name,
+     * results: its 9 most voted titles of `kinds`, each with its media_type}, or null. The filters go to TMDB, so the 9 are of them.
+     */
+    private JSONObject byKeyword(String q, String[] kinds, String onlyLang, String onlyGenres) throws IOException, org.json.JSONException {
+        JSONArray keywords = get("/search/keyword?query=" + URLEncoder.encode(q, "UTF-8") + "&page=1").getJSONArray("results");
+        JSONObject what = null;
+        for (int i = 0; i < keywords.length(); i++) {
+            JSONObject o = keywords.getJSONObject(i);
+            double fit = Titles.fit(q, o.optString("name"));
+            if (fit >= 2 && (what == null || fit > Titles.fit(q, what.optString("name")))) what = o;
+        }
+        if (what == null) return null;
+        List<JSONObject> list = new ArrayList<>();
+        for (String kind : kinds) {
+            String with = withGenres(onlyGenres, kind);
+            if (with == null) continue;   // TMDB has none of the chosen genres for this kind
+            JSONArray a = get("/discover/" + kind + "?with_keywords=" + what.optInt("id") + "&sort_by=vote_count.desc&include_adult=false&language=" + lang()
+                    + (onlyLang.isEmpty() ? "" : "&with_original_language=" + onlyLang) + with).getJSONArray("results");
+            for (int i = 0; i < a.length(); i++) list.add(a.getJSONObject(i).put("media_type", kind));
+        }
+        list.sort((x, y) -> Integer.compare(y.optInt("vote_count"), x.optInt("vote_count")));
+        JSONArray top = new JSONArray();
+        for (int i = 0; i < list.size() && i < THEME_TITLES; i++) top.put(list.get(i));
+        return new JSONObject().put("name", what.optString("name")).put("results", top);
+    }
+
     /** TMDB's Talk (10767), News (10763) and Reality (10764) genres. */
     private static boolean talk(JSONObject o) {
         JSONArray genres = o.optJSONArray("genre_ids");
@@ -3336,6 +3385,7 @@ final class Recs {
         final List<Pick> parts, more;
         List<Season> seasons = new ArrayList<>();   // a series': without the specials
         Pick origin;      // an anime made from another series (AniList's "parent"), as TMDB has it; null: none
+        boolean franchise;   // `parts` are a film's franchise (it is in no collection: a reboot), not a numbered collection
         boolean reedit;   // TMDB says it is that series cut again, not a new story
         private Pick self;   // the series itself and its names, for its franchise (asked after these rows are in)
         private String original = "";
@@ -3427,6 +3477,19 @@ final class Recs {
         }
         Map<Integer, Pick> byId = new HashMap<>();
         List<Related.Item> recs = items(o.optJSONObject("recommendations"), kind, byId);
+        boolean franchise = false;
+        if (kind.equals("movie") && in == null) {
+            try {
+                List<Pick> films = franchise(o, byId);
+                if (films != null) {
+                    parts = films;
+                    franchise = true;
+                    for (Pick part : parts) exclude.add(part.id);   // not again in "More like this"
+                }
+            } catch (Exception e) {   // the franchise lost: "More like this" still shows
+                AppLog.w("franchise of movie:" + id + ": " + e.getMessage());
+            }
+        }
         for (Pick r : byId.values()) if (Feedback.DOWN.equals(Account.verdict(context, key(r)))) exclude.add(r.id);   // you said Not interested
         List<Related.Item> kept = Related.keep(lang, genres, recs, exclude), discover = new ArrayList<>();
         if (Related.wantsTopUp(lang, kept) && !genres.isEmpty()) {
@@ -3444,6 +3507,7 @@ final class Recs {
         List<Pick> more = new ArrayList<>();
         for (Related.Item it : Related.merge(lang, genres, kept, discover, exclude)) more.add(byId.get(it.id));
         InfoRows rows = new InfoRows(name, parts, more);
+        rows.franchise = franchise;
         if (tv) {
             JSONArray ss = o.optJSONArray("seasons");
             for (int i = 0; ss != null && i < ss.length(); i++) {
@@ -3462,6 +3526,46 @@ final class Recs {
             }
         }
         return rows;
+    }
+
+    // MARK: - A film in no collection (a reboot): the collections named as it, when its own recommendations confirm one
+
+    private static final int NAMED_MAX = 3;
+
+    /**
+     * The franchise's films by date, `o` included: the collections named as the film and the same-named films among its
+     * recommendations (`recs`). null: no collection is named so, or none of their films is recommended with it (a
+     * namesake: The Avengers of 1998 and Marvel's).
+     */
+    private List<Pick> franchise(JSONObject o, Map<Integer, Pick> recs) throws Exception {
+        String title = o.optString("title", ""), original = "en".equals(o.optString("original_language")) ? o.optString("original_title", title) : title;
+        Set<String> names = new HashSet<>(Arrays.asList(Related.franchise(title), Related.franchise(original)));
+        names.remove("");
+        if (names.isEmpty()) return null;
+        // shortcut: collections are matched by their English names, so a film from another language finds its own only on a TV in English; ask in the title's language too if one is missed
+        JSONArray found = get("/search/collection?query=" + URLEncoder.encode(original.replaceAll(":.*", "").trim(), "UTF-8")).optJSONArray("results");
+        Map<Integer, Pick> films = new LinkedHashMap<>();
+        boolean confirmed = false;
+        int asked = 0;
+        for (int i = 0; found != null && i < found.length() && asked < NAMED_MAX; i++) {
+            JSONObject c = found.getJSONObject(i);
+            if (!names.contains(Related.collection(c.optString("name")))) continue;
+            asked++;
+            JSONArray a = get("/collection/" + c.optInt("id") + "?language=" + lang()).optJSONArray("parts");
+            for (int j = 0; a != null && j < a.length(); j++) {
+                Pick part = brief(a.getJSONObject(j), "movie");
+                if (part == null) continue;
+                films.put(part.id, part);
+                confirmed |= recs.containsKey(part.id);
+            }
+        }
+        if (!confirmed) return null;
+        for (Pick r : recs.values()) if (!films.containsKey(r.id) && names.contains(Related.franchise(r.title))) films.put(r.id, r);   // the other reboots
+        Pick self = brief(o, "movie");
+        if (self != null) films.put(self.id, self);
+        List<Pick> parts = new ArrayList<>(films.values());
+        parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+        return parts;
     }
 
     // MARK: - An anime's franchise (TMDB's collections are films only): AniList's relations, each found again on TMDB

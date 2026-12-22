@@ -3985,7 +3985,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:8": return Ui.tr("Good");
             case "rate:10": return Ui.tr("Loved it");
             case "when:": case "side:": return Ui.tr("All");
-            case "when:out": return Ui.tr("Out now");
+            case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
             case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
             case "side:" + Recs.LIBRARY: return Ui.tr("My library");
@@ -4705,7 +4705,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                             : q.year > 0 ? String.valueOf(q.year) : "";
                     if (q.releasedAt <= now && !q.starText.isEmpty()) sub = sub.isEmpty() ? q.starText : sub + " · " + q.starText;
                     relSubs[row][i] = sub;
-                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : Ui.trf("Part {n}", "n", from + i + 1);
+                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : r.franchise ? null : Ui.trf("Part {n}", "n", from + i + 1);   // a franchise's films have no number: their year is under the name
                     if (i < 9) recs.thumb(q, true);   // the first ones on screen: ready before Down slides them in
                 }
             }
@@ -4713,7 +4713,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // the collection's row starts on a film other than this one (OK on "You're here" does nothing)
         if (relRow < 0) relIndex[0] = relPicks[0].size() > 1 && p != null && relPicks[0].get(0).id == p.id ? 1 : 0;
         relCollection = r == null || relPicks[0].isEmpty() ? "" : r.collection;
-        relHead[0] = epOn ? Ui.tr("In this franchise") : Ui.tr("In this collection");
+        relHead[0] = epOn || (r != null && r.franchise) ? Ui.tr("In this franchise") : Ui.tr("In this collection");
         relHead[1] = Ui.tr("More like this");
         for (int i = 0; i < 2; i++) relHeadW[i] = rHead == null ? 0 : rHead.measureText(relHead[i]);
         List<String> names = new ArrayList<>();
@@ -5060,6 +5060,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         aimEp(false);
                         click.move();
                         announceForAccessibility(epOnChip ? epSeasonNames[next] : epFull[next]);
+                        if (epOnChip) {   // its episodes come as the focus moves; a held key asks only for the season it stops on
+                            removeCallbacks(seasonShow);
+                            if (e.getRepeatCount() == 0) showSeason(); else postDelayed(seasonShow, 300);
+                        }
                         epLayer.invalidate();
                         wake();
                     }
@@ -5106,18 +5110,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (epOnChip) pickSeason(); else if (epIndex < eps.size()) openEpisode();
     }
 
-    /** OK or Right on a season: its episodes (they load in place), and the focus goes over to them. */
+    private final Runnable seasonShow = this::showSeason;
+
+    /** The season under the focus becomes the one shown: its episodes load in place. */
+    private void showSeason() {
+        removeCallbacks(seasonShow);
+        if (!epIn || epSeasonAt == epSeason || epSeasonAt >= epSeasons.size()) return;
+        epSeason = epSeasonAt;
+        eps = new ArrayList<>();
+        epFocus = new Spring[0];
+        epNone = false;
+        epIndex = 0;
+        layoutEpisodes();
+        loadEpisodes();
+        aimEp(true);
+        invalidateOverlays();
+        wake();
+    }
+
+    /** OK or Right on a season: the focus goes over to its episodes. */
     private void pickSeason() {
         epOnChip = false;
-        if (epSeasonAt != epSeason) {
-            epSeason = epSeasonAt;
-            eps = new ArrayList<>();
-            epFocus = new Spring[0];
-            epNone = false;
-            epIndex = 0;
-            layoutEpisodes();
-            loadEpisodes();
-        }
+        showSeason();
         aimEp(true);
         click.open();
         announceForAccessibility(epChipText);
@@ -8769,6 +8783,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 epOnChip = group == EP_SEASONS;
                 if (epOnChip) epSeasonAt = i; else epIndex = i;
                 aimEp(false);
+                if (epOnChip) showSeason();
             }
             click.move();
             epLayer.invalidate();
@@ -10339,8 +10354,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 break;
             case Z_TOP:
                 if (dx != 0) {
-                    // The row is the magnifier, the tabs (0..nTabs-1), then the buttons (TABS..): the unused tab slots are skipped.
-                    // The row wraps: after the last button comes the magnifier again, before the magnifier the last button.
+                    // Two loops: the magnifier and the tabs (0..nTabs-1), and the corner buttons (TABS..). After the last tab
+                    // comes the magnifier again; Up and Down go from one loop to the other.
                     int next = topRow(topIndex, dx);
                     if (next == topIndex) return true;
                     topIndex = next;
@@ -10368,16 +10383,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return true;
     }
 
-    /** The slot `dx` steps along the top row from `at`: the magnifier, the tabs, then the corner buttons, wrapping at both ends. */
+    /** The slot `dx` steps from `at` in its own loop: the magnifier and the tabs, or the corner buttons. */
     private int topRow(int at, int dx) {
-        int tabs = picksOn() ? 1 + nTabs() : 0, n = tabs + lightButtons.size();   // the magnifier counts with the tabs
-        if (n == 0) return at;
-        int pos;
-        if (!picksOn()) pos = at != SEARCH_SLOT && at >= TABS ? at - TABS : 0;
-        else pos = at == SEARCH_SLOT ? 0 : at < TABS ? at + 1 : tabs + at - TABS;
-        pos = wrap(pos, dx, n);
-        if (!picksOn()) return TABS + pos;
-        return pos == 0 ? SEARCH_SLOT : pos < tabs ? pos - 1 : TABS + pos - tabs;
+        if (at != SEARCH_SLOT && at >= TABS) return TABS + wrap(at - TABS, dx, lightButtons.size());
+        int pos = wrap(at == SEARCH_SLOT ? 0 : at + 1, dx, 1 + nTabs());
+        return pos == 0 ? SEARCH_SLOT : pos - 1;
     }
 
     /** The index `dx` steps from `index` along a row of `n` that wraps: past the last comes the first, before the first the last. */
