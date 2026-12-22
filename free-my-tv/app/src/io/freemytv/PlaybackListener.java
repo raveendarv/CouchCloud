@@ -55,6 +55,12 @@ public class PlaybackListener extends NotificationListenerService {
     /** The entry each app's session is filling in now (pkg → entry). */
     private final Map<String, Watching.Entry> current = new HashMap<>();
     private List<Watching.Entry> entries = new ArrayList<>();
+    /** Episodes played to their end, newest first (Watching.playedFile): they leave `entries`. */
+    private List<Watching.Entry> played = new ArrayList<>();
+    private boolean playedDirty;
+    private final Map<String, String> naming = new HashMap<>();   // pkg → what its session names now
+    private final Map<String, Long> namedAt = new HashMap<>();    // and since when (uptime)
+    private static final long SETTLED_MS = 60_000L;
     private final Map<String, String> labels = new HashMap<>();
     private final Set<String> logged = new HashSet<>();
     private long writtenAt;
@@ -80,6 +86,7 @@ public class PlaybackListener extends NotificationListenerService {
     @Override public void onCreate() {
         super.onCreate();
         entries = Watching.readEntries(Watching.sessionsFile(this));
+        played = Watching.readEntries(Watching.playedFile(this));
         // Prime Video titles recorded before their name was looked up (or while offline).
         for (Watching.Entry e : entries) {
             if (e.title == null && e.pickTitle == null && e.mediaId != null && e.mediaId.startsWith("amzn1.dv.gti.") && named.add(e.mediaId)) primeName(e, e.mediaId);
@@ -136,9 +143,32 @@ public class PlaybackListener extends NotificationListenerService {
             try { st = t.controller.getPlaybackState(); } catch (RuntimeException ignored) {}
             long pos = position(st);
             if (pos > 0) e.position = pos;
+            checkPlayed(e);
             if (e.finished()) entries.remove(e);
             flush(true);
         }
+    }
+
+    /**
+     * The entry's episode counts as played once it is near its end, if the session has named it for a minute: an app
+     * going on to the next episode changes its name first, and the position is still the one before's.
+     */
+    private void checkPlayed(Watching.Entry e) {
+        Long since = namedAt.get(e.pkg);
+        if (e.played || since == null || SystemClock.uptimeMillis() - since < SETTLED_MS || !name(e).equals(naming.get(e.pkg))) return;
+        if (!EpisodePlays.done(e.position, e.duration) || Titles.episode(e.title, e.subtitle) == null) return;
+        e.played = true;
+        for (int i = played.size() - 1; i >= 0; i--) if (played.get(i).key.equals(e.key) && name(played.get(i)).equals(name(e))) played.remove(i);
+        try {
+            played.add(0, Watching.Entry.fromJson(e.toJson()));   // a copy: the entry may go on with the next episode
+        } catch (JSONException ignored) {
+        }
+        while (played.size() > KEEP) played.remove(played.size() - 1);
+        playedDirty = true;
+    }
+
+    private static String name(Watching.Entry e) {
+        return e.title + "\n" + e.subtitle;
     }
 
     private void update(Tracked t) {
@@ -161,6 +191,7 @@ public class PlaybackListener extends NotificationListenerService {
             Watching.Entry e = current.remove(pkg);
             if (e != null) {
                 if (pos > 0) e.position = pos;
+                checkPlayed(e);
                 if (e.finished()) entries.remove(e);
                 flush(true);
             }
@@ -198,6 +229,11 @@ public class PlaybackListener extends NotificationListenerService {
         if (pos > 0 || s == PlaybackState.STATE_PLAYING) e.position = Math.max(0, pos);
         e.at = now;
         e.app = app;
+        if (!name(e).equals(naming.put(pkg, name(e)))) {
+            namedAt.put(pkg, SystemClock.uptimeMillis());
+            e.played = false;
+        }
+        checkPlayed(e);
         // The app's own id of the title gives the card a page to open: YouTube's video, Prime Video's title (its GTI).
         boolean ytVideo = mediaId != null && pkg.contains("youtube") && mediaId.matches("[A-Za-z0-9_-]{11}");
         if (ytVideo) {
@@ -473,8 +509,11 @@ public class PlaybackListener extends NotificationListenerService {
             }
             final List<Watching.Entry> snapshot = new ArrayList<>(keep);
             final Context c = PlaybackListener.this;
+            final List<Watching.Entry> ended = playedDirty ? new ArrayList<>(played) : null;
+            playedDirty = false;
             io.execute(() -> {
                 Watching.write(Watching.sessionsFile(c), a.toString());
+                if (ended != null) Watching.writeEntries(Watching.playedFile(c), ended);
                 Watching.pruneArt(c, snapshot);
             });
         }

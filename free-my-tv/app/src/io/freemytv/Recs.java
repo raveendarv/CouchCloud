@@ -2752,6 +2752,11 @@ final class Recs {
         }
     }
 
+    /** Work for the other parts of the app that waits on TMDB: one of the details' threads. */
+    void background(Runnable work) {
+        detailIo.execute(work);
+    }
+
     /** A TMDB call for the other parts of the app (Continue Watching looks a title up by name). */
     JSONObject api(String path) throws IOException, org.json.JSONException {
         return get(path);
@@ -3686,15 +3691,15 @@ final class Recs {
                 String text = "";
                 File f = watchedFile();
                 if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { text = read(in); } catch (IOException ignored) { }
-                watched = Episodes.parse(text);
+                watched = Episodes.parse(text, f.lastModified());
             }
             return watched;
         }
     }
 
     void watchedChanged() {
-        final String text = watched().text();
         rowIo.execute(() -> {
+            String text = watched().text();   // read here: two threads change it, and the older text must not land last
             File f = watchedFile(), part = new File(f.getPath() + ".part");
             //noinspection ResultOfMethodCallIgnored
             f.getParentFile().mkdirs();

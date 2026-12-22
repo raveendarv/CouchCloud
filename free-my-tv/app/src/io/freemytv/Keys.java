@@ -1,5 +1,7 @@
 package io.freemytv;
 
+import android.os.SystemClock;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -19,7 +21,8 @@ final class Keys {
     static final String FILE = "keys.properties";   // in getFilesDir()
 
     private static Properties set = new Properties();
-    private static long readAt = -1, readSize = -1;
+    private static long readAt = -1, readSize = -1, lookedAt;
+    private static boolean looked;
 
     private Keys() {}
 
@@ -34,6 +37,10 @@ final class Keys {
 
     private static synchronized String get(String name, String first) {
         if (Prefs.context() == null) return first.trim();
+        long now = SystemClock.uptimeMillis();
+        if (looked && now - lookedAt < 1000) return set.getProperty(name, first).trim();   // some are asked every frame
+        looked = true;
+        lookedAt = now;
         File f = new File(Prefs.context().getFilesDir(), FILE);
         long at = f.lastModified(), size = f.length();   // both 0 without a file
         if (at != readAt || size != readSize) {
@@ -55,6 +62,7 @@ final class Keys {
 
     /** Saves these names (as in config.properties) over what is there, all or nothing. */
     static synchronized void save(Map<String, String> values) throws IOException {
+        looked = false;
         get("", "");   // what is on disk now
         Properties p = new Properties();
         p.putAll(set);
@@ -64,6 +72,7 @@ final class Keys {
             p.store(out, null);
         }
         if (!part.renameTo(done)) throw new IOException("can't save the keys");
+        looked = false;
         readAt = -1;
         Prefs.version++;
         Backup.changed(Prefs.context());

@@ -163,6 +163,10 @@ final class Prefs {
     static boolean sounds() { return sp().getBoolean("sounds", true); }
     static void setSounds(boolean on) { put("sounds", on); }
 
+    /** A notice when a new episode of a series you follow has aired (NewEpisodes). */
+    static boolean newEpisodes() { return sp().getBoolean("newEpisodes", true); }
+    static void setNewEpisodes(boolean on) { put("newEpisodes", on); }
+
     // MARK: - Widgets and coins
 
     static boolean weather() { return sp().getBoolean("weather", true); }

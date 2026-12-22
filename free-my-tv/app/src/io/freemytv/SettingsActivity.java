@@ -694,6 +694,7 @@ public class SettingsActivity extends Activity {
             l.add("Solana");
             if (dollar()) l.add(Ui.tr("Dollar"));
             for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.own() ? t.name() : t.label));
+            if (alertsRow() >= 0) l.add(Ui.tr("New episode alerts"));
             if (jellyfinRow() >= 0) l.add(Ui.tr("Jellyfin user"));
             return l.toArray(new String[0]);
         }
@@ -703,9 +704,14 @@ public class SettingsActivity extends Activity {
             return COIN_ROWS + 3 + (dollar() ? 1 : 0);
         }
 
+        /** The new-episode alerts: after the tabs, with a TMDB key only (-1 without). */
+        private int alertsRow() {
+            return Recs.hasKey(getContext()) ? tabRow0() + Tabs.offered().size() : -1;
+        }
+
         /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
         private int jellyfinRow() {
-            return JellyfinUser.on() && (jellyfinUsers.size() > 1 || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() : -1;
+            return JellyfinUser.on() && (jellyfinUsers.size() > 1 || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
         }
 
         private final List<String[]> jellyfinUsers = new ArrayList<>();   // {id, name}
@@ -768,6 +774,7 @@ public class SettingsActivity extends Activity {
             for (int i = COIN_ROWS; i < tabRow0(); i++) v[i] = onOff(Prefs.quotes() && Prefs.coin(i - COIN_ROWS));
             List<String> ids = Tabs.shown(Tabs.ids(Prefs.tabs()));
             List<Tabs.Tab> offered = Tabs.offered();
+            if (alertsRow() >= 0) v[alertsRow()] = onOff(Prefs.newEpisodes());
             if (jellyfinRow() >= 0) v[jellyfinRow()] = Prefs.jellyfinUser().isEmpty() ? Ui.tr("Choose") : Prefs.jellyfinUserName();
             for (int i = tabRow0(); i < tabRow0() + offered.size(); i++) {
                 int at = ids.indexOf(offered.get(i - tabRow0()).id);
@@ -865,6 +872,10 @@ public class SettingsActivity extends Activity {
                 case CITY_ROW: return;
                 case 7: Prefs.setQuotes(!Prefs.quotes()); break;
                 default:
+                    if (row == alertsRow()) {
+                        Prefs.setNewEpisodes(!Prefs.newEpisodes());
+                        return;
+                    }
                     if (row == jellyfinRow()) {
                         turnJellyfinUser(dir);
                         return;
@@ -1181,7 +1192,7 @@ public class SettingsActivity extends Activity {
             } else if (screen == HOME_SETTINGS && pickScroll + focus == CITY_ROW) {
                 askCity();
                 return;
-            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0() && pickScroll + focus != jellyfinRow()) {
+            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0() && pickScroll + focus < tabRow0() + Tabs.offered().size()) {
                 moveTabUp(pickScroll + focus - tabRow0());
                 invalidate();
                 return;
