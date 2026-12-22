@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The fork's tests: the on-device scorer and the TMDB outbox, the Radarr client (plain Java, no Android: compiled with your JDK) and the profile builder
+# The fork's tests: the on-device scorer and the TMDB outbox, the Radarr and Jellyfin clients (plain Java, no Android: compiled with your JDK) and the profile builder
 # (Python, stdlib unittest). Run before you push: tools/test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,15 +9,16 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 python3 -I tools/recs/tests/parity.py "$out"
 "$JAVAC" -nowarn -d "$out" app/src/io/freemytv/Profile.java app/src/io/freemytv/Scorer.java app/src/io/freemytv/Outbox.java app/src/io/freemytv/Titles.java \
-    app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
+    app/src/io/freemytv/Releases.java app/src/io/freemytv/Radarr.java app/src/io/freemytv/Jellyfin.java app/src/io/freemytv/Downloads.java app/src/io/freemytv/Inbox.java app/src/io/freemytv/Rows.java \
     app/src/io/freemytv/ProfileBuilder.java app/src/io/freemytv/Layers.java app/src/io/freemytv/ProfileProcess.java app/src/io/freemytv/ProfileBuildPolicy.java app/src/io/freemytv/Related.java app/src/io/freemytv/Episodes.java \
-    tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
+    tests/java/ScorerTest.java tests/java/OutboxTest.java tests/java/TitlesTest.java tests/java/ReleasesTest.java tests/java/RadarrTest.java tests/java/JellyfinTest.java tests/java/DownloadsTest.java tests/java/InboxTest.java tests/java/RowsTest.java \
     tests/java/ProfileBuilderTest.java tests/java/LayersTest.java tests/java/ProfileProcessTest.java tests/java/ProfileBuildPolicyTest.java tests/java/RelatedTest.java tests/java/EpisodesTest.java
 "$JAVA" -cp "$out" io.freemytv.ScorerTest
 "$JAVA" -cp "$out" io.freemytv.OutboxTest
 "$JAVA" -cp "$out" io.freemytv.TitlesTest
 "$JAVA" -cp "$out" io.freemytv.ReleasesTest
 "$JAVA" -cp "$out" io.freemytv.RadarrTest
+"$JAVA" -cp "$out" io.freemytv.JellyfinTest
 "$JAVA" -cp "$out" io.freemytv.DownloadsTest
 "$JAVA" -cp "$out" io.freemytv.InboxTest
 "$JAVA" -cp "$out" io.freemytv.RowsTest
