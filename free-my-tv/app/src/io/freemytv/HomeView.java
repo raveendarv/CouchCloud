@@ -275,7 +275,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int nameCount, infoName = -1;   // -1: the focus isn't on a name
     private Recs.Pick searchFrom;           // the page a name's search was started from: Back in Search returns to it
     private boolean searchFromInRow;
-    private float infoMoreX, infoMoreY;   // where "More" sits, after the folded synopsis's last line
+    private float infoMoreY;   // where "More" sits, after the folded synopsis's last line
     private final Spring infoMore = new Spring(0.26f, 0.85f, 0);
     private boolean infoOpen;
     private Recs.Pick infoPick;
@@ -538,7 +538,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Hero hero, heroFrom;
     private long heroFadeAt, bgFadeAt;
     private final Spring heroFocus = new Spring(0.28f, 0.85f, 0);
-    private final RectF heroButton = new RectF();
     private Backdrop bgFrom, bgTo;     // null = gradient (no photo)
     private final int[] frostMix = new int[Backdrop.FW * Backdrop.FH];
 
@@ -3621,7 +3620,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         invalidateOverlays();
     }
 
-    private static final float MENU_TILE_W = 152, MENU_TILE_H = 86;   // the Info page's "Watch on" tiles: 16:9
+    private static final float MENU_TILE_H = 86;   // the Info page's "Watch on" tiles: 16:9
 
     /** The buttons centered under the card, kept inside the content width. */
     private void layoutMenu() {

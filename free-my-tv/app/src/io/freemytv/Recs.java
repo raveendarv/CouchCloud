@@ -26,6 +26,7 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -3455,7 +3456,7 @@ final class Recs {
         boolean tv = kind.equals("tv");
         JSONObject o = get("/" + kind + "/" + id + "?language=" + lang() + "&append_to_response=recommendations" + (tv ? ",keywords" : ""));
         if (lang.isEmpty()) lang = o.optString("original_language", "");
-        Set<Integer> genres = new HashSet<>();
+        Set<Integer> genres = new LinkedHashSet<>();   // in TMDB's order: the leading ones say what it is
         JSONArray gs = o.optJSONArray("genres");
         for (int i = 0; gs != null && i < gs.length(); i++) genres.add(gs.getJSONObject(i).optInt("id"));
         Set<Integer> exclude = new HashSet<>();
@@ -3497,12 +3498,17 @@ final class Recs {
         for (Pick r : byId.values()) if (Feedback.DOWN.equals(Account.verdict(context, key(r)))) exclude.add(r.id);   // you said Not interested
         List<Related.Item> kept = Related.keep(lang, genres, recs, exclude), discover = new ArrayList<>();
         if (Related.wantsTopUp(lang, kept) && !genres.isEmpty()) {
-            StringBuilder with = new StringBuilder();
-            int n = 0;
-            for (int g : genres) if (n++ < 3) with.append(with.length() == 0 ? "" : "|").append(g);   // any of its first three
             try {
-                discover = items(get("/discover/" + kind + "?with_original_language=" + lang + "&with_genres=" + URLEncoder.encode(with.toString(), "UTF-8")
-                        + "&sort_by=vote_count.desc&include_adult=false&language=" + lang()), kind, byId);
+                Set<Integer> have = new HashSet<>(exclude);
+                for (Related.Item it : kept) have.add(it.id);
+                for (String with : Related.discoverQueries(genres)) {   // wider only while the row is short
+                    if (discover.size() >= Related.POOL) break;
+                    for (Related.Item it : items(get("/discover/" + kind + "?with_original_language=" + lang + "&with_genres=" + URLEncoder.encode(with, "UTF-8")
+                            + "&sort_by=vote_count.desc&vote_count.gte=10&include_adult=false&language=" + lang()), kind, byId)) {   // 10 votes: not an announced project with the same genres
+                        if (have.add(it.id) && Related.fits(genres, it)) discover.add(it);
+                    }
+                }
+                Related.rankDiscover(genres, discover);
                 for (Related.Item it : discover) if (Feedback.DOWN.equals(Account.verdict(context, kind + ":" + it.id))) exclude.add(it.id);
             } catch (Exception e) {   // TMDB's own list alone, then
                 AppLog.w("related top-up: " + e.getMessage());

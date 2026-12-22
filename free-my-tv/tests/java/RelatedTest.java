@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -50,6 +51,26 @@ public final class RelatedTest {
         List<Related.Item> row = Related.merge("ta", action, kept, discover, g(99));
         eq(Arrays.asList(2, 4, 10, 12, 15, 16, 17, 18, 1, 6), ids(row),
                 "kept Tamil, discover to 8 (no repeat, no other language, genre and family rules), then the rest");
+
+        Set<Integer> horrorComedy = g(27, 35);   // Aranmanai
+        Related.Item superDeluxe = it(432011, "ta", 35, 53, 18, 80);
+        Related.Item jailer = it(937020, "ta", 28, 35);
+        Related.Item horror = it(20, "ta", 27);
+        Related.Item comedyHorror = it(21, "ta", 27, 35);
+        List<Related.Item> horrorDiscover = Arrays.asList(superDeluxe, jailer, horror, comedyHorror);
+        Related.rankDiscover(horrorComedy, horrorDiscover);
+        eq(Arrays.asList(21, 20), ids(Related.merge("ta", horrorComedy, Collections.emptyList(), horrorDiscover, none)),
+                "Aranmanai's fallback ranks Tamil horror-comedy first and drops non-horror comedies");
+        eq(Arrays.asList(21), ids(Related.keep("ta", horrorComedy, Arrays.asList(jailer, comedyHorror), none)),
+                "TMDB's recommendations for a horror film must also have horror");
+        eq(Arrays.asList("27,35", "27"), Related.discoverQueries(new LinkedHashSet<>(Arrays.asList(27, 35))), "Aranmanai: horror comedies, then horror");
+        eq(Arrays.asList("53,28,878", "878", "53,28", "53"), Related.discoverQueries(new LinkedHashSet<>(Arrays.asList(53, 28, 878, 80))),
+                "all three leading genres, the telling one alone, then wider");
+        eq(Arrays.asList("18"), Related.discoverQueries(g(18)), "one genre: asked once");
+        eq(Collections.emptyList(), Related.discoverQueries(none), "no genre: nothing to ask");
+        List<Related.Item> epics = Arrays.asList(it(30, "ta", 28, 18), it(31, "ta", 36, 18), it(32, "ta", 28, 12, 36));
+        Related.rankDiscover(new LinkedHashSet<>(Arrays.asList(28, 12, 36)), epics);
+        eq(Arrays.asList(32, 31, 30), ids(epics), "Ponniyin Selvan: the same mix, then history (a telling genre) before action");
 
         List<Related.Item> many = new ArrayList<>();
         for (int i = 0; i < 20; i++) many.add(it(100 + i, "en", 28));
