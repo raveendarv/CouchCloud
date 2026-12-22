@@ -187,6 +187,7 @@ public class ProfilesActivity extends Activity {
     }
 
     private void say(String s) {
+        if (isFinishing()) return;   // left meanwhile: a dialog without its screen crashes
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setMessage(s).setPositiveButton(android.R.string.ok, null).show();
     }
 
