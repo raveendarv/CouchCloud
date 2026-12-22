@@ -299,7 +299,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private TextPaint iCredName;
     // Under the tiles: the film's collection (row 0) and more like it (row 1), as posters. Down from the last row slides the page up to them.
     private static final int REL_MAX = Related.MAX;
-    private static final float I_HINT_BASE = 1036, I_SCROLL = 864, R_TOP = 1140, R_STEP = 426, R_W = 172, R_H = 258, R_GAP = 28;   // posters (2:3): both rows and their two lines of text fit the screen
+    private static final float I_HINT_BASE = 1036, I_SCROLL = 864, R_TOP = 1140, R_STEP = 440, R_W = 172, R_H = 258, R_GAP = 28;   // posters (2:3): both rows and their two lines of text fit the screen
     private Recs.InfoRows infoRel;   // null until they are in
     private final List<Recs.Pick>[] relPicks = newRows();   // the rows as shown (empty: no row)
     private final String[][] relTitles = new String[2][REL_MAX], relSubs = new String[2][REL_MAX], relTags = new String[2][REL_MAX];
@@ -4704,8 +4704,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     String sub = q.releasedAt > now ? Ui.trf("Coming {date}", "date", shortDate(q.releasedAt))
                             : q.year > 0 ? String.valueOf(q.year) : "";
                     if (q.releasedAt <= now && !q.starText.isEmpty()) sub = sub.isEmpty() ? q.starText : sub + " · " + q.starText;
-                    relSubs[row][i] = sub;
-                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : r.franchise ? null : Ui.trf("Part {n}", "n", from + i + 1);   // a franchise's films have no number: their year is under the name
+                    if (q.releasedAt > now && rSub.measureText(sub) > R_W * k) sub = shortDate(q.releasedAt);   // a poster is narrow: the date alone, not into the next card's line
+                    relSubs[row][i] = cut(sub, rSub, R_W * k);
+                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : r.franchise ? null : Ui.trf("Part {n}", "n", r.parts.size() - from - i);   // a franchise's films have no number: their year is under the name
                     if (i < 9) recs.thumb(q, true);   // the first ones on screen: ready before Down slides them in
                 }
             }
@@ -5546,8 +5547,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(tag, tmp.left + 12 * k, tmp.centerY() + Ui.halfCap(rTag), rTag);
         }
         rTitle.setColor(blend(0xD9FFFFFF, 0xFFFFFFFF, f));
-        relRunning |= drawName(c, p.title, relTitles[row][i], base.left, base.bottom + 44 * k, base.width(), rTitle, f);
-        if (!relSubs[row][i].isEmpty()) c.drawText(relSubs[row][i], base.left, base.bottom + 76 * k, rSub);
+        relRunning |= drawName(c, p.title, relTitles[row][i], base.left, base.bottom + 40 * k, base.width(), rTitle, f);
+        if (!relSubs[row][i].isEmpty()) c.drawText(relSubs[row][i], base.left, base.bottom + 70 * k, rSub);   // 64 px clear above the next row's heading
     }
 
     /**

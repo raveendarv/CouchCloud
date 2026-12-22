@@ -3379,7 +3379,7 @@ final class Recs {
 
     // MARK: - The Info page's rows under its tiles: the film's collection, and more like it
 
-    /** `parts`: the collection's films by release date, it included (empty: none, or only one); `more`: Related's row. */
+    /** `parts`: the collection's films the latest first, it included (empty: none, or only one); `more`: Related's row. */
     static final class InfoRows {
         final String collection;
         final List<Pick> parts, more;
@@ -3399,6 +3399,9 @@ final class Recs {
 
         boolean any() { return !parts.isEmpty() || !more.isEmpty(); }
     }
+
+    /** A collection's or franchise's titles, the latest first; the ones without a date yet (announced) before them. */
+    private static final java.util.Comparator<Pick> NEWEST = (x, y) -> Long.compare(y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt, x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt);
 
     private static final int RELATED_KEPT = 24;   // titles' rows kept in memory: Back to a page shows them at once
     private final Map<String, InfoRows> related = new LinkedHashMap<String, InfoRows>(16, 0.75f, true) {
@@ -3467,8 +3470,7 @@ final class Recs {
                     Pick part = brief(a.getJSONObject(i), "movie");
                     if (part != null) parts.add(part);
                 }
-                // by release date; the ones without a date yet (announced) last
-                parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+                parts.sort(NEWEST);
                 if (parts.size() < 2) parts.clear();
                 for (Pick part : parts) exclude.add(part.id);
             } catch (Exception e) {   // the collection lost: "More like this" still shows
@@ -3533,7 +3535,7 @@ final class Recs {
     private static final int NAMED_MAX = 3;
 
     /**
-     * The franchise's films by date, `o` included: the collections named as the film and the same-named films among its
+     * The franchise's films the latest first, `o` included: the collections named as the film and the same-named films among its
      * recommendations (`recs`). null: no collection is named so, or none of their films is recommended with it (a
      * namesake: The Avengers of 1998 and Marvel's).
      */
@@ -3564,7 +3566,7 @@ final class Recs {
         Pick self = brief(o, "movie");
         if (self != null) films.put(self.id, self);
         List<Pick> parts = new ArrayList<>(films.values());
-        parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+        parts.sort(NEWEST);
         return parts;
     }
 
@@ -3574,7 +3576,7 @@ final class Recs {
     private static final String ANILIST = "query($s:String){Page(perPage:6){media(search:$s,type:ANIME){...f relations{edges{relationType node{...f relations{edges{relationType node{...f}}}}}}}}}"
             + " fragment f on Media{id type format title{english romaji} startDate{year}}";
 
-    /** `r` with the franchise's series by date in `parts` and the series it was made from; null: AniList doesn't know it, or it stands alone. */
+    /** `r` with the franchise's series the latest first in `parts` and the series it was made from; null: AniList doesn't know it, or it stands alone. */
     private InfoRows franchise(InfoRows r) throws Exception {
         Pick self = r.self;
         JSONObject me = null;
@@ -3643,7 +3645,7 @@ final class Recs {
         }
         if (found.size() < 2) return null;
         List<Pick> parts = new ArrayList<>(found.values());
-        parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+        parts.sort(NEWEST);
         InfoRows out = new InfoRows("", parts, r.more);
         out.seasons = r.seasons;
         out.reedit = r.reedit;
