@@ -151,6 +151,12 @@ top of upstream:
 - **Picks that learn.** Cards for films and shows from TMDB, with *Watched*, *Add to watchlist* and *Remove* verdicts
   that sync to the TMDB account, so ratings survive a reinstall and feed the recommendations.
 - **Continue Watching** across apps, read from the TV's own media sessions.
+- **Your Jellyfin on the home screen**: a *My library* tab with what you added last, half-watched titles in Continue
+  Watching, and a Jellyfin button on any title you already have.
+- **Series**: every episode with its watched mark, and a notice when a new one is out.
+- **Profiles** for up to five people, with a **kids mode** behind a PIN, and watched history synced with
+  [Simkl](https://simkl.com) if you want it.
+- **Set up from your phone** with a QR code, in 26 languages.
 - **Voice search** through the TV's speech recognizer, falling back to Google's.
 - **Indian streaming apps** (JioHotstar, ZEE5, SonyLIV, Sun NXT, aha) mapped to TMDB's providers, and titles that only
   the stream address identifies matched by name.

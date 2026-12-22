@@ -15,8 +15,8 @@ Public repo (github.com/raveendarv/CouchCloud) with two parts:
   Chain build and install with `set -o pipefail`.
 - Install: `adb install -r FreeMyTV.apk` (adb runs outside Claude Code's sandbox), then
   `adb logcat -d | grep FATAL` before saying it's done: 3 crashes send the TV back to the original home screen.
-- `tools/check.sh`: its translation step fails because some languages lack this fork's newer strings, and that
-  failure doesn't block a push. Any other failure does.
+- `tools/check.sh` must pass in full before a push (GitHub runs it on every push to main: `.github/workflows/check.yml`).
+  New text on screen has to be in all 25 catalogues besides English: `python3 tools/translate.py` lists what is missing.
 - Private files, never committed (already gitignored): `free-my-tv/config.properties` (TMDB, Stremio keys),
   `free-my-tv/freemytv.keystore` (signs every update: losing it means uninstalling the app on the TV),
   `free-my-tv/tools/recs/.auth.json`, `free-my-tv/tools/recs/data|cache`, `free-my-tv/HANDOFF.md`.
