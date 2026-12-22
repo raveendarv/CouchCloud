@@ -693,27 +693,58 @@ public class SettingsActivity extends Activity {
             l.add("Ethereum");
             l.add("Solana");
             if (dollar()) l.add(Ui.tr("Dollar"));
-            for (Tabs.Tab t : Tabs.ALL) l.add(Ui.trf("{name} tab", "name", t.watchlist ? t.name() : t.label));
+            for (Tabs.Tab t : Tabs.offered()) l.add(Ui.trf("{name} tab", "name", t.own() ? t.name() : t.label));
+            if (jellyfinRow() >= 0) l.add(Ui.tr("Jellyfin user"));
             return l.toArray(new String[0]);
         }
 
-        /** The first of the tab rows (one per Tabs.ALL, after the coins): ← → turn a tab on or off, OK moves it up. */
+        /** The first of the tab rows (one per Tabs.offered(), after the coins): ← → turn a tab on or off, OK moves it up. */
         private int tabRow0() {
             return COIN_ROWS + 3 + (dollar() ? 1 : 0);
         }
 
+        /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
+        private int jellyfinRow() {
+            return JellyfinUser.on() && (jellyfinUsers.size() > 1 || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() : -1;
+        }
+
+        private final List<String[]> jellyfinUsers = new ArrayList<>();   // {id, name}
+
+        private void loadJellyfinUsers() {
+            if (!JellyfinUser.on()) return;
+            new Thread(() -> {
+                try {
+                    List<String[]> found = Jellyfin.users(Keys.jellyfinUrl(), Keys.jellyfin());
+                    handler.post(() -> {
+                        jellyfinUsers.clear();
+                        jellyfinUsers.addAll(found);
+                        invalidate();
+                    });
+                } catch (Jellyfin.Failure e) {   // off: the row keeps the name it has
+                    AppLog.w("jellyfin users: " + e.getMessage());
+                }
+            }).start();
+        }
+
+        /** The next (or the one before) of the server's users. */
+        private void turnJellyfinUser(int dir) {
+            int n = jellyfinUsers.size(), at = -1;
+            if (n == 0) return;
+            for (int i = 0; i < n; i++) if (jellyfinUsers.get(i)[0].equals(Prefs.jellyfinUser())) at = i;
+            String[] next = jellyfinUsers.get(at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n);
+            Prefs.setJellyfinUser(next[0], next[1]);
+        }
+
         private void toggleTab(int i) {
             List<String> ids = Tabs.ids(Prefs.tabs());
-            String id = Tabs.ALL[i].id;
+            String id = Tabs.offered().get(i).id;
             if (!ids.remove(id)) ids.add(id);
             Prefs.setTabs(String.join(",", ids));
         }
 
         private void moveTabUp(int i) {
             List<String> ids = Tabs.ids(Prefs.tabs());
-            int at = ids.indexOf(Tabs.ALL[i].id);
-            if (at <= 0) return;
-            ids.add(at - 1, ids.remove(at));
+            Rows.moveUp(ids, Tabs.offered().get(i).id, Tabs.shown(ids));
             Prefs.setTabs(String.join(",", ids));
         }
 
@@ -735,9 +766,11 @@ public class SettingsActivity extends Activity {
             v[7] = onOff(Prefs.quotes());
             // No quotes widget, nowhere to show prices: the coins read as off (and stay locked) until it is back on.
             for (int i = COIN_ROWS; i < tabRow0(); i++) v[i] = onOff(Prefs.quotes() && Prefs.coin(i - COIN_ROWS));
-            List<String> ids = Tabs.ids(Prefs.tabs());
-            for (int i = tabRow0(); i < v.length; i++) {
-                int at = ids.indexOf(Tabs.ALL[i - tabRow0()].id);
+            List<String> ids = Tabs.shown(Tabs.ids(Prefs.tabs()));
+            List<Tabs.Tab> offered = Tabs.offered();
+            if (jellyfinRow() >= 0) v[jellyfinRow()] = Prefs.jellyfinUser().isEmpty() ? Ui.tr("Choose") : Prefs.jellyfinUserName();
+            for (int i = tabRow0(); i < tabRow0() + offered.size(); i++) {
+                int at = ids.indexOf(offered.get(i - tabRow0()).id);
                 v[i] = at < 0 ? Ui.tr("Off") : Ui.trf("On, {n} of {total}", "n", at + 1, "total", ids.size());
             }
             return v;
@@ -832,6 +865,10 @@ public class SettingsActivity extends Activity {
                 case CITY_ROW: return;
                 case 7: Prefs.setQuotes(!Prefs.quotes()); break;
                 default:
+                    if (row == jellyfinRow()) {
+                        turnJellyfinUser(dir);
+                        return;
+                    }
                     if (row >= tabRow0()) {
                         toggleTab(row - tabRow0());
                         break;
@@ -1079,7 +1116,7 @@ public class SettingsActivity extends Activity {
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
                 float f = drawRowBackground(c, i);
                 rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
-                boolean locked = !keys && from + i >= COIN_ROWS && !Prefs.quotes();
+                boolean locked = !keys && from + i >= COIN_ROWS && from + i < tabRow0() && !Prefs.quotes();
                 rowValue.setColor(blend(locked ? 0x59FFFFFF : 0xB3FFFFFF, locked ? 0x591C1C1E : 0xB31C1C1E, f));
                 if (locked) rowLabel.setColor(blend(0x73FFFFFF, 0x731C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
@@ -1144,7 +1181,7 @@ public class SettingsActivity extends Activity {
             } else if (screen == HOME_SETTINGS && pickScroll + focus == CITY_ROW) {
                 askCity();
                 return;
-            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0()) {
+            } else if (screen == HOME_SETTINGS && pickScroll + focus >= tabRow0() && pickScroll + focus != jellyfinRow()) {
                 moveTabUp(pickScroll + focus - tabRow0());
                 invalidate();
                 return;
@@ -1163,6 +1200,7 @@ public class SettingsActivity extends Activity {
                 pause();
                 activity.showPreview();
             } else if (focus == 2) {
+                loadJellyfinUsers();
                 screen = HOME_SETTINGS;
                 focus = 0;
                 pickScroll = 0;

@@ -129,9 +129,23 @@ final class Prefs {
             String migrated = saved == null ? Rows.withTab(Config.TABS, "mylist") : Rows.migrateMyList(saved);
             sp().edit().putString("tabs", migrated).putInt("tabsFormat", 3).apply();
         }
-        return sp().getString("tabs", Config.TABS);
+        // My library joins at the end once Jellyfin is connected; after the tabs were changed with it there, the list says it all.
+        String csv = sp().getString("tabs", Config.TABS);
+        return JellyfinUser.on() && !sp().getBoolean("tabsLibrary", false) ? Rows.withTab(csv, "library") : csv;
     }
-    static void setTabs(String csv) { put("tabs", csv); }
+    static void setTabs(String csv) {
+        if (JellyfinUser.on()) sp().edit().putBoolean("tabsLibrary", true).apply();
+        put("tabs", csv);
+    }
+
+    /** The Jellyfin user picked in Home Settings (its id, or its name), "" when none was. */
+    static String jellyfinUser() { return sp().getString("jellyfinUser", ""); }
+    static String jellyfinUserName() { return sp().getString("jellyfinUserName", ""); }
+
+    static void setJellyfinUser(String id, String name) {
+        sp().edit().putString("jellyfinUserName", name).apply();
+        put("jellyfinUser", id);
+    }
 
     // MARK: - City
 

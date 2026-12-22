@@ -121,6 +121,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final int TABS = Tabs.ALL.length;
     private List<Tabs.Tab> tabList = Tabs.enabled();
     private int tabsVersion = Prefs.version;
+    private boolean tabsJellyfin = JellyfinUser.on();
     private static final int Z_TOP = 4, Z_CARDS = 5;
     // Continue Watching (Watching): a row of 16:9 cards under the shelf, what you were watching in each app and where
     // you stopped. ↓ on the shelf lifts the whole screen by W_LIFT to show it (the top scrolls off, as a page does); ↓
@@ -705,6 +706,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             data.refreshIfStale();
             recs.refreshIfStale();
             watching.refreshStremioIfStale();
+            watching.refreshJellyfin(Long.MAX_VALUE);
             updateWatching();
             checkNotices();
             updatePalette();
@@ -848,6 +850,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         Photos.importInbox(getContext(), ownReady);   // photos a computer just sent
         updateWatching();   // what was played while an app was open
         watching.refreshStremioIfStale();
+        watching.refreshJellyfin(30_000);   // back from its app: where you stopped
         if (tvInputs != null) tvInputs.registerCallback(inputCallback, handler);
         handler.postDelayed(tick, 15_000);
         if (qOpen || SystemClock.uptimeMillis() - qAt >= Q_SLOW_MS) pollQueue();
@@ -1069,8 +1072,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Home Settings (another process) changed the tabs: read them again; the selected tab stays if it is still there. */
     private void refreshTabs() {
-        if (Prefs.version == tabsVersion) return;
+        if (Prefs.version == tabsVersion && JellyfinUser.on() == tabsJellyfin) return;
         tabsVersion = Prefs.version;
+        tabsJellyfin = JellyfinUser.on();   // My library comes and goes with it
         List<Tabs.Tab> list = Tabs.enabled();
         if (list.equals(tabList)) return;
         String current = tab < tabList.size() ? tabList.get(tab).id : "";
@@ -3287,8 +3291,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             it = others.get(gridIndex);
             r = focusedCell;
         } else if (zone == Z_HERO) {   // the title's page: you pick where to watch it (Stremio included), even with one app
-            Recs.Pick p = currentPick();
-            if (p != null && p.detailed) openInfo(p);
+            openPick(currentPick(), null);
             return;
         } else if (zone == Z_STATUS) {
             if (statusItems.isEmpty()) return;
@@ -3310,8 +3313,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             it = lightButtons.get(topIndex - TABS);
             r = topRects[topIndex];
         } else if (zone == Z_CARDS) {   // the title's page, as on the hero
-            Recs.Pick p = cardIndex < cards.size() ? cards.get(cardIndex) : null;
-            if (p != null && p.detailed) openInfo(p);
+            openPick(cardIndex < cards.size() ? cards.get(cardIndex) : null, cardRects[slotOf(cardIndex)]);
             return;
         } else if (zone == Z_WATCH) {
             if (watchIndex >= watchItems.size()) return;
@@ -3366,6 +3368,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean opened = HomeApps.open(activity, it, this, Math.round(r.left), Math.round(r.top),
                 Math.round(r.width()), Math.round(r.height()));
         if (!opened) showToast(Ui.trf("Couldn't open {app}.", "app", it.label), NOTE_ERROR);
+    }
+
+    /** OK on a title: its page; one of your Jellyfin that TMDB doesn't know (or couldn't tell of) opens there. */
+    private void openPick(Recs.Pick p, RectF from) {
+        if (p == null) return;
+        if (p.detailed && p.id > 0) {
+            openInfo(p);
+        } else if (p.jellyfin != null) {
+            click.open();
+            launchJellyfin(p.jellyfin, p.title, from == null ? new RectF(screen) : from);
+        }
     }
 
     // MARK: - Holding OK: All Apps puts the app on the shelf or takes it off; on the shelf, the app is lifted to move
@@ -3497,7 +3510,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
     private static final String DOWNLOAD = "download";   // the Info page's Download pill (Radarr), the last of the pills
-    private static final String JELLYFIN = "jellyfin", JELLYFIN_PKG = "org.jellyfin.androidtv";   // the tile for a movie Radarr has on disk
+    private static final String JELLYFIN = "jellyfin", JELLYFIN_PKG = Watching.JELLYFIN_PKG;   // the tile for a movie Radarr has on disk
     private static final String STREAM = "stream", STREMIO = "com.stremio.one";   // Stremio (with its Torrentio add-on) finds a stream for any title
     private static final String YOUTUBE_TV = "com.google.android.youtube.tv";
 
@@ -3554,7 +3567,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** Hold OK on a pick: say what you think of it (Feedback), with the TV's own dialog. */
     private boolean canRateCard() {
-        return !sheetOpen && zone == Z_CARDS && cardIndex < cards.size() && cards.get(cardIndex).detailed;
+        return !sheetOpen && zone == Z_CARDS && cardIndex < cards.size() && cards.get(cardIndex).detailed && cards.get(cardIndex).id > 0;   // TMDB has no such title below 0
     }
 
     /**
@@ -3573,7 +3586,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             menuActions.add(Feedback.WATCHED);
             menuActions.add(Feedback.UP);
-            if (home) menuActions.add(Feedback.DOWN);
+            if (home && p.jellyfin == null) menuActions.add(Feedback.DOWN);   // your own title isn't a pick to be taken out
         }
         if (home) menuActions.add(OTHER_PICKS);
         openMenu(p, base);
@@ -4445,7 +4458,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         epSeason = epNext = -1;
         epIndex = 0;
         epPill = Ui.tr("Play");
-        // Where to watch first (the TV's apps, then Stremio), then the trailer, then your verdict.
+        // Where to watch first (your own copy, the TV's apps, then Stremio), then the trailer, then your verdict.
+        if (p.jellyfin != null && jellyfinOnTv()) {
+            infoActions.add(JELLYFIN);
+            infoItems.add(HomeApps.serviceByPackage(getContext(), JELLYFIN_PKG, "Jellyfin"));
+        } else if (p.jellyfin != null) {
+            showToast(Ui.tr("The Jellyfin app isn't on this TV"), NOTE_ERROR);
+        }
         if (p.pkg != null) {
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
@@ -4478,12 +4497,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoItems.add(null);
             infoActions.add(Feedback.UP);
             infoItems.add(null);
-            if (inRow) {   // Remove: only a title in the picks (a search result isn't in a row)
+            if (inRow && p.jellyfin == null) {   // Remove: only a title in the picks (a search result isn't in a row)
                 infoActions.add(Feedback.DOWN);
                 infoItems.add(null);
             }
         }
         if (downloadOn(p)) {   // whatever Stremio's add-ons say: Radarr has indexers of its own (the picker says so when they find nothing)
+            if (infoActions.contains(JELLYFIN)) dlAt = infoActions.size();
             infoActions.add(dlAt, DOWNLOAD);
             infoItems.add(dlAt, null);
         }
@@ -4492,8 +4512,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         aim(nameFocus, -1, true);
         infoMore.snap(0);
         infoQ = queueItem(p);
+        if (downloadOn(p) || (JellyfinUser.on() && p.id > 0 && !p.upcoming())) checkLibrary(p);
         if (downloadOn(p)) {
-            checkLibrary(p);
             if (infoQ != null) pollQueue();   // its progress, fresh
         }
         loadInfoPhoto(p);
@@ -4540,18 +4560,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return null;
     }
 
-    /** Radarr has the movie's file and Jellyfin is on the TV: a Jellyfin tile leads "Watch on". */
+    /** The title is in Jellyfin (asked when connected, else Radarr has its file) and its app is on the TV: a Jellyfin tile leads "Watch on". */
     private void checkLibrary(final Recs.Pick p) {
-        if (infoActions.contains(JELLYFIN) || HomeApps.launchIntent(activity.getPackageManager(), JELLYFIN_PKG) == null) return;
+        if (infoActions.contains(JELLYFIN) || !jellyfinOnTv()) return;
         final String base = Keys.radarrUrl(), key = Keys.radarr();
         final int id = p.id;
         DOWNLOADS.execute(() -> {
             boolean has;
             try {
-                has = Radarr.library(base, key, id).hasFile;
                 // Radarr notices a deleted file only at its next disk scan; Jellyfin at once, and Jellyfin is what plays it
-                String jBase = Keys.jellyfinUrl(), jKey = Keys.jellyfin();
-                if (has && !jBase.isEmpty() && !jKey.isEmpty()) has = Radarr.jellyfinItem(jBase, jKey, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null;
+                has = JellyfinUser.on() ? Jellyfin.find(Keys.jellyfinUrl(), Keys.jellyfin(), p.kind, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null
+                        : Radarr.library(base, key, id).hasFile;
             } catch (Throwable t) {
                 has = false;
             }
@@ -4578,31 +4597,40 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         });
     }
 
-    /** The movie in Jellyfin's app: on its own page when Jellyfin's address and key are set, else the app. */
+    private boolean jellyfinOnTv() {
+        return HomeApps.launchIntent(activity.getPackageManager(), JELLYFIN_PKG) != null;
+    }
+
+    /** The title in Jellyfin's app: on its own page when Jellyfin's address and key are set, else the app. */
     private void openJellyfin(final Recs.Pick p, RectF from) {
-        final int x = Math.round(from.left), y = Math.round(from.top), fw = Math.round(from.width()), fh = Math.round(from.height());
+        final RectF at = new RectF(from);
         final String base = Keys.jellyfinUrl(), key = Keys.jellyfin(), title = p.title == null ? "" : p.title;
         final int id = p.id, year = p.year;
         final String imdb = p.imdbId;
-        if (base.isEmpty() || key.isEmpty()) {
-            launchJellyfin(null, title, x, y, fw, fh);
+        if (p.jellyfin != null || !JellyfinUser.on()) {
+            launchJellyfin(p.jellyfin, title, at);
             return;
         }
         DOWNLOADS.execute(() -> {
             String item;
             try {
-                item = Radarr.jellyfinItem(base, key, id, imdb, title, year);
+                item = Jellyfin.find(base, key, p.kind, id, imdb, title, year);
             } catch (Throwable t) {
                 item = null;
             }
             final String found = item;
             handler.post(() -> {
-                if (running && infoOpen && infoPick == p) launchJellyfin(found, title, x, y, fw, fh);
+                if (running && infoOpen && infoPick == p) launchJellyfin(found, title, at);
             });
         });
     }
 
-    private void launchJellyfin(String item, String title, int x, int y, int fw, int fh) {
+    /** `item`: its id in Jellyfin, or null (searched there by its title). `from`: what was pressed, for the opening animation. */
+    private void launchJellyfin(String item, String title, RectF from) {
+        if (!jellyfinOnTv()) {
+            showToast(Ui.tr("The Jellyfin app isn't on this TV"), NOTE_ERROR);
+            return;
+        }
         if (item != null || !title.isEmpty()) {
             // Jellyfin's StartupActivity opens an item's page from "ItemId", or its search from ACTION_SEARCH (0.20 source)
             Intent i = new Intent(item != null ? Intent.ACTION_MAIN : Intent.ACTION_SEARCH)
@@ -4617,7 +4645,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 AppLog.w("jellyfin item: " + e.getClass().getSimpleName());
             }
         }
-        if (!HomeApps.open(activity, HomeApps.app(JELLYFIN_PKG, "Jellyfin"), this, x, y, fw, fh)) showToast(Ui.trf("Couldn't open {app}.", "app", "Jellyfin"), NOTE_ERROR);
+        if (!HomeApps.open(activity, HomeApps.app(JELLYFIN_PKG, "Jellyfin"), this, Math.round(from.left), Math.round(from.top),
+                Math.round(from.width()), Math.round(from.height()))) showToast(Ui.trf("Couldn't open {app}.", "app", "Jellyfin"), NOTE_ERROR);
     }
 
     private void closeInfo() {
@@ -8888,6 +8917,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 else emptyList = downloads ? Ui.tr("Nothing downloaded yet") : Ui.tr("Your watchlist is empty");
             }
             if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
+        } else if (current.library && cards.isEmpty()) {
+            emptyList = libraryNote(current);
+            if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
         }
         rowMoved();   // this tab's cards first...
         if (pulling) {
@@ -8926,6 +8958,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         spoken.focusMoved();    // new picks under the focused card
     }
 
+    /** Why My library shows no cards; "" while that isn't known. */
+    private String libraryNote(Tabs.Tab t) {
+        switch (recs.libraryState()) {
+            case Jellyfin.OK: return !recs.libraryFetched() ? "" : recs.tabKind(t).isEmpty() ? Ui.tr("Your Jellyfin library is empty") : Ui.tr("Nothing of this kind in your library");
+            case Recs.NO_USER: return Ui.tr("Several people use this Jellyfin: choose yours in Home Settings");
+            case Jellyfin.UNREACHABLE: return Ui.tr("Jellyfin doesn't answer: its computer may be off or asleep");
+            case Jellyfin.UNAUTHORIZED: return Ui.tr("Jellyfin refused its key");
+            default: return Ui.tr("Jellyfin gave no usable answer");
+        }
+    }
+
     private static final long SETTLE_MS = 120_000;   // time since power on before the other tabs' photos are built
     private final Runnable preloadOtherTabs = this::preloadOtherTabsNow;
 
@@ -8951,6 +8994,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
         if (t.watchlist) reloadTab(30_000);
+        else if (t.library) reloadTab(10 * 60_000);
         layoutLight();   // the selected tab's name may carry its window or language
         retarget(true);
         updateCards();
@@ -9220,7 +9264,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (!netUp) return Ui.tr("Connecting to Wi-Fi\u2026");
         if (shelf.isEmpty()) return Ui.tr("Loading your apps\u2026");
-        if (cards.isEmpty()) return Ui.tr("Finding your picks\u2026");
+        if (cards.isEmpty() && emptyList.isEmpty()) return Ui.tr("Finding your picks\u2026");
         for (Recs.Pick p : cards) if (recs.backdrop(p) == null) return Ui.tr("Loading the pictures\u2026");
         return finishStartup();
     }
@@ -10010,6 +10054,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** OK on a card: the title's page in its app (the app resumes it), or the app itself when there is no page to open. */
     private void openWatchEntry(Watching.Entry e, RectF r) {
         click.open();
+        if (e.jellyfin != 0) {
+            launchJellyfin(e.mediaId, e.title, r);
+            return;
+        }
         Recs.Pick p = e.pick();
         if (p != null) Watching.launched(getContext(), p, e.pkg, e.uri);   // the session that follows is this title again
         HomeApps.Item it = HomeApps.app(e.pkg, e.app, e.uri);

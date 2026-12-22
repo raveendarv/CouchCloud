@@ -25,6 +25,14 @@ final class Rows {
         return csv.trim().isEmpty() ? id : csv + "," + id;
     }
 
+    /** Moves a tab before the one shown before it; the ids not shown (a service that isn't connected) keep their order. */
+    static void moveUp(List<String> ids, String id, List<String> shown) {
+        int at = shown.indexOf(id);
+        if (at <= 0) return;
+        ids.remove(id);
+        ids.add(ids.indexOf(shown.get(at - 1)), id);
+    }
+
     static String migrateMyList(String saved) {
         return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
     }
