@@ -75,7 +75,7 @@ public class JellyfinTest {
             + "{\"Name\":\"No id\",\"Type\":\"Movie\"}],\"TotalRecordCount\":0}");
         seen.clear();
         List<Jellyfin.Item> items = Jellyfin.recent(base, "secret", "u1", 40);
-        eq("/Items?userId=u1&recursive=true&includeItemTypes=Movie,Series,Video&collapseBoxSetItems=false&sortBy=DateCreated&sortOrder=Descending"
+        eq("/Items?userId=u1&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false&sortBy=DateCreated&sortOrder=Descending"
             + "&enableUserData=false&limit=40&enableTotalRecordCount=false&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb&fields=ProviderIds", seen.get(0), "recent: request");
         eq(3, items.size(), "recent: the one without an id is left out");
         Jellyfin.Item film = items.get(0), video = items.get(1), course = items.get(2);
@@ -108,12 +108,15 @@ public class JellyfinTest {
 
         // One title
         seen.clear();
-        eq("f1", Jellyfin.find(base, "secret", "movie", 603, null, "A Film & More", 2024), "find: found");
-        eq("/Items?recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=A+Film+%26+More&years=2023,2024,2025", seen.get(0), "find: request");
-        Jellyfin.find(base, "secret", "tv", 603, null, "A Show", 0);
-        eq("/Items?recursive=true&includeItemTypes=Series&fields=ProviderIds&limit=50&searchTerm=A+Show", seen.get(1), "find: a series");
-        eq(null, Jellyfin.find(base, "wrong", "movie", 603, null, "A Film", 2024), "find: key refused");
-        eq(null, Jellyfin.find("http://127.0.0.1:1", "secret", "movie", 603, null, "A Film", 2024), "find: unreachable");
+        eq("f1", Jellyfin.find(base, "secret", "u1", "movie", 603, null, "A Film & More", 2024), "find: found");
+        eq("/Items?userId=u1&recursive=true&includeItemTypes=Movie&fields=ProviderIds&limit=50&searchTerm=A+Film+%26+More&years=2023,2024,2025", seen.get(0), "find: request");
+        Jellyfin.find(base, "secret", "u1", "tv", 603, null, "A Show", 0);
+        eq("/Items?userId=u1&recursive=true&includeItemTypes=Series&fields=ProviderIds&limit=50&searchTerm=A+Show", seen.get(1), "find: a series");
+        int asked = seen.size();
+        eq(null, Jellyfin.find(base, "secret", null, "movie", 603, null, "A Film", 2024), "find: nobody chosen, nothing told");
+        eq(asked, seen.size(), "find: nobody chosen, not even asked");
+        eq(null, Jellyfin.find(base, "wrong", "u1", "movie", 603, null, "A Film", 2024), "find: key refused");
+        eq(null, Jellyfin.find("http://127.0.0.1:1", "secret", "u1", "movie", 603, null, "A Film", 2024), "find: unreachable");
 
         // Pictures
         File dir = Files.createTempDirectory("jf").toFile(), to = new File(dir, "a.jpg");
@@ -133,7 +136,7 @@ public class JellyfinTest {
         ServerAgain again = new ServerAgain(server.getAddress().getPort());
         fails(Jellyfin.UNREACHABLE, () -> { Jellyfin.image(base, "secret", film.wide, 500, none); return null; }, "off: a picture isn't even asked for");
         eq(0, again.asked, "off: no request");
-        Jellyfin.find(base, "secret", "movie", 1, null, "x", 0);   // it answers again
+        Jellyfin.find(base, "secret", "u1", "movie", 1, null, "x", 0);   // it answers again
         try { Jellyfin.image(base, "secret", film.wide, 500, none); } catch (IOException ignored) { }
         eq(2, again.asked, "back: pictures are asked for again");
         again.server.stop(0);

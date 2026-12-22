@@ -253,24 +253,6 @@ final class Releases {
         return Math.max(1, Math.round(bytes / (double) (1L << 20))) + " MB";
     }
 
-    /** Radarr's GET /api/v3/movie: the TMDB ids of the movies with a file on disk, the newest file first, at most `max`. */
-    static List<Integer> downloaded(String json, int max) {
-        Object root = read(json);
-        if (!(root instanceof List)) throw new IllegalArgumentException("not a list");
-        List<Object[]> have = new ArrayList<>();   // {dateAdded, tmdbId}
-        for (Object o : (List<?>) root) {
-            if (!(o instanceof Map)) continue;
-            Map<?, ?> m = (Map<?, ?>) o;
-            Object file = m.get("movieFile");
-            int id = (int) num(m.get("tmdbId"), -1);
-            if (Boolean.TRUE.equals(m.get("hasFile")) && file instanceof Map && id > 0) have.add(new Object[] {orEmpty(str(((Map<?, ?>) file).get("dateAdded"))), id});
-        }
-        Collections.sort(have, (a, b) -> ((String) b[0]).compareTo((String) a[0]));   // ISO 8601 in UTC: text order is time order
-        List<Integer> out = new ArrayList<>();
-        for (Object[] h : have) if (out.size() < max) out.add((Integer) h[1]);
-        return out;
-    }
-
     /** {id, hasFile ? 1 : 0} of the movie Radarr has, or null for []. */
     static int[] movie(String json) {
         Map<?, ?> m = firstObject(json);

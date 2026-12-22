@@ -46,28 +46,7 @@ final class Rows {
         return saved.trim().isEmpty() ? saved : withTab(saved, "mylist");
     }
 
-    static final int LIST_SIDE_FORMAT = 3;
-    static final String GOT = "got", WATCH = "list";
-
-    static final class ListPrefs {
-        final String otherWhen, listSide;
-
-        ListPrefs(String otherWhen, String listSide) {
-            this.otherWhen = otherWhen;
-            this.listSide = listSide;
-        }
-    }
-
-    static ListPrefs migrateListPrefs(int format, String otherWhen, String listSide) {
-        if (format < LIST_SIDE_FORMAT && GOT.equals(otherWhen)) return new ListPrefs("", GOT);
-        if (format < 2 && WATCH.equals(otherWhen)) return new ListPrefs("", listSide);
-        return new ListPrefs(otherWhen, listSide);
-    }
-
-    static String listName(String side, String languageName, String watchlist, String downloads, String pattern) {
-        String label = GOT.equals(side) ? downloads : watchlist;
-        return languageName.isEmpty() ? label : pattern.replace("{side}", label).replace("{language}", languageName);
-    }
+    static final String WATCH = "list";
 
     static <T> List<T> filterListLanguage(List<T> ordered, String language, Function<T, String> originalLanguage) {
         if (language.isEmpty()) return ordered;

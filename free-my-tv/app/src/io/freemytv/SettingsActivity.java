@@ -781,7 +781,7 @@ public class SettingsActivity extends Activity {
 
         /** Whose library and half watched titles: the last row, while Jellyfin is connected and several people use it; -1 without it. */
         private int jellyfinRow() {
-            return JellyfinUser.on() && (jellyfinUsers.size() > (People.first() ? 1 : 0) || !Prefs.jellyfinUser().isEmpty()) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
+            return JellyfinUser.on() && (jellyfinUsers.size() > (People.first() ? 1 : 0) || (Config.JELLYFIN_USER.trim().isEmpty() && !Prefs.jellyfinUser().isEmpty())) ? tabRow0() + Tabs.offered().size() + (alertsRow() >= 0 ? 1 : 0) : -1;
         }
 
         /** The last rows: the languages you watch, the country, new versions, the setup again. */
@@ -803,7 +803,7 @@ public class SettingsActivity extends Activity {
             if (!JellyfinUser.on()) return;
             new Thread(() -> {
                 try {
-                    List<String[]> found = Jellyfin.users(Keys.jellyfinUrl(), Keys.jellyfin());
+                    List<String[]> found = JellyfinUser.users();
                     handler.post(() -> {
                         jellyfinUsers.clear();
                         jellyfinUsers.addAll(found);

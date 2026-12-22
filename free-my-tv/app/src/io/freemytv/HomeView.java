@@ -1081,8 +1081,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (i == tab && t.other && !recs.otherLanguage().isEmpty()) name += " · " + menuLabel("lang:" + recs.otherLanguage());
                 if (t.watchlist) {
                     String language = recs.listLanguage();
-                    name = Rows.listName(recs.listSide(), i == tab && !language.isEmpty() ? menuLabel("lang:" + language) : "",
-                            name, Ui.tr("Recently downloaded"), Ui.tr("{side} · {language}"));
+                    if (i == tab && !language.isEmpty()) name = Ui.trf("{side} · {language}", "side", name, "language", menuLabel("lang:" + language));
                 }
                 tabs[i] = name;
             }
@@ -3451,7 +3450,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case LANGUAGES: return recs.panLanguage();
             case KINDS: return both("kind:", recs.tabKind(t), "movie", "tv");
             case OTHERS: return both("when:", recs.otherWhen(), Recs.OUT, Recs.SOON) + ",lang:" + recs.otherLanguage();
-            case MY_LIST: return "side:" + recs.listSide() + ",lang:" + recs.listLanguage();
+            case MY_LIST: return "lang:" + recs.listLanguage();
             default: return "";
         }
     }
@@ -3492,10 +3491,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void sidePills(Tabs.Tab t) {
         menuActions.clear();
-        if (t.watchlist) {
-            menuActions.add("side:");
-            if (radarrOn()) menuActions.add("side:" + Recs.GOT);
-        } else {
+        if (!t.watchlist) {
             menuActions.add("when:" + Recs.OUT);
             menuActions.add("when:" + Recs.SOON);
         }
@@ -3533,7 +3529,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void togglePill(String a) {
         click.open();
         if (a.startsWith("kind:")) recs.setTabKind(menuTab, toggled(recs.tabKind(menuTab), a.substring("kind:".length()), "movie", "tv"));
-        else if (a.startsWith("side:")) recs.setListSide(menuTab, a.substring("side:".length()));
         else {
             String pressed = a.substring("when:".length()), now = recs.otherWhen();
             recs.setOtherWhen(toggled(now, pressed, Recs.OUT, Recs.SOON));
@@ -3775,7 +3770,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int menuRow(int i) {
         String a = menuActions.get(i);
         if (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG) return i;   // a drop-down: one per row
-        if (menuPills == OTHERS || menuPills == MY_LIST) return !a.startsWith("lang:") ? 0 : i - menuActions.indexOf("lang:") < 7 ? 1 : 2;
+        if (menuPills == OTHERS || menuPills == MY_LIST) return !a.startsWith("lang:") ? 0 : (menuPills == OTHERS ? 1 : 0) + (i - menuActions.indexOf("lang:") < 7 ? 0 : 1);
         if (menuPills != WINDOWS) return 0;
         return a.startsWith("mode:") ? 0 : a.startsWith("kind:") ? 1 : 2;
     }
@@ -3887,7 +3882,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             switchList(a.equals("mode:rated"));
             return;
         }
-        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:") || a.startsWith("side:"))) {
+        if (menuTab != null && (a.startsWith("kind:") || a.startsWith("when:"))) {
             togglePill(a);
             return;
         }
@@ -4090,8 +4085,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:10": return Ui.tr("Loved it");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
-            case "side:": return Ui.tr("My list");
-            case "side:" + Recs.GOT: return Ui.tr("Recently downloaded");
             case "kind:movie": return Ui.tr("Movies");
             case "kind:tv": return Ui.tr("Series");
             case "day": return Ui.tr("Today");
@@ -4648,7 +4641,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             boolean has;
             try {
                 // Radarr notices a deleted file only at its next disk scan; Jellyfin at once, and Jellyfin is what plays it
-                has = JellyfinUser.on() ? Jellyfin.find(Keys.jellyfinUrl(), Keys.jellyfin(), p.kind, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null
+                has = JellyfinUser.on() ? Jellyfin.find(Keys.jellyfinUrl(), Keys.jellyfin(), JellyfinUser.id(), p.kind, id, p.imdbId, p.title == null ? "" : p.title, p.year) != null
                         : Radarr.library(base, key, id).hasFile;
             } catch (Throwable t) {
                 has = false;
@@ -4693,7 +4686,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         DOWNLOADS.execute(() -> {
             String item;
             try {
-                item = Jellyfin.find(base, key, p.kind, id, imdb, title, year);
+                item = Jellyfin.find(base, key, JellyfinUser.id(), p.kind, id, imdb, title, year);
             } catch (Throwable t) {
                 item = null;
             }
@@ -7005,7 +6998,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         int focused = qIndex < qRows.size() ? qRows.get(qIndex).it.id : -1;
         qFail = r.state;
         qFailMessage = r.message;
-        boolean wasUp = Recs.radarrUp;
         Recs.radarrUp = r.state == Radarr.OK;
         if (r.state == Radarr.OK) {   // no answer: the last one seen stays, to compare with when Radarr is back
             String seen = Downloads.save(r.items);
@@ -7021,27 +7013,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (it.tmdbId > 0) note(Inbox.GOT, "movie:" + it.tmdbId, it.year > 0 ? it.title + " (" + it.year + ")" : it.title);
             if (infoOpen && infoPick != null && downloadOn(infoPick) && infoPick.id == it.tmdbId) checkLibrary(infoPick);   // its Jellyfin tile, now
         }
-        boolean onList = tab < nTabs() && tabList.get(tab).watchlist;
-        boolean onGot = onList && Recs.GOT.equals(recs.listSide());
-        boolean flipped = wasUp != Recs.radarrUp;
-        boolean sideChanged = flipped && Recs.GOT.equals(recs.savedListSide());
-        if (sideChanged) {
-            tabs = null;
-            if (onList) updateCards();
-            else layoutLight();
-            retarget(true);
-        }
-        if (flipped && menuOpen && menuPills == MY_LIST) {
-            String focusedPill = menuActions.get(menuIndex);
-            sidePills(menuTab);
-            layoutMenu();
-            int next = menuActions.indexOf(focusedPill);
-            if (next < 0) menuOkDown = false;
-            menuIndex = Math.max(0, next);
-            aim(menuFocus, menuIndex, false);
-            invalidateOverlays();
-        }
-        if ((onGot && !r.ready.isEmpty()) || (onList && sideChanged)) reloadTab(1);   // without the click of OK
+        if (!r.ready.isEmpty() && tab < nTabs() && tabList.get(tab).library) reloadTab(1);   // it is in it now; without the click of OK
         layoutQueue();
         for (int i = 0; i < qRows.size(); i++) {
             if (qRows.get(i).it.id == focused && i != qIndex) {   // the list changed under the focus: it follows its download
@@ -9112,16 +9084,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
         emptyList = "";
         if (current.watchlist && cards.isEmpty()) {
-            String side = recs.listSide(), language = recs.listLanguage();
-            boolean downloads = Recs.GOT.equals(side);
+            String language = recs.listLanguage();
             Account.TokenState token = Account.tokenState();
-            if (!downloads && token == Account.TokenState.MISSING) {
+            if (token == Account.TokenState.MISSING) {
                 emptyList = Ui.tr("No TMDB account on the TV yet: My list shows its watchlist");
-            } else if (!downloads && token == Account.TokenState.REFUSED) {
+            } else if (token == Account.TokenState.REFUSED) {
                 emptyList = Ui.tr("TMDB refused its token: connect the account again in Connected Services");
-            } else if (recs.showEmptyList(current, side, language)) {
+            } else if (recs.showEmptyList(current, language)) {
                 if (!language.isEmpty()) emptyList = Ui.trf("Nothing in {language} here", "language", menuLabel("lang:" + language));
-                else emptyList = downloads ? Ui.tr("Nothing downloaded yet") : Ui.tr("Your watchlist is empty");
+                else emptyList = Ui.tr("Your watchlist is empty");
             }
             if (lCardMeta != null) emptyListWidth = lCardMeta.measureText(emptyList);
         } else if (current.library && cards.isEmpty()) {

@@ -156,17 +156,6 @@ final class Radarr {
         return r;
     }
 
-    /** TMDB ids of the newest files, up to max; throws if the movie list cannot be read. */
-    static List<Integer> downloaded(String base, String key, int max) throws IOException {
-        try {
-            return Releases.downloaded(call(trim(base), key, "GET", "/api/v3/movie", null, READ, null), max);
-        } catch (Failure e) {
-            throw new IOException("Radarr movie list request failed (state " + e.state + ")");
-        } catch (RuntimeException e) {
-            throw new IOException("Radarr returned an invalid movie list");
-        }
-    }
-
     /** Whether Radarr has the movie's file (Result.hasFile). */
     static Result library(String base, String key, int tmdbId) {
         Result r = new Result();

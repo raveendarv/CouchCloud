@@ -80,9 +80,9 @@ final class Jellyfin {
 
     private static final String LIGHT = "&enableTotalRecordCount=false&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb&fields=ProviderIds";
 
-    /** The movies, series and home videos this user may see, the newest in the library first. */
+    /** The movies and series this user may see, the newest in the library first (a course is hundreds of videos: not those). */
     static List<Item> recent(String base, String key, String user, int max) throws Failure {
-        return items(get(base, key, "/Items?userId=" + encode(user) + "&recursive=true&includeItemTypes=Movie,Series,Video&collapseBoxSetItems=false"
+        return items(get(base, key, "/Items?userId=" + encode(user) + "&recursive=true&includeItemTypes=Movie,Series&collapseBoxSetItems=false"
             + "&sortBy=DateCreated&sortOrder=Descending&enableUserData=false&limit=" + max + LIGHT));
     }
 
@@ -93,11 +93,12 @@ final class Jellyfin {
 
     /**
      * The id of a TMDB title in Jellyfin (its /Items, by name and year, matched as `Releases.jellyfinId` does), or
-     * null: not there, not reachable, or the key refused. `kind`: "movie" or "tv".
+     * null: not there, not for this user (null: nobody chosen yet), not reachable, or the key refused. `kind`: "movie" or "tv".
      */
-    static String find(String base, String key, String kind, int tmdbId, String imdbId, String title, int year) {
+    static String find(String base, String key, String user, String kind, int tmdbId, String imdbId, String title, int year) {
+        if (user == null) return null;
         try {
-            String path = "/Items?recursive=true&includeItemTypes=" + ("tv".equals(kind) ? "Series" : "Movie") + "&fields=ProviderIds&limit=50&searchTerm=" + encode(title)
+            String path = "/Items?userId=" + encode(user) + "&recursive=true&includeItemTypes=" + ("tv".equals(kind) ? "Series" : "Movie") + "&fields=ProviderIds&limit=50&searchTerm=" + encode(title)
                 + (year > 0 ? "&years=" + (year - 1) + "," + year + "," + (year + 1) : "");   // TMDB's year and the file's can differ by one
             return Releases.jellyfinId(get(base, key, path), tmdbId, imdbId, title);
         } catch (Failure | RuntimeException e) {

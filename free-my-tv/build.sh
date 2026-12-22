@@ -69,6 +69,7 @@ final class Config {
     static final String QBITTORRENT_URL = "$(prop qbittorrent_url '')";
     static final String JELLYFIN_URL = "$(prop jellyfin_url '')";
     static final String JELLYFIN_KEY = "$(prop jellyfin_key '')";
+    static final String JELLYFIN_USER = "$(prop jellyfin_user '')";
     static final String TMDB_REGION = "$(prop tmdb_region "$REGION")";
     static final String LATITUDE = "$LAT";
     static final String LONGITUDE = "$LON";

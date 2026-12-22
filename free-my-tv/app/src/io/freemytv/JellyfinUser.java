@@ -20,13 +20,21 @@ final class JellyfinUser {
         return on() ? (Keys.jellyfinUrl() + "|" + Prefs.jellyfinUser()).hashCode() | 1 : 0;
     }
 
+    /** Who may be picked on the TV: everyone, or only config.properties' jellyfin_user (the others' names never show). */
+    static List<String[]> users() throws Jellyfin.Failure {
+        List<String[]> all = Jellyfin.users(Keys.jellyfinUrl(), Keys.jellyfin());
+        String only = Config.JELLYFIN_USER.trim();
+        if (!only.isEmpty()) all.removeIf(u -> !u[1].equalsIgnoreCase(only));
+        return all;
+    }
+
     /** The user's id, or null: several, and none was picked. In the background only. */
     static synchronized String id() throws Jellyfin.Failure {
         int source = source();
         long now = android.os.SystemClock.elapsedRealtime();
         if (user != null && userOf == source && now - userAt < CHECK_MS) return user;
         if (!People.first() && Prefs.jellyfinUser().isEmpty()) return null;   // the only one is likely the first profile's: said in Home Settings, not guessed
-        List<String[]> users = Jellyfin.users(Keys.jellyfinUrl(), Keys.jellyfin());
+        List<String[]> users = users();
         user = Jellyfin.user(users, Prefs.jellyfinUser());
         userOf = source;
         userAt = now;
