@@ -3524,13 +3524,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoStreamPending = false;
             int at = infoActions.indexOf(STREAM);
             if (answer == StremioStreams.NO && at >= 0) {
-                int dl = infoQ == null ? infoActions.indexOf(DOWNLOAD) : -1;   // no torrent for Stremio: none for Radarr either
-                if (dl >= 0) {   // a pill, after STREAM's tile: gone first so `at` still holds
-                    infoActions.remove(dl);
-                    infoItems.remove(dl);
-                    if (infoIndex == dl) infoIndex = dl - 1;
-                    else if (infoIndex > dl) infoIndex--;
-                }
                 infoActions.remove(at);
                 infoItems.remove(at);
                 if (infoIndex > at) infoIndex--;
@@ -4476,15 +4469,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(TRAILER);
             infoItems.add(null);
         }
-        int dlAt = -1;   // Download: the second pill (after the trailer, else the first verdict); last once Jellyfin has it
-        if (p.trailer != null) dlAt = infoActions.size();
+        int dlAt = infoActions.size();   // Download: the first round button (after the trailer); last once Jellyfin has it
         if (p.upcoming()) {
             infoActions.add(REMIND);
             infoItems.add(null);
         } else {
             infoActions.add(Feedback.WATCHED);
             infoItems.add(null);
-            if (dlAt < 0) dlAt = infoActions.size();
             infoActions.add(Feedback.UP);
             infoItems.add(null);
             if (inRow) {   // Remove: only a title in the picks (a search result isn't in a row)
@@ -4492,8 +4483,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 infoItems.add(null);
             }
         }
-        if (downloadOn(p) && (queueItem(p) != null || !noTorrent(p))) {
-            if (dlAt < 0) dlAt = infoActions.size();
+        if (downloadOn(p)) {   // whatever Stremio's add-ons say: Radarr has indexers of its own (the picker says so when they find nothing)
             infoActions.add(dlAt, DOWNLOAD);
             infoItems.add(dlAt, null);
         }
@@ -4541,11 +4531,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static boolean unreleased(Recs.Pick p) {
         long now = System.currentTimeMillis();
         return p.upcoming() || p.releasedAt > now || p.streamingAt > now;
-    }
-
-    /** Stremio's add-ons were asked and list no stream for it (no IMDb id means it couldn't be asked: not a no). */
-    private static boolean noTorrent(Recs.Pick p) {
-        return p.imdbId != null && Integer.valueOf(StremioStreams.NO).equals(StremioStreams.known(p));
     }
 
     /** The movie's download in Radarr's queue, or null. */
@@ -6234,11 +6219,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         c.drawRoundRect(cell, rad, rad, rim);
                     }
                     String name = "Stremio";   // a name, not translated
-                    float tw = iTile.measureText(name), mark = 30 * k * s, total = mark + 12 * k + tw;
+                    float tw = iTile.measureText(name), mark = 30 * k, total = mark + 12 * k + tw;
+                    c.save();   // the mark and the name grow as one with the tile (sized apart, the name slid sideways)
+                    c.scale(s, s, cx, cy);
                     drawBrand(c, STREAM, cx - total / 2 + mark / 2, cy, mark);
-                    iTile.setTextSize(30 * k * s);
-                    c.drawText(name, cx - total / 2 + mark + 12 * k * s, cy + Ui.halfCap(iTile), iTile);
-                    iTile.setTextSize(30 * k);
+                    c.drawText(name, cx - total / 2 + mark + 12 * k, cy + Ui.halfCap(iTile), iTile);
+                    c.restore();
                     if (infoStreamPending) {   // still asking its add-ons: dimmed, the cards' loading light over it
                         fill.setColor(0x8C000000);
                         c.drawRoundRect(cell, rad, rad, fill);
