@@ -16,7 +16,6 @@ DOWN_RATING = 0.5           # the TV's 👎 on TMDB: its lowest rating, never on
 MAX_FEATURES = 2000
 TASTE_SCALE = 3.0           # Scorer.TASTE_SCALE
 FRESH_BONUS, FRESH_FULL_DAYS, FRESH_END_DAYS = 0.15, 30, 365
-WATCHLIST_BONUS = 1.0
 CONFIDENCE_MIN, CONFIDENCE_MAX, CONFIDENCE_FULL_AT = 0.3, 0.8, 20   # 0 rated in a language → 0.3; 20 → 0.8
 GENERAL = ('g:', 'l:', 'd:', 'kind:')   # features that generalize from one title; the rest need min_support
 

@@ -32,6 +32,11 @@ public class TitlesTest {
         eq(null, Titles.hotstarShow(null), "null");
 
         eq("hotstar://content/1260168231", Titles.hotstarShowLink("https://hses9.hotstar.com/videos/hotstarint/standingtogether/1260168231/1271668637/v3/1785727033353/c811af9e.m3u8"), "an episode's stream names its show");
+        String netflix = "{\"__typename\":\"Season\",\"episodes\":{\"edges\":[{\"node\":{\"__typename\":\"Episode\",\"videoId\":80098733,\"number\":1,\"x\":1}}]}},"
+                + "{\"__typename\":\"Season\",\"episodes\":{\"edges\":[{\"node\":{\"__typename\":\"Episode\",\"videoId\":80107403,\"number\":1}},{\"node\":{\"__typename\":\"Episode\",\"videoId\":80107404,\"number\":2}}]}}";
+        eq("80107404", Titles.netflixEpisodes(netflix).get("2:2"), "Netflix's id of season 2, episode 2");
+        eq("80098733", Titles.netflixEpisodes(netflix).get("1:1"), "Netflix's id of the first episode");
+        eq(3, Titles.netflixEpisodes(netflix).size(), "every episode of the page");
         eq(null, Titles.hotstarShowLink("https://hses9-vod-jiol.cdn.hotstar.com/gsvod1/movies-prod-origin1/videos/hotstarint/v3/1271506399/1792304141689/52c00cab.m3u8"), "a film's stream has no show");
         eq("hotstar://content/1260000001", Titles.hotstarShowLink("https://www.hotstar.com/in/shows/bigg-boss-tamil/1260000001/day-22/1271345678"), "a show's web address");
 

@@ -19,7 +19,7 @@ public final class ScorerTest {
         hiddenTitlesAreLeftOut();
         likedActorRanksFirstWithReason();
         coldLanguageGoesByPopularity();
-        watchlistWinsAndSaysSo();
+        watchlistSaysSoWithoutLeading();
         freshnessFadesOverAYear();
         nudgesChangeTheOrder();
         diverseCapsGenreAndActor();
@@ -95,12 +95,12 @@ public final class ScorerTest {
         check("cold start reason", out.get(0).reason.equals("Popular in Kannada"));
     }
 
-    static void watchlistWinsAndSaysSo() {
+    static void watchlistSaysSoWithoutLeading() {
         Profile p = profile(new HashMap<>(), new HashMap<>(), new HashSet<>(), new HashSet<>(Arrays.asList("tv:5")), conf("en", 0.5));
         Scorer.Item a = item("tv:4", "en", 500, NOW - 5 * DAY, "g:18"), b = item("tv:5", "en", 1, 0, "g:35");
         List<Scorer.Scored> out = rank(Arrays.asList(a, b), p);
-        check("watchlist first", out.get(0).item.key.equals("tv:5"));
-        check("watchlist reason", out.get(0).reason.equals("On your watchlist"));
+        check("watchlist not ranked up", out.get(0).item.key.equals("tv:4"));
+        check("watchlist reason", out.get(1).reason.equals("On your watchlist"));
     }
 
     static void freshnessFadesOverAYear() {

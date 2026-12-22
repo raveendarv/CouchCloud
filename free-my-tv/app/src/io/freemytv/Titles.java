@@ -1,8 +1,10 @@
 package io.freemytv;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -118,5 +120,24 @@ final class Titles {
         if (n.equals(q)) return 2.5;   // just above a start: a row of unknown films named exactly so mustn't bury the known one
         if (n.startsWith(q)) return 2;
         return (" " + n).contains(" " + q) ? 1 : 0;
+    }
+
+    private static final Pattern NETFLIX_EPISODE = Pattern.compile(
+            "\"__typename\":\"Season\",\"episodes\"|\"__typename\":\"Episode\",\"videoId\":(\\d+),\"number\":(\\d+)");
+
+    /**
+     * Netflix's own page of a series lists every episode with its id (JustWatch gives them all the series' id):
+     * "season:episode" → id.
+     * shortcut: seasons are counted in the page's order, so a show Netflix cuts into other seasons than TMDB gets the wrong episode; match by the episodes' names then.
+     */
+    static Map<String, String> netflixEpisodes(String page) {
+        Map<String, String> out = new HashMap<>();
+        Matcher m = NETFLIX_EPISODE.matcher(page);
+        int season = 0;
+        while (m.find()) {
+            if (m.group(1) == null) season++;
+            else if (season > 0) out.put(season + ":" + m.group(2), m.group(1));
+        }
+        return out;
     }
 }

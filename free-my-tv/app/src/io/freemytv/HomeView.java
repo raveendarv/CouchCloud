@@ -103,12 +103,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int fadeStep = -1;
     /** Blur radii of the shadow and shadowDeep paints (Shadows needs them to draw the same blur on older TVs). */
     private static final float SHADOW_BLUR = 26, DEEP_BLUR = 30;
-    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9, PANEL = 10, INFO_BG = 11;
+    private static final int SKY = 0, HERO = 1, STATUS = 2, PLATTER = 3, TILES = 4, DRAWER = 5, SHEET = 6, TOAST = 7, WATCH = 8, INFO = 9, PANEL = 10, INFO_BG = 11, EPISODE_PANEL = 12;
     private static final int Z_STATUS = 0, Z_HERO = 1, Z_SHELF = 2, Z_DRAWER = 3;
     private static final ExecutorService LOADER = Ui.background(1);
     // Light design (the L_ constants): title, tab bar, three recommendation cards and the shelf.
     // The tab bar is a 68 px capsule; the cards sit on the 5-column grid (the wide one spans 3).
-    private static final float L_TITLE_BASE = 122, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 262, L_CARD_H = 420;
+    private static final float L_TITLE_BASE = 122, L_TABBAR_TOP = 158, L_TABBAR_H = 68, L_CARDS_TOP = 273, L_CARD_H = 420;
     /** Card slots on screen (one wide, the others tall): a window over the tab's row, which grows as the focus nears its end. */
     private static final int VISIBLE = 3;
     private static final float L_TALL_W = 320, L_CARD_GAP = 40, L_BUTTON = 68, L_BUTTON_GAP = 20, L_BUTTON_CY = 103;
@@ -192,7 +192,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         @Override public void hold(int id) { a11yHold(); }
     });
     private final RectF a11yRect = new RectF();
-    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoBgLayer, infoLayer, panelLayer, toastLayer, watchLayer;
+    private final Layer sky, heroLayer, status, platter, tiles, drawerLayer, sheetLayer, infoBgLayer, infoLayer, epLayer, panelLayer, toastLayer, watchLayer;
     private final boolean homeLayers;
     private int zone = Z_SHELF;
 
@@ -210,6 +210,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int tab, topIndex, cardIndex;
     /** The pick in the first slot (the window's start) and the pick whose backdrop is the background. */
     private int cardStart, featuredCard = -1;
+    /** You were on a card of this row and left it (cardHeld), or on an app of your choice (appHeld): going back lands on it, not on the nearest one. */
+    private boolean cardHeld, appHeld;
     private int widgetIndex;    // with TalkBack on, the drawer's weather (0) or quotes (1) card can take the focus
     private List<Recs.Pick> cards = new ArrayList<>();
     // The tabs (TABS slots), then the round buttons at the top right (up to HomeApps.MAX_TOP).
@@ -319,6 +321,31 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         InfoBack(Recs.Pick pick, int row, int index, boolean inRow) { this.pick = pick; this.row = row; this.index = index; this.inRow = inRow; }
     }
     private final List<InfoBack> infoBack = new ArrayList<>();
+    // A series: its episodes are a list of their own over the page (the seasons on the left, a row per episode), and the
+    // focused episode's panel from the right (its picture, what happens in it, play it, mark it watched).
+    private static final String EPISODE = "episode", EPISODES = "episodes";   // the first action pills: on to your next episode; the list of them all
+    private static final String E_STREMIO = "stremio", E_APP = "app", E_MARK = "mark", E_UPTO = "upto", E_REMIND = "remind";
+    private static final float E_W = 320, E_H = 180, EP_W = 760, EL_X = 500, EL_TOP = 236, EL_STEP = 216, EL_ROWS = 4, ES_STEP = 84;   // the list: rows right of the seasons' column
+    private boolean epOn, epIn, epOnChip, epOpen, epNone;   // a series' page; the list is open; the focus is on its seasons; the panel is open; the season has no episodes
+    private int epSeasonAt;   // the season under the focus (the one shown is epSeason)
+    private StaticLayout[] epOver = new StaticLayout[0];
+    private String[] epSeasonNames = new String[0], epSeasonNotes = new String[0];   // "Season 2", "10 episodes · 2015"
+    private final Spring epView = new Spring(0.3f, 1f, 0);
+    private List<Recs.Episode> eps = new ArrayList<>();
+    private List<Recs.Season> epSeasons = new ArrayList<>();
+    private int epSeason = -1, epIndex, epNext = -1, epAct;   // epSeason: into epSeasons, -1 until they are in; epNext: the first you haven't watched
+    private String[] epNames = new String[0], epFull = new String[0], epSubs = new String[0];
+    private boolean[] epSeen = new boolean[0];
+    private Spring[] epFocus = new Spring[0];
+    private final Spring epSlide = new Spring(0.36f, 0.9f, 0), epChip = new Spring(0.26f, 0.85f, 0), epPan = new Spring(0.3f, 0.85f, 0);
+    private final Spring[] epActFocus = new Spring[4];
+    private final List<String> epActions = new ArrayList<>(), epLabels = new ArrayList<>(), epNotes = new ArrayList<>();
+    private String epHead = "", epHeadNote = "", epChipText = "", epPill = "", epNextTag = "", epKicker = "", epTitle = "", epMeta = "", infoNote = "";
+    private float epBtnTop, infoBgSlide;
+    private String epApp, epLink;   // the panel's service button: the service, and the episode's own link there (null: the series' page)
+    private static final float E_BTN = 56, E_BTN_STEP = 66;
+    private StaticLayout epBody;
+    private TextPaint ePanBody;
     private static final int INFO_BACK_MAX = 10;
     private boolean infoInRow;   // the page's title is one of the home rows' (Not interested takes it out of them)
     private Paint rHead, rHeadNote, rSub, rTag;
@@ -547,12 +574,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     // Frames
     private boolean running, tilesDirty, statusDirty, heroDirty, drawerDirty, gridDirty, motionDirty = true;
+    private boolean homeUnder, infoFaded;   // the Info page covers the home screen; it was fading on the last frame
+    private static final int BG_STEPS = 6;
+    private View[] underInfo = new View[0];
     private boolean drawerWasMoving, idle;
     private long lastNanos, resumedAt, lastStep;
     private int slowFrames, slowWhat, movingFrames;
     private int drewLayers;         // the layers redrawn since the last frame callback (a bit per Layer kind), for the meter
     private long drewAt;
-    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info", "panel", "infobg");   // frames that came late while something moved, and what moved (logged when the screen rests)
+    private final FrameMeter meter = new FrameMeter("sky", "cards", "top", "platter", "shelf", "drawer", "sheet", "toast", "watching", "info", "panel", "infobg", "episode");   // frames that came late while something moved, and what moved (logged when the screen rests)
     private long worstFrame;
     private static final long BURST_MS = 1500;
     private int w, h;
@@ -641,6 +671,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 case SHEET: if (sheetIsSearch) drawSearch(c); else drawSheet(c); break;
                 case INFO: drawInfo(c); break;
                 case INFO_BG: drawInfoBg(c); break;
+                case EPISODE_PANEL: drawEpisodeList(c); drawEpisode(c); break;
                 case PANEL: drawPanel(c); break;
                 default: drawQueue(c); drawInbox(c); drawDownload(c); drawMenu(c); drawToast(c); break;
             }
@@ -713,6 +744,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sheetLayer = new Layer(a, SHEET);
         infoBgLayer = new Layer(a, INFO_BG);
         infoLayer = new Layer(a, INFO);
+        epLayer = new Layer(a, EPISODE_PANEL);   // a series' episode panel: moving along its buttons doesn't redraw the page under it
+        epLayer.setVisibility(INVISIBLE);
         panelLayer = new Layer(a, PANEL);
         toastLayer = new Layer(a, TOAST);
         // Hardware layers on the GPU: only the one that changed is redrawn; moving, fading and scaling stay cheap.
@@ -724,11 +757,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (View v : new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer}) {
             v.setLayerType(homeLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
         }
-        for (View v : new View[] {sheetLayer, infoBgLayer, infoLayer, panelLayer}) {
+        for (View v : new View[] {sheetLayer, infoBgLayer, infoLayer, epLayer, panelLayer}) {
             v.setLayerType(overlayLayers ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, null);
         }
+        underInfo = new View[] {heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer};
         AppLog.w("layers: " + (Ui.LEGACY ? "legacy" : homeLayers ? "all" : overlayLayers ? "home" : "none"));
-        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoBgLayer, infoLayer, panelLayer, toastLayer}) {
+        for (View v : new View[] {sky, heroLayer, status, platter, tiles, drawerLayer, watchLayer, sheetLayer, infoBgLayer, infoLayer, epLayer, panelLayer, toastLayer}) {
             v.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);   // TalkBack reads the items (Spoken)
             addView(v);
         }
@@ -764,6 +798,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoRects[i] = new RectF();
         }
         for (Spring[] row : relFocus) for (int i = 0; i < row.length; i++) row[i] = new Spring(0.26f, 0.85f, 0);
+        for (int i = 0; i < epActFocus.length; i++) epActFocus[i] = new Spring(0.22f, 0.85f, 0);
         for (int i = 0; i < nameFocus.length; i++) nameFocus[i] = new Spring(0.26f, 0.85f, 0);
         topRects[SEARCH_SLOT].set(0, 0, 1, 1);
         setLightButtons(HomeApps.topButtons());
@@ -875,7 +910,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             }
         } else if (z == Z_SHELF) {
             String key = ui.getString("app", "");
-            for (int i = 0; i < shelf.size(); i++) if (String.valueOf(shelf.get(i).key).equals(key)) shelfIndex = i;
+            for (int i = 0; i < shelf.size(); i++) if (String.valueOf(shelf.get(i).key).equals(key)) { shelfIndex = i; appHeld = true; }
         } else if (z == Z_WATCH && !watchItems.isEmpty()) {   // back from a title opened from the row: the row, on that card
             openWatch();
             watchIndex = Math.max(0, Math.min(watchItems.size() - 1, ui.getInt("watch", 0)));
@@ -952,6 +987,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         zone = Z_SHELF;
         shelfIndex = 0;
+        cardHeld = appHeld = false;
         sheetOpen = false;
         drawerOpen = false;
         peekOpen = false;
@@ -1063,13 +1099,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         updatePicks();
         updateResults();
         if (infoOpen && infoPick != null && infoPhoto == null && !infoPhotoComing && infoPhotoWaitSince != 0 && recs.readyImage(infoPick) != null) loadInfoPhoto(infoPick);   // the download finished
-        if (infoOpen && infoRel == null && infoPick != null) {   // its collection and more like it came in
-            infoRel = recs.related(infoPick);
-            if (infoRel != null) {
+        if (infoOpen && infoPick != null) {   // its collection and more like it came in (an anime's franchise: a second time)
+            Recs.InfoRows r = recs.related(infoPick);
+            if (r != null && r != infoRel) {
+                infoRel = r;
+                layoutInfo();   // the line saying what it was made from
                 layoutRel();
                 aimRel(true);
                 relIn.target = 1;
             }
+            loadEpisodes();
+            if (epOpen && epIndex < eps.size()) fillEpisode();   // the episode's own link came in: the button says so
         }
         if (infoOpen || menuOpen) invalidateOverlays();   // a title's picture or details came in
     }
@@ -1095,6 +1135,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         measure(sheetLayer, width, height);
         measure(infoBgLayer, width, height);
         measure(infoLayer, width, height);
+        measure(epLayer, width, height);
         measure(panelLayer, width, height);
         measure(toastLayer, width, height);   // full screen: the toasts at the top, the card's menu where its card is
         measure(field, Math.round(S_FIELD_W * kk), Math.round(S_FIELD_H * kk));
@@ -1120,6 +1161,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sheetLayer.setPivotY(height / 2f);
         infoBgLayer.layout(0, 0, width, height);
         infoLayer.layout(0, 0, width, height);
+        epLayer.layout(0, 0, width, height);
         panelLayer.layout(0, 0, width, height);
         toastLayer.layout(0, 0, width, height);
         place(field, Math.round((1920 - S_FIELD_W - 20 - L_BUTTON) / 2 * kk), Math.round(S_FIELD_TOP * kk));
@@ -1239,6 +1281,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         rTitle = new TextPaint(Ui.text(Ui.semibold, 25 * k, 0xE6FFFFFF));
         rSub = Ui.text(Ui.medium, 21 * k, 0x80FFFFFF);
         rTag = Ui.text(Ui.semibold, 18 * k, 0xFFFFFFFF);
+        ePanBody = new TextPaint(Ui.text(Ui.regular, 25 * k, 0xE0FFFFFF));
         tmdbLogo = new LinearGradient(0, 0, logoWidth(0), 0, 0xFF90CEA1, 0xFF01B4E4, Shader.TileMode.CLAMP);
         dTitle = Ui.text(Ui.displaySemibold, 40 * k, 0xFFFFFFFF);
         dName = new TextPaint(Ui.text(Ui.semibold, 26 * k, 0xFFFFFFFF));
@@ -1298,13 +1341,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         cardsLoading = false;
         if (shimmering) heroLayer.invalidate();
         // The photo's layer: only while the photo fades in, a skeleton stands in for it, or the page slides to its rows.
-        boolean infoBgMoving = infoScroll.step(dt) | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
+        boolean infoScrolling = infoScroll.step(dt);
+        // The slide darkens the photo in BG_STEPS steps: redrawn on every frame, the full-screen photo and its scrims made the slide 66-77 ms a frame
+        float bgSlide = Math.round(Ui.clamp(infoScroll.value) * BG_STEPS) / (float) BG_STEPS;
+        boolean infoBgMoving = bgSlide != infoBgSlide | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
                 | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000);
-        boolean infoMoving = info.step(dt) | step(infoFocus, dt) | infoMore.step(dt) | infoBgMoving
+        infoBgSlide = bgSlide;
+        // The page fades in and out as it was drawn (the layers' alpha and place): no redraw for that, nor for the photo's own layer
+        boolean infoFading = info.step(dt);
+        boolean infoMoving = (infoFaded && !infoFading) | step(infoFocus, dt) | infoMore.step(dt) | infoScrolling
                 | step(nameFocus, dt) | relIn.step(dt) | step(relSlide, dt) | step(relFocus[0], dt) | step(relFocus[1], dt) | (infoOpen && (relShimmer || relRunning))
-                | (infoPhoto != null && up - infoPhotoAt < PHOTO_FADE_MS + 40)
-                | (infoOpen && infoPhoto == null && infoPhotoWaitSince != 0 && up - infoPhotoWaitSince < 20_000)
                 | (infoOpen && infoStreamPending);
+        infoFaded = infoFading;   // once more as the fade ends: its glass was drawn 24 px lower
         boolean panelMoving = dl.step(dt) | q.step(dt) | n.step(dt);   // a panel opens or closes
         boolean dlMoving = panelMoving | dlFocus.step(dt) | dlScroll.step(dt) | dlFilter.step(dt);
         boolean dlSweeping = dlOpen && (dlState == D_LOADING || dlSending);   // the loading light runs every frame; open and resting, nothing
@@ -1320,12 +1368,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // Only while they move: redrawn every frame while merely open, the Info page cost the TV ~50% of a core.
         // The Info page has its own layer: a panel over it (releases, Downloads, the bell) moves without redrawing the page.
         int infoShown = infoOpen || info.value > 0.001f ? VISIBLE : INVISIBLE;   // closed: no full-screen layers kept on the GPU
-        infoBgLayer.setVisibility(infoShown);
-        infoLayer.setVisibility(infoShown);
+        boolean under = infoOpen && info.value > 0.999f;   // the page is opaque and fully open: the home screen under it isn't blended every frame
+        if (under != homeUnder) {
+            homeUnder = under;
+            sky.setVisibility(under ? INVISIBLE : VISIBLE);
+            motionDirty = true;   // updateMotion hides or shows the rest
+        }
+        int underList = infoShown == VISIBLE && epIn && epView.value > 0.999f ? INVISIBLE : infoShown;   // the episodes' list covers the page: two full-screen layers less to blend
+        infoBgLayer.setVisibility(underList);
+        infoLayer.setVisibility(underList);
         infoBgLayer.setAlpha(Ui.clamp(info.value));   // the page fades as two layers: no offscreen copy of it per frame
         infoLayer.setAlpha(Ui.clamp(info.value));
+        infoLayer.setTranslationY((1 - Ui.clamp(info.value)) * 24 * k);
         if (infoBgMoving) infoBgLayer.invalidate();
         if (infoMoving) infoLayer.invalidate();
+        boolean epMoving = epPan.step(dt) | step(epActFocus, dt) | step(epFocus, dt) | epSlide.step(dt) | epChip.step(dt) | epView.step(dt);
+        epLayer.setVisibility(infoShown == VISIBLE && (epIn || epOpen || epView.value > 0.001f || epPan.value > 0.001f) ? VISIBLE : INVISIBLE);
+        epLayer.setAlpha(Ui.clamp(info.value));
+        if (epMoving) epLayer.invalidate();
         // So has a panel's dim and glass, while it is the only one open: moving along its list redraws the rows, not
         // the glass (measured: ~45 ms of GPU a frame, every frame late).
         boolean apart = (dl.value > 0.001f ? 1 : 0) + (q.value > 0.001f ? 1 : 0) + (n.value > 0.001f ? 1 : 0) == 1;
@@ -1421,6 +1481,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void invalidateOverlays() {
         infoBgLayer.invalidate();
         infoLayer.invalidate();
+        epLayer.invalidate();
         toastLayer.invalidate();
     }
 
@@ -1458,6 +1519,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         watchLayer.setAlpha(wa);
         watchLayer.setVisibility(wa > 0.002f ? VISIBLE : INVISIBLE);
         sheetLayer.setVisibility(s > 0.001f || sheetOpen || searchOpen ? VISIBLE : INVISIBLE);
+        if (homeUnder) for (View v : underInfo) v.setVisibility(INVISIBLE);
         sheetLayer.setAlpha(s);
         float scale = 1.04f - 0.04f * s;
         sheetLayer.setScaleX(scale);
@@ -2307,7 +2369,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawer.target = 0;
         zone = Z_SHELF;
         for (Spring f : drawerFocus) f.snap(0);   // the drawer goes away: its focus doesn't need to animate
-        if (!shelf.isEmpty() && drawerIndex < drawerRects.length) shelfIndex = nearest(tileRects, drawerRects[drawerIndex].centerX());
+        if (!shelf.isEmpty() && !appHeld && drawerIndex < drawerRects.length) shelfIndex = nearest(tileRects, drawerRects[drawerIndex].centerX());
     }
 
     /** Color for the drawer's text and symbols: dark by day, white at night. */
@@ -3087,6 +3149,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     int next = wrap(shelfIndex, dx, shelf.size());
                     if (next == shelfIndex) return;
                     shelfIndex = next;
+                    appHeld = true;
                 } else if (dy < 0) {
                     if (hero != null && hero.button) {
                         zone = Z_HERO;
@@ -3473,7 +3536,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (infoIndex > at) infoIndex--;
                 else if (infoIndex == at) infoIndex = at > 0 && infoRow(at - 1) == 1 ? at - 1 : firstOfRow(0);   // the tile before it, or the first pill
                 layoutInfoPills();
-                aim(infoFocus, relRow >= 0 || infoName >= 0 ? -1 : infoIndex, true);   // the focus may be down in the rows, or on a name
+                aim(infoFocus, relRow >= 0 || epIn || infoName >= 0 ? -1 : infoIndex, true);   // the focus may be down in the rows, or on a name
             }
             invalidateOverlays();
             wake();
@@ -3631,7 +3694,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < n; i++) width += (pills ? lTip.measureText(menuLabels[i]) + 2 * 28 * k : w1) + (i > 0 ? pillGap(i, gap) : 0);
         // A card's row sits under the card: the focused entry's name, then the row.
         float left = Math.max(MARGIN * k, Math.min(CONTENT_R * k - width, menuCard.centerX() - width / 2));
-        float cy = menuCard.bottom + (pills ? 56 : 46) * k;
+        float cy = menuCard.bottom + (pills ? 56 : 38) * k;   // close under the card: the buttons' name stays clear of the shelf
         if (menuPills == WATCH_MENU || (menuPills == RATINGS && infoOpen)) cy = menuCard.top - 56 * k;   // the card is at the foot of the screen: its pill sits above it; on the Info page the "Watch on" tiles are under the pill
         float x = left;
         for (int i = 0; i < n; i++) {
@@ -3901,7 +3964,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         switch (action) {
             case Feedback.WATCHED: return "check";
             case TRAILER: return "trailer";
-            case STREAM: return "play";
+            case STREAM: case EPISODE: return "play";
+            case EPISODES: return "layers";
             case Feedback.UP: return given ? "bookmark" : "add";
             case Feedback.DOWN: return "hide";
             case Feedback.HIDE: return "hide";
@@ -4378,18 +4442,34 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         infoIndex = 0;   // the first entry: an app of the TV's when it has one, so OK again plays it there
         infoActions.clear();
         infoItems.clear();
+        epOn = p.kind.equals("tv") && p.id > 0;   // a series: room for its episodes from the start, so the rows under them never jump
+        epIn = epOnChip = epOpen = epNone = false;
+        epPan.snap(0);
+        epView.snap(0);
+        eps = new ArrayList<>();
+        epSeasons = new ArrayList<>();
+        epFocus = new Spring[0];
+        epSeason = epNext = -1;
+        epIndex = 0;
+        epPill = Ui.tr("Play");
         // Where to watch first (the TV's apps, then Stremio), then the trailer, then your verdict.
         if (p.pkg != null) {
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
             for (String[] alt : p.alts) {
-                if (infoActions.size() >= INFO_MAX - (downloadOn(p) ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download, the trailer and three verdicts
+                if (infoActions.size() >= INFO_MAX - (downloadOn(p) || epOn ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download (or a series' two episode pills), the trailer and three verdicts
                 infoActions.add(alt[0]);
                 infoItems.add(HomeApps.service(getContext(), alt[0], alt[1]));
             }
         }
         if (streamable(p)) {
             infoActions.add(STREAM);
+            infoItems.add(null);
+        }
+        if (epOn) {
+            infoActions.add(EPISODE);
+            infoItems.add(null);
+            infoActions.add(EPISODES);
             infoItems.add(null);
         }
         if (p.trailer != null) {
@@ -4427,16 +4507,19 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (infoQ != null) pollQueue();   // its progress, fresh
         }
         loadInfoPhoto(p);
+        infoRel = recs.related(p);
         layoutInfo();
         relRow = -1;   // its own rows: at the top of the page, the hint once they are in
         relOpening = null;
         relShimmer = false;
         relIndex[0] = relIndex[1] = 0;
         infoScroll.snap(0);
-        infoRel = recs.related(p);
         relIn.snap(infoRel != null ? 1 : 0);
         layoutRel();
         aimRel(true);
+        layoutEpisodes();
+        loadEpisodes();
+        aimEp(true);
         infoOpen = true;
         info.target = 1;
         for (Spring sp : infoFocus) sp.snap(0);
@@ -4503,7 +4586,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 if (focused != null && infoIndex > 0) infoIndex = infoActions.indexOf(focused);   // the focus stays on its entry
                 layoutInfoPills();
                 for (Spring sp : infoFocus) sp.snap(0);
-                aim(infoFocus, infoOnMore || relRow >= 0 || infoName >= 0 ? -1 : infoIndex, true);
+                aim(infoFocus, infoOnMore || relRow >= 0 || epIn || infoName >= 0 ? -1 : infoIndex, true);
                 invalidateOverlays();
                 wake();
             });
@@ -4557,6 +4640,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         infoBack.clear();
         relOpening = null;
         if (dlOpen) closeDownload(true);
+        epOpen = epIn = epOnChip = false;
+        epPan.target = 0;
+        epView.target = 0;
         infoOpen = false;
         info.target = 0;
         aim(infoFocus, -1, false);
@@ -4589,7 +4675,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                             : q.year > 0 ? String.valueOf(q.year) : "";
                     if (q.releasedAt <= now && !q.starText.isEmpty()) sub = sub.isEmpty() ? q.starText : sub + " · " + q.starText;
                     relSubs[row][i] = sub;
-                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : Ui.trf("Part {n}", "n", from + i + 1);
+                    relTags[row][i] = row != 0 ? null : q.id == p.id ? Ui.tr("You're here") : epOn ? seenTag(q) : Ui.trf("Part {n}", "n", from + i + 1);
                     if (i < 9) recs.thumb(q, true);   // the first ones on screen: ready before Down slides them in
                 }
             }
@@ -4597,7 +4683,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         // the collection's row starts on a film other than this one (OK on "You're here" does nothing)
         if (relRow < 0) relIndex[0] = relPicks[0].size() > 1 && p != null && relPicks[0].get(0).id == p.id ? 1 : 0;
         relCollection = r == null || relPicks[0].isEmpty() ? "" : r.collection;
-        relHead[0] = Ui.tr("In this collection");
+        relHead[0] = epOn ? Ui.tr("In this franchise") : Ui.tr("In this collection");
         relHead[1] = Ui.tr("More like this");
         for (int i = 0; i < 2; i++) relHeadW[i] = rHead == null ? 0 : rHead.measureText(relHead[i]);
         List<String> names = new ArrayList<>();
@@ -4608,6 +4694,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private boolean relAny() {
         return !relPicks[0].isEmpty() || !relPicks[1].isEmpty();
+    }
+
+    /** A franchise's series you watched: rated on TMDB, or some of its episodes marked; null otherwise. */
+    private String seenTag(Recs.Pick q) {
+        if (Account.seen(getContext()).contains(Recs.key(q))) return Ui.tr("Watched");
+        int n = recs.watched().count(q.id);
+        return n > 0 ? Ui.trf("{n} watched", "n", n) : null;
     }
 
     /** Where row `row`'s cards start on the page (the second moves up when there is no collection). */
@@ -4675,7 +4768,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     boolean up = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP;
                     if (up && relRow == 1 && !relPicks[0].isEmpty()) switchRel(0);
                     else if (!up && relRow == 0 && !relPicks[1].isEmpty()) switchRel(1);
-                    else if (up && e.getRepeatCount() == 0) leaveRel();
+                    else if (up && e.getRepeatCount() == 0) {
+                        leaveRel();
+                    }
                 }
                 return true;
             case KeyEvent.KEYCODE_BACK:
@@ -4746,6 +4841,536 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         invalidateOverlays();
     }
 
+    // MARK: - Info page, a series: its episodes (a list over the page, the seasons beside it) and an episode's panel
+
+    private boolean epAny() {
+        return epOn && !eps.isEmpty();
+    }
+
+    /** The series' seasons once its rows are in, the one to show (the first you haven't finished), and its episodes once they are in. */
+    private void loadEpisodes() {
+        Recs.Pick p = infoPick;
+        if (!epOn || p == null || infoRel == null || !eps.isEmpty() || epNone) return;
+        if (epSeason < 0) {
+            epSeasons = infoRel.seasons;
+            if (epSeasons.isEmpty()) {   // TMDB lists none: no list (and the first row is "In this collection")
+                epOn = false;
+                layoutRel();
+                aimRel(true);
+                return;
+            }
+            int[] numbers = new int[epSeasons.size()], counts = new int[epSeasons.size()];
+            for (int i = 0; i < numbers.length; i++) {
+                numbers[i] = epSeasons.get(i).number;
+                counts[i] = epSeasons.get(i).count;
+            }
+            epSeason = recs.watched().season(p.id, numbers, counts);
+        }
+        List<Recs.Episode> list = recs.episodes(p, epSeasons.get(epSeason).number);
+        if (list != null) {
+            eps = list;
+            epNone = list.isEmpty();
+            epFocus = new Spring[list.size()];
+            for (int i = 0; i < epFocus.length; i++) epFocus[i] = new Spring(0.26f, 0.85f, 0);
+        }
+        layoutEpisodes();
+        if (list != null) {
+            epIndex = Math.max(0, epNext >= 0 ? epNext : eps.size() - 1);   // on your next episode
+            aimEp(true);
+        }
+    }
+
+    /** The row's texts, the pill's and which episodes you watched (when they come and after every mark: nothing is built per frame). */
+    private void layoutEpisodes() {
+        Recs.Pick p = infoPick;
+        if (p == null || rTitle == null) return;
+        Episodes seen = recs.watched();
+        int n = eps.size(), watched = 0, out = 0;
+        float textW = (1920 - MARGIN - EL_X - E_W - 36) * k;
+        epSeasonNames = new String[epSeasons.size()];
+        epSeasonNotes = new String[epSeasons.size()];
+        for (int i = 0; i < epSeasonNames.length; i++) {
+            Recs.Season s = epSeasons.get(i);
+            epSeasonNames[i] = cut(s.name.isEmpty() ? Ui.trf("Season {n}", "n", s.number) : s.name, iChip, (EL_X - MARGIN - 120) * k);
+            epSeasonNotes[i] = Ui.plural("plural|one:{n} episode|other:{n} episodes", s.count) + (s.year.isEmpty() ? "" : " · " + s.year);
+        }
+        if (epNames.length != n) {
+            epOver = new StaticLayout[n];
+            epNames = new String[n];
+            epFull = new String[n];
+            epSubs = new String[n];
+            epSeen = new boolean[n];
+        }
+        epNext = -1;
+        Recs.Episode coming = null;
+        for (int i = 0; i < n; i++) {
+            Recs.Episode e = eps.get(i);
+            epSeen[i] = seen.seen(p.id, e.season, e.number);
+            if (epSeen[i]) watched++;
+            else if (epNext < 0) epNext = i;
+            if (e.out()) out++;
+            else if (coming == null) coming = e;
+            epFull[i] = e.number + " · " + e.name;
+            epNames[i] = cut(e.name.isEmpty() ? epFull[i] : e.name, rHead, textW);
+            epSubs[i] = Ui.trf("S{s} E{e}", "s", e.season, "e", e.number) + " · "
+                    + (e.out() ? (e.airedAt > 0 ? shortDate(e.airedAt) + (e.runtime > 0 ? " · " : "") : "") + (e.runtime > 0 ? Ui.trf("{n} min", "n", e.runtime) : "")
+                    : e.airedAt > 0 ? Ui.trf("Coming {date}", "date", shortDate(e.airedAt)) : Ui.tr("No date yet"));
+            epOver[i] = e.overview.isEmpty() ? null : foldWords(e.overview, ePanBody, Math.max(1, Math.round(textW)), 2, 0);
+        }
+        int[] last = seen.last(p.id);   // the one you last opened: Continue goes on from it (after it, once it is marked)
+        for (int i = 0; last != null && i < n; i++) {
+            if (eps.get(i).season != last[0] || eps.get(i).number != last[1]) continue;
+            for (int j = n - 1; j >= i; j--) if (!epSeen[j]) epNext = j;   // none left after it: the first you haven't watched, as without it
+            break;
+        }
+        Recs.Season se = epSeason >= 0 && epSeason < epSeasons.size() ? epSeasons.get(epSeason) : null;
+        epHead = Ui.tr("Episodes");
+        epChipText = se == null ? "" : se.name.isEmpty() ? Ui.trf("Season {n}", "n", se.number) : se.name;
+        epNextTag = Ui.tr("Next");
+        if (n == 0) {
+            epHeadNote = epNone ? Ui.tr("No episodes yet") : se != null && recs.episodesFailed(p, se.number) ? Ui.tr("Couldn't load the episodes") : "";
+            epPill = Ui.tr("Play");
+        } else {
+            epHeadNote = Ui.trf("{seen} of {out} watched", "seen", watched, "out", out);
+            if (coming != null && coming.airedAt > 0) epHeadNote += " · " + Ui.trf("Episode {n} on {date}", "n", coming.number, "date", shortDate(coming.airedAt));
+            Recs.Episode next = epNext < 0 ? null : eps.get(epNext);
+            epPill = next == null ? Ui.tr("All watched")
+                    : !next.out() ? (next.airedAt > 0 ? Ui.trf("E{e} on {date}", "e", next.number, "date", shortDate(next.airedAt)) : Ui.tr("All watched"))
+                    : watched > 0 || last != null ? Ui.trf("Continue S{s} · E{e}", "s", next.season, "e", next.number)
+                    : Ui.trf("Play S{s} · E{e}", "s", next.season, "e", next.number);
+        }
+        layoutInfoPills();   // the pill's label grew or shrank
+    }
+
+    private void aimEp(boolean snap) {
+        aim(epFocus, epIn && !epOnChip ? epIndex : -1, snap);
+        epChip.target = epIn && epOnChip ? 1 : 0;
+        epSlide.target = Math.max(0, Math.min(epIndex - 1, eps.size() - EL_ROWS));   // the focused one second from the top, the season's end at the foot
+        if (snap) {
+            epSlide.snap(epSlide.target);
+            epChip.snap(epChip.target);
+        }
+    }
+
+    /** The list opens over the page, on the episode it was left on (the first time: your next one). */
+    private void enterEp() {
+        relRow = -1;
+        relOpening = null;
+        epIn = true;
+        epOnChip = false;
+        epSeasonAt = Math.max(0, epSeason);
+        epView.target = 1;
+        aim(infoFocus, -1, false);
+        aimEp(true);
+        click.open();
+        announceForAccessibility(epHead + (epIndex < epFull.length ? ". " + epFull[epIndex] : ""));
+        invalidateOverlays();
+        wake();
+    }
+
+    private void leaveEp() {
+        epIn = epOnChip = false;
+        epView.target = 0;
+        aimEp(false);
+        aim(infoFocus, infoIndex, false);
+        click.move();
+        announceForAccessibility(infoLabel(infoIndex));
+        invalidateOverlays();
+        wake();
+    }
+
+    private boolean epKey(KeyEvent e, boolean down) {
+        switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    int d = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1, next = (epOnChip ? epSeasonAt : epIndex) + d;
+                    if (next >= 0 && next < (epOnChip ? epSeasons.size() : eps.size())) {   // no wrap: the list ends
+                        if (epOnChip) epSeasonAt = next; else epIndex = next;
+                        aimEp(false);
+                        click.move();
+                        announceForAccessibility(epOnChip ? epSeasonNames[next] : epFull[next]);
+                        epLayer.invalidate();
+                        wake();
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (down && e.getRepeatCount() == 0) {
+                    boolean left = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT;
+                    if (left && !epOnChip && epSeasons.size() > 1) {   // to the seasons, on the one shown
+                        epOnChip = true;
+                        epSeasonAt = Math.max(0, epSeason);
+                        aimEp(false);
+                        click.move();
+                        announceForAccessibility(epSeasonNames[epSeasonAt]);
+                        epLayer.invalidate();
+                        wake();
+                    } else if (!left && epOnChip) {
+                        pickSeason();
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) leaveEp();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0 && !okDown) menuOkDown = true;
+                } else {
+                    if (okDown) okDown = okHeld = false;
+                    else if (menuOkDown && !e.isCanceled()) {
+                        if (epOnChip) pickSeason(); else if (epIndex < eps.size()) openEpisode();
+                    }
+                    menuOkDown = false;
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** OK or Right on a season: its episodes (they load in place), and the focus goes over to them. */
+    private void pickSeason() {
+        epOnChip = false;
+        if (epSeasonAt != epSeason) {
+            epSeason = epSeasonAt;
+            eps = new ArrayList<>();
+            epFocus = new Spring[0];
+            epNone = false;
+            epIndex = 0;
+            layoutEpisodes();
+            loadEpisodes();
+        }
+        aimEp(true);
+        click.open();
+        announceForAccessibility(epChipText);
+        invalidateOverlays();
+        wake();
+    }
+
+    private void openEpisode() {
+        epOpen = true;
+        epPan.target = 1;
+        epAct = 0;
+        fillEpisode();
+        aim(epActFocus, epAct, true);
+        click.open();
+        Recs.Episode e = eps.get(epIndex);
+        announceForAccessibility(epFull[epIndex] + ". " + epMeta + ". " + e.overview + (epLabels.isEmpty() ? "" : ". " + epLabels.get(0)));
+        epLayer.invalidate();
+        wake();
+    }
+
+    private void closeEpisode() {
+        epOpen = false;
+        epPan.target = 0;
+        click.move();
+        announceForAccessibility(epFull[epIndex]);
+        epLayer.invalidate();
+        wake();
+    }
+
+    /** The panel's texts and what it offers: an episode that is out plays and takes a mark; one to come, a reminder. */
+    private void fillEpisode() {
+        Recs.Pick p = infoPick;
+        Recs.Episode e = eps.get(epIndex);
+        float width = (EP_W - 120) * k;
+        epKicker = Ui.trf("Season {s} · Episode {e}", "s", e.season, "e", e.number).toUpperCase(Ui.locale());
+        epTitle = cut(e.name, rCrumb, width);
+        List<String> meta = new ArrayList<>();
+        if (e.airedAt > 0) meta.add(shortDate(e.airedAt));
+        if (!e.out()) meta.add(Ui.tr("Not out yet"));
+        else if (e.runtime > 0) meta.add(Ui.trf("{n} min", "n", e.runtime));
+        if (e.out() && e.score > 0) meta.add("★ " + String.format(Ui.locale(), "%.1f", e.score));
+        epMeta = String.join(" · ", meta);
+        epBody = foldWords(e.overview.isEmpty() ? Ui.tr("No description yet.") : e.overview, ePanBody, Math.max(1, Math.round(width)), 4, 0);
+        epBtnTop = 599 * k + epBody.getHeight() + 26 * k;
+        epLayer.invalidate();
+        epActions.clear();
+        epLabels.clear();
+        epNotes.clear();
+        if (!e.out()) {
+            if (e.airedAt > 0) epAdd(E_REMIND, Ui.tr("Remind me"), shortDate(e.airedAt));
+        } else {
+            if (p.imdbId != null && stremioOnTv()) epAdd(E_STREMIO, Ui.trf("Play in {app}", "app", "Stremio"), Ui.tr("this episode"));
+            if (p.pkg != null) {   // the first of its services with a link to this very episode; else the series' page (Netflix has no other)
+                Map<String, String> links = recs.episodeLinks(p);
+                epApp = p.app;
+                epLink = null;
+                for (int i = -1; links != null && epLink == null && i < p.alts.size(); i++) {
+                    String app = i < 0 ? p.app : p.alts.get(i)[0];
+                    epLink = links.get(e.season + ":" + e.number + ":" + app);
+                    if (epLink != null) epApp = app;
+                }
+                // No link to it on a service whose other episodes have one: that service doesn't have this episode
+                // (Rick and Morty's ninth season isn't on Netflix). The series' page then, on one we know no episodes of.
+                for (int i = -1; links != null && epLink == null && i < p.alts.size(); i++) {
+                    epApp = i < 0 ? p.app : p.alts.get(i)[0];
+                    boolean listed = false;
+                    for (String key : links.keySet()) listed |= key.endsWith(":" + epApp);
+                    if (!listed) break;
+                    epApp = null;
+                }
+                String name = epApp == null ? null : Recs.SERVICE_NAME.get(epApp);
+                if (name == null) name = epApp;
+                if (epLink != null) epAdd(E_APP, Ui.trf("Play in {app}", "app", name), Ui.tr("this episode"));
+                else if (epApp != null) epAdd(E_APP, Ui.trf("Open in {app}", "app", name), Ui.tr("the series"));
+            }
+            epAdd(E_MARK, epSeen[epIndex] ? Ui.tr("Mark as not watched") : Ui.tr("Mark as watched"), "");
+            epAdd(E_UPTO, Ui.tr("Watched up to here"), e.number > 1 ? "E1 – E" + e.number : "");
+        }
+        epAct = Math.max(0, Math.min(epAct, epActions.size() - 1));
+    }
+
+    private void epAdd(String action, String label, String note) {
+        if (epActions.size() >= epActFocus.length) return;
+        epActions.add(action);
+        epLabels.add(label);
+        epNotes.add(note);
+    }
+
+    private boolean episodeKey(KeyEvent e, boolean down) {
+        switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (down) {
+                    int to = epAct + (e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
+                    if (to >= 0 && to < epActions.size()) {
+                        epAct = to;
+                        aim(epActFocus, epAct, false);
+                        click.move();
+                        announceForAccessibility(epLabels.get(to));
+                        epLayer.invalidate();
+                        wake();
+                    }
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_BACK:
+                if (down && e.getRepeatCount() == 0) closeEpisode();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (down) {
+                    if (e.getRepeatCount() == 0 && !okDown) menuOkDown = true;
+                } else {
+                    if (okDown) okDown = okHeld = false;
+                    else if (menuOkDown && !e.isCanceled()) episodeAct();
+                    menuOkDown = false;
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void episodeAct() {
+        if (epAct >= epActions.size() || epIndex >= eps.size()) return;
+        Recs.Pick p = infoPick;
+        Recs.Episode e = eps.get(epIndex);
+        String a = epActions.get(epAct);
+        float left = w - (EP_W - 60) * k, top = epBtnTop + epAct * E_BTN_STEP * k;
+        int x = Math.round(left), y = Math.round(top), bw = Math.round((EP_W - 120) * k), bh = Math.round(E_BTN * k);
+        click.open();
+        if (a.equals(E_STREMIO) || a.equals(E_APP)) {   // opened: the page's first pill goes on from here
+            recs.watched().opened(p.id, e.season, e.number);
+            recs.watchedChanged();
+            layoutEpisodes();
+        }
+        if (a.equals(E_STREMIO)) {   // Stremio takes the episode itself: tt…:season:episode
+            String uri = "stremio:///detail/series/" + p.imdbId + "/" + p.imdbId + ":" + e.season + ":" + e.number;
+            Watching.launched(getContext(), p, STREMIO, uri);
+            if (!HomeApps.open(activity, HomeApps.app(STREMIO, "Stremio", uri), this, x, y, bw, bh)) showToast(Ui.trf("Couldn't open {app}.", "app", "Stremio"), NOTE_ERROR);
+            return;
+        }
+        if (a.equals(E_APP)) {
+            String link = epLink != null ? epLink : p.linkOf(epApp);
+            Watching.launched(getContext(), p, p.pkgOf(epApp), link);
+            HomeApps.Item it = HomeApps.app(p.pkgOf(epApp), Recs.SERVICE_NAME.get(epApp), link);
+            if (!HomeApps.open(activity, it, this, x, y, bw, bh)) showToast(Ui.trf("Couldn't open {app}.", "app", it.label), NOTE_ERROR);
+            return;
+        }
+        if (a.equals(E_REMIND)) {
+            remind(Recs.key(p), p.title, e.airedAt);
+            showToast(Ui.tr("Reminder set"), NOTE_DONE);
+            return;
+        }
+        Episodes seen = recs.watched();
+        if (a.equals(E_UPTO)) {
+            seen.upTo(p.id, e.season, e.number);
+            showToast(Ui.trf("Watched up to episode {n}", "n", e.number), NOTE_DONE);
+        } else {
+            boolean on = !epSeen[epIndex];
+            seen.set(p.id, e.season, e.number, on);
+            showToast(on ? Ui.trf("Watched · episode {n}", "n", e.number) : Ui.trf("Episode {n} is not watched", "n", e.number), on ? NOTE_DONE : NOTE_INFO);
+        }
+        recs.watchedChanged();
+        layoutEpisodes();
+        fillEpisode();
+        invalidateOverlays();
+        wake();
+    }
+
+    /** The episodes' list, over the whole page: the series and how far you are, the seasons on the left, a row per episode. */
+    private void drawEpisodeList(Canvas c) {
+        float m = Ui.clamp(epView.value);
+        if (m <= 0.001f || infoPick == null || rHead == null) return;
+        int save = m < 0.999f ? c.saveLayerAlpha(0, 0, w, h, Math.round(255 * m)) : c.save();   // an offscreen copy only while it fades
+        float left = MARGIN * k, x = EL_X * k, top = EL_TOP * k;
+        fill.setShader(null);
+        fill.setColor(0xFF0C0C0E);   // the episode panel's dark, whole: the page under it isn't drawn while the list is fully open
+        c.drawRect(0, 0, w, h, fill);
+        rCrumb.setAlpha(0xEB);   // drawInfoBg fades it with the slide
+        c.drawText(relCrumb, left, 112 * k, rCrumb);
+        c.drawText(epHeadNote.isEmpty() ? epHead : epHead + " · " + epHeadNote, left, 160 * k, rHeadNote);
+        // The seasons: the one shown on a faint pill, the one in focus white
+        float sh = 74 * k, sw = (EL_X - MARGIN - 70) * k, sf = Ui.clamp(epChip.value);
+        float sTop = top - Math.max(0, epSeasonAt - 9) * ES_STEP * k;   // a long-running show: the column follows the focus
+        for (int i = 0; i < epSeasonNames.length; i++) {
+            float y = sTop + i * ES_STEP * k, f = i == epSeasonAt ? sf : 0;
+            if (y + sh < top - 1 || y > h) continue;
+            tmp.set(left, y, left + sw, y + sh);
+            if (i == epSeason || f > 0.01f) {
+                fill.setColor(Ui.alpha(0xFFFFFFFF, i == epSeason ? 0.12f + 0.88f * f : f));
+                c.drawRoundRect(tmp, 24 * k, 24 * k, fill);
+            }
+            iChip.setColor(blend(i == epSeason ? 0xFFFFFFFF : 0x99FFFFFF, L_INK, f));
+            c.drawText(epSeasonNames[i], left + 26 * k, y + 32 * k, iChip);
+            rSub.setColor(blend(0x80FFFFFF, 0x99000000, f));
+            c.drawText(epSeasonNotes[i], left + 26 * k, y + 59 * k, rSub);   // how many episodes, and the year
+        }
+        rSub.setColor(0x80FFFFFF);
+        iChip.setColor(0xFFFFFFFF);
+        c.clipRect(x - 40 * k, top - 40 * k, w, h);
+        if (eps.isEmpty()) {
+            if (epHeadNote.isEmpty()) {   // still coming: their places
+                fill.setColor(0xFF2C2C2E);
+                for (int i = 0; i < EL_ROWS; i++) {
+                    cell.set(x, top + i * EL_STEP * k, x + E_W * k, top + i * EL_STEP * k + E_H * k);
+                    c.drawRoundRect(cell, 16 * k, 16 * k, fill);
+                }
+            }
+        } else {
+            float shift = epSlide.value * EL_STEP * k;
+            for (int i = 0; i < eps.size() && i < epFocus.length; i++) {
+                float y = top + i * EL_STEP * k - shift;
+                if (y > h || y + EL_STEP * k < 0) continue;
+                relCell.set(x, y, x + E_W * k, y + E_H * k);
+                drawEpRow(c, i, eps.get(i), relCell);
+            }
+        }
+        c.restoreToCount(save);
+    }
+
+    /** An episode's row: its picture (a check once watched, "Next" where you go on, dimmed when not out), then its name, when it aired and what happens. */
+    private void drawEpRow(Canvas c, int i, Recs.Episode e, RectF still) {
+        float f = Ui.clamp(epFocus[i].value), cr = 16 * k, tx = still.right + 36 * k;
+        fill.setShader(null);
+        if (f > 0.01f) {   // the row under the focus: a faint sheet behind it, the ring on its picture
+            tmp.set(still.left - 18 * k, still.top - 18 * k, w - (MARGIN - 18) * k, still.bottom + 18 * k);
+            fill.setColor(Ui.alpha(0xFFFFFFFF, 0.1f * f));
+            c.drawRoundRect(tmp, 26 * k, 26 * k, fill);
+        }
+        Recs.Thumb t = e.still == null ? null : recs.thumb(e.still);
+        if (t != null) {
+            roundImageCover(c, t.bitmap, t.shader, still, cr);
+        } else {
+            fill.setColor(0xFF2C2C2E);
+            c.drawRoundRect(still, cr, cr, fill);
+        }
+        boolean out = e.out();
+        if (!out) {   // to come: its picture dimmed (the line beside it says when)
+            fill.setColor(0x99000000);
+            c.drawRoundRect(still, cr, cr, fill);
+        }
+        border.setColor(0x14FFFFFF);
+        c.drawRoundRect(still, cr, cr, border);
+        drawFocusRing(c, still, cr, f);
+        if (epSeen[i]) {   // watched: a green check in the corner
+            float bx = still.right - 28 * k, by = still.top + 28 * k;
+            fill.setColor(GIVEN);
+            c.drawCircle(bx, by, 17 * k, fill);
+            Symbols.draw(getContext(), c, "check", bx, by, 20 * k, 0xFF000000);
+        } else if (i == epNext && out) {   // where you go on
+            float th = 32 * k, tw = rTag.measureText(epNextTag) + 24 * k;
+            tmp.set(still.left + 12 * k, still.top + 12 * k, still.left + 12 * k + tw, still.top + 12 * k + th);
+            fill.setColor(0xEBFFFFFF);
+            c.drawRoundRect(tmp, th / 2, th / 2, fill);
+            rTag.setColor(L_INK);
+            c.drawText(epNextTag, tmp.left + 12 * k, tmp.centerY() + Ui.halfCap(rTag), rTag);
+        }
+        rHead.setAlpha(out ? 255 : 0x99);
+        c.drawText(epNames[i], tx, still.top + 38 * k, rHead);
+        rHead.setAlpha(255);
+        c.drawText(epSubs[i], tx, still.top + 78 * k, rHeadNote);
+        if (epOver[i] != null) {
+            c.save();
+            c.translate(tx, still.top + 98 * k);
+            epOver[i].draw(c);
+            c.restore();
+        }
+    }
+
+    /** The focused episode's panel, over the page's right side: its picture, the words, then what OK can do. */
+    private void drawEpisode(Canvas c) {
+        float m = Ui.clamp(epPan.value);
+        if (m <= 0.001f || epIndex >= eps.size() || epBody == null) return;
+        Recs.Episode e = eps.get(epIndex);
+        float left = w - EP_W * k * m, x = left + 60 * k, width = (EP_W - 120) * k;
+        fill.setShader(null);
+        fill.setColor(0xF50C0C0E);
+        c.drawRect(left, 0, w + EP_W * k, h, fill);
+        fill.setColor(0x1FFFFFFF);
+        c.drawRect(left, 0, left + 1.5f * k, h, fill);   // a hairline where it meets the page
+        tmp.set(x, 70 * k, x + width, 430 * k);
+        Recs.Thumb t = e.still == null ? null : recs.thumb(e.still);
+        if (t != null) {
+            roundImageCover(c, t.bitmap, t.shader, tmp, 16 * k);
+        } else {
+            fill.setColor(0xFF2C2C2E);
+            c.drawRoundRect(tmp, 16 * k, 16 * k, fill);
+        }
+        c.drawText(epKicker, x, 480 * k, iCredLabel);
+        rCrumb.setAlpha(0xEB);   // drawInfoBg fades it with the slide
+        c.drawText(epTitle, x, 536 * k, rCrumb);
+        c.drawText(epMeta, x, 577 * k, rHeadNote);
+        c.save();
+        c.translate(x, 599 * k);
+        epBody.draw(c);
+        c.restore();
+        for (int i = 0; i < epActions.size(); i++) {   // the page's pills: a capsule, its symbol, white under the focus
+            String a = epActions.get(i);
+            float f = Ui.clamp(epActFocus[i].value), top = epBtnTop + i * E_BTN_STEP * k, rad = E_BTN * k / 2;
+            tmp.set(x, top, x + width, top + E_BTN * k);
+            fill.setColor(Ui.alpha(0xFFFFFFFF, 0.12f + 0.88f * f));
+            c.drawRoundRect(tmp, rad, rad, fill);
+            border.setColor(Ui.alpha(0xFFFFFFFF, 0.18f * (1 - f)));
+            c.drawRoundRect(tmp, rad, rad, border);
+            float icx = tmp.left + 22 * k + 14 * k, icy = tmp.centerY();
+            boolean given = a.equals(E_MARK) && epSeen[epIndex];
+            if (!a.equals(E_STREMIO) || !drawBrand(c, STREAM, icx, icy, 20 * k)) {
+                Symbols.draw(getContext(), c, a.equals(E_REMIND) ? "bell" : a.equals(E_MARK) || a.equals(E_UPTO) ? "check" : "play",
+                        icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
+            }
+            iChip.setColor(blend(0xFFFFFFFF, L_INK, f));
+            c.drawText(epLabels.get(i), icx + 24 * k, icy + Ui.halfCap(iChip), iChip);
+            String note = epNotes.get(i);
+            if (!note.isEmpty()) {
+                rSub.setColor(blend(0x80FFFFFF, 0x99000000, f));
+                c.drawText(note, tmp.right - 24 * k - rSub.measureText(note), icy + Ui.halfCap(rSub), rSub);
+                rSub.setColor(0x80FFFFFF);
+            }
+        }
+        iChip.setColor(0xFFFFFFFF);
+    }
+
     /** Under the tiles, while the page is at the top: what Down leads to. */
     private void drawRelHint(Canvas c) {
         float a = 0.6f * Ui.clamp(relIn.value);
@@ -4789,7 +5414,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float cx = base.centerX(), cy = base.centerY() - 12 * k * f;
         cell.set(cx - base.width() * s / 2, cy - base.height() * s / 2, cx + base.width() * s / 2, cy + base.height() * s / 2);
         float cr = 18 * k * s;
-        liftShadow(c, cell, cr, f, 1, 1);
+        if (f > 0.01f) liftShadow(c, cell, cr, f, f, 1);   // only under the focus: at rest it is black on a dimmed photo, unseen, and two blurs a card
         Recs.Thumb t = recs.thumb(p, true);
         if (t != null) {
             roundImageCover(c, t.bitmap, t.shader, cell, cr);
@@ -4891,6 +5516,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         float metaW = width - (p.certification.isEmpty() ? 0 : iMeta.measureText(p.certification) + 50 * k);
         infoMeta = fitParts(parts, " · ", iMeta, metaW);   // whole parts: a genre is never cut
         infoMetaPlain = why && infoMeta.endsWith(p.reason) ? infoMeta.length() - p.reason.length() : infoMeta.length();   // the reason: in colour
+        infoNote = "";   // an anime made from another series: which one, and what you saw of it
+        Recs.Pick origin = infoRel == null ? null : infoRel.origin;
+        if (origin != null && origin.title != null) {
+            String name = origin.year > 0 ? origin.title + " (" + origin.year + ")" : origin.title;
+            String note = infoRel.reedit ? Ui.trf("Re-edit of {title}", "title", name) : Ui.trf("From {title}", "title", name);
+            int n = recs.watched().count(origin.id);
+            if (Account.seen(getContext()).contains(Recs.key(origin))) note += " · " + Ui.tr("you watched it");
+            else if (n > 0) note += " · " + Ui.plural("plural|one:you watched {n} episode of it|other:you watched {n} episodes of it", n);
+            infoNote = cut(note, iMeta, width);
+        }
         String[] directors = p.director.isEmpty() ? new String[0] : p.director.split(", ");
         infoDirLabel = Ui.tr(p.kind.equals("movie") ? "Director" : "Creator").toUpperCase(Ui.locale());
         infoCastLabel = Ui.tr("Cast").toUpperCase(Ui.locale());
@@ -4910,6 +5545,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean anyRating = false;
         for (String r : infoPills) anyRating |= !r.isEmpty();
         float y = 110 * k + infoTitle.getHeight() + 28 * k + (infoMeta.isEmpty() && p.certification.isEmpty() ? 0 : Ui.cap(iMeta) + 34 * k)
+                + (infoNote.isEmpty() ? 0 : Ui.cap(iMeta) + 18 * k)
                 + (anyRating ? 38 * k + 34 * k : 0) + infoOverview.getHeight() + 30 * k + (infoDirector == null ? 0 : infoDirector.getHeight() + 16 * k);
         int castLines = I_CHIPS_TOP * k - 44 * k - y >= 2 * iCredName.getFontSpacing() + 4 * k ? 2 : 1;
         String[] cast = p.cast.isEmpty() ? new String[0] : p.cast.split(", ");
@@ -4935,7 +5571,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < infoActions.size(); i++) infoLabels[i] = infoLabel(i);
         for (int i = 0; i < infoActions.size(); i++) {
             if (infoRow(i) != 0) continue;
-            float wi1 = 22 * k + 28 * k + 10 * k + iChip.measureText(infoLabels[i] == null ? "" : infoLabels[i]) + 24 * k;
+            float wi1 = infoRound(i) ? I_CHIP_H * k : 22 * k + 28 * k + 10 * k + iChip.measureText(infoLabels[i] == null ? "" : infoLabels[i]) + 24 * k;
             infoRects[i].set(x, I_CHIPS_TOP * k, x + wi1, (I_CHIPS_TOP + I_CHIP_H) * k);
             x += wi1 + gap;
         }
@@ -4949,6 +5585,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static final float I_CHIPS_TOP = 690, I_CHIP_H = 54, I_TILE_W = 210, I_TILE_H = 118;
+
+    /** Your verdicts and Download are round buttons, a symbol each: the name shows under the one in focus (three long pills ran off the row). */
+    private boolean infoRound(int i) {
+        String a = infoActions.get(i);
+        return a.equals(Feedback.WATCHED) || a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(DOWNLOAD);
+    }
 
     /** 1: a place to watch it (a service's tile, Jellyfin, Stremio); 0: an action pill (download, trailer, watchlist, watched, not interested). */
     private int infoRow(int i) {
@@ -5119,11 +5761,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case REMIND: return up ? Ui.tr("Reminder set") : Ui.tr("Remind me");
             case Feedback.DOWN: return Ui.tr("Not interested");
             case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated) : Ui.tr("Mark as watched");
+            case EPISODE: return epPill;
+            case EPISODES: return Ui.tr("Episodes");
             default: return menuLabel(a);
         }
     }
 
     private boolean infoKey(KeyEvent e, boolean down) {
+        if (epOpen) return episodeKey(e, down);
+        if (epIn) return epKey(e, down);
         if (relRow >= 0) return relKey(e, down);
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
@@ -5239,6 +5885,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             else openDownload();
         } else if (a.equals(JELLYFIN)) {
             openJellyfin(p, r);
+        } else if (a.equals(EPISODE)) {   // the list, on your next episode with its panel open (one to come, or all watched: the list alone)
+            if (epAny()) {
+                epIndex = epNext >= 0 ? epNext : eps.size() - 1;
+                enterEp();
+                if (epNext >= 0 && eps.get(epNext).out()) openEpisode();
+            }
+        } else if (a.equals(EPISODES)) {
+            if (epOn && !epSeasons.isEmpty()) enterEp();
         } else if (a.equals(Feedback.WATCHED)) {
             openRatingMenu(p, r);
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
@@ -5394,7 +6048,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
      */
     private void drawInfoBg(Canvas c) {
         Recs.Pick p = infoPick;
-        if (Ui.clamp(info.value) <= 0.001f || p == null || infoTitle == null) return;
+        if (p == null || infoTitle == null) return;
         c.drawColor(0xFF000000);   // opaque: nothing of the home screen shows through
         // The photo, full screen: its own (sharp) once decoded, the card's picture until then.
         if (infoPhoto != null) {
@@ -5417,7 +6071,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fill.setShader(infoScrimBottom);
         c.drawRect(screen, fill);
         fill.setShader(null);
-        float sc = Ui.clamp(infoScroll.value);
+        float sc = infoBgSlide;
         if (sc > 0.001f) {   // slid up to the rows: the photo darker, the title small at the top
             fill.setColor(Ui.alpha(0xFF000000, 0.55f * sc));
             c.drawRect(screen, fill);
@@ -5428,18 +6082,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** The page's words, pills, tiles and rows, over drawInfoBg's layer (both fade with the page: the layers' alpha). */
     private void drawInfo(Canvas c) {
-        float m = Ui.clamp(info.value);
         Recs.Pick p = infoPick;
-        if (m <= 0.001f || p == null || infoTitle == null) return;
+        if (p == null || infoTitle == null) return;
         int save = c.save();
-        c.translate(0, (1 - m) * 24 * k);
         float sc = Ui.clamp(infoScroll.value);
-        c.translate(0, -sc * I_SCROLL * k);
-        if (sc < 0.999f) {   // the words fade as they go up (an offscreen copy only while sliding)
-            int top = sc > 0.001f ? c.saveLayerAlpha(0, 0, w, (I_HINT_BASE + 30) * k, Math.round(255 * Ui.clamp(1 - sc * 1.6f))) : -1;
+        float slid = Math.max(0, infoScroll.value) * I_SCROLL * k;
+        c.translate(0, -slid);
+        // The words go up under the small title at the top (a clip: fading them took an offscreen copy of the page per frame)
+        if (sc > 0.001f) c.clipRect(0, slid + 190 * k * Ui.clamp(sc * 5), w, slid + h);
+        if (sc < 0.999f) {
             drawInfoTop(c, p);
             drawRelHint(c);
-            if (top >= 0) c.restoreToCount(top);
         }
         drawRelRows(c);
         c.restoreToCount(save);
@@ -5469,6 +6122,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 c.drawRoundRect(tmp, 6 * k, 6 * k, border);
                 c.drawText(p.certification, cx + 10 * k, y + Ui.cap(iMeta), iMeta);
             }
+            y += Ui.cap(iMeta) + (infoNote.isEmpty() ? 34 : 18) * k;
+        }
+        if (!infoNote.isEmpty()) {   // "Re-edit of Dragon Ball Super (2015)", a line of its own in the reason's colour
+            int was = iMeta.getColor();
+            iMeta.setColor(WHY_COLOR);
+            c.drawText(infoNote, left, y + Ui.cap(iMeta), iMeta);
+            iMeta.setColor(was);
             y += Ui.cap(iMeta) + 34 * k;
         }
         float x = left, ph = 38 * k;
@@ -5521,7 +6181,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 fill.setColor(Ui.alpha(0xFFFFFFFF, f));
                 c.drawRoundRect(rr, rad, rad, fill);
             }
-            float icx = rr.left + 22 * k + 14 * k, icy = rr.centerY();
+            boolean round = infoRound(i);
+            float icx = round ? rr.centerX() : rr.left + 22 * k + 14 * k, icy = rr.centerY();
             if (a.equals(DOWNLOAD) && infoQ != null) {   // on its way: a ring round a small symbol, in the state's colour
                 int state = infoQ.state, color = blend(Q_COLORS[state], 0xFF000000, 0.36f * f);
                 float ring = 15 * k;
@@ -5538,9 +6199,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             } else if (!drawBrand(c, a, icx, icy, 20 * k)) {
                 Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
             }
+            if (round) {   // its name: under it, while it has the focus
+                if (f > 0.01f && infoLabels[i] != null) {
+                    iChip.setColor(Ui.alpha(0xFFFFFFFF, f));
+                    c.drawText(infoLabels[i], Math.max(left, rr.centerX() - iChip.measureText(infoLabels[i]) / 2), rr.bottom + 34 * k, iChip);
+                }
+                continue;
+            }
             iChip.setColor(blend(0xFFFFFFFF, L_INK, f));
             c.drawText(infoLabels[i], icx + 14 * k + 10 * k, icy + Ui.halfCap(iChip), iChip);
         }
+        iChip.setColor(0xFFFFFFFF);
         // Where to watch it: the services' tiles and Stremio's, under their heading.
         if (infoHasRow(1)) {
             float top = infoRects[firstOfRow(1)].top;
@@ -7933,6 +8602,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (group == INFO_ROW) {
             if (!infoOpen || i >= infoActions.size()) return;
+            if (epOpen) closeEpisode();
+            if (epIn) leaveEp();
             if (relRow >= 0) leaveRel();
             if (infoName >= 0) focusName(-1);
             infoIndex = i;
@@ -8166,8 +8837,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             // A rated card left the row: the window stays where it was (it starts at its first card that is still
             // there) and the focus keeps its slot. Starting again at 0 with the old index put the focus on a slot past
             // the window: no card wide, the wide slot drawn with the tall picture, until the next key.
+            // The same while you are elsewhere after a card that is still in the row (cardHeld): more cards arriving must not send the row back to its start.
+            boolean held = zone == Z_CARDS || (cardHeld && !anotherList && cardIndex < cards.size() && list.contains(cards.get(cardIndex)));
             int slot = Math.min(slotOf(cardIndex), VISIBLE - 1), start = 0;
-            if (zone == Z_CARDS && list.size() > VISIBLE) {
+            if (held && list.size() > VISIBLE) {
                 for (int i = 0; i < visible(); i++) {
                     int at = list.indexOf(cards.get(cardAt(i)));
                     if (at < 0) continue;
@@ -8180,7 +8853,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             featuredCard = -1;
             cardIndex = list.isEmpty() ? 0 : cardAt(Math.min(slot, visible() - 1));
             featured = Math.min(featured, Math.max(0, visible() - 1));
-            if (zone != Z_CARDS) {   // new picks while elsewhere: the first one leads, as before
+            if (!held || list.isEmpty()) {   // new picks while elsewhere: the first one leads, as before
+                cardHeld = false;
                 cardIndex = featured = 0;
                 aim(cardWide, 0, false);
             }
@@ -8263,6 +8937,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void selectTab(int index) {
         if (index == tab || index >= nTabs()) return;
         tab = index;
+        cardHeld = false;
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
         if (t.watchlist) reloadTab(30_000);
@@ -8298,6 +8973,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.move();
         cards = new ArrayList<>();
         cardStart = cardIndex = 0;
+        cardHeld = false;
         updateCards();
     }
 
@@ -9112,7 +9788,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     topIndex = picksOn() ? tab : TABS;
                 } else {
                     zone = Z_CARDS;
-                    cardIndex = cardAt(nearest(cardRects, visible(), shelf.isEmpty() ? w / 2f : tileRects[shelfIndex].centerX()));
+                    if (!cardHeld) cardIndex = cardAt(nearest(cardRects, visible(), shelf.isEmpty() ? w / 2f : tileRects[shelfIndex].centerX()));
                 }
                 break;
             case Z_CARDS:
@@ -9131,11 +9807,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     heroDirty = true;   // the slots may show other picks now
                 } else if (dy < 0) {
                     zone = Z_TOP;
+                    cardHeld = true;
                     topIndex = tab;     // as on Apple TV: moving up to the tabs focuses the selected tab
                 } else {
                     zone = Z_SHELF;
+                    cardHeld = true;
                     // the first card is wide, so its center sits over the third app: it goes to the first one
-                    if (!shelf.isEmpty()) shelfIndex = slotOf(cardIndex) == 0 ? 0 : nearest(tileRects, tileRects.length, cardRects[slotOf(cardIndex)].centerX());
+                    if (!shelf.isEmpty() && !appHeld) shelfIndex = slotOf(cardIndex) == 0 ? 0 : nearest(tileRects, tileRects.length, cardRects[slotOf(cardIndex)].centerX());
+                    appHeld = true;
                 }
                 break;
             case Z_TOP:
@@ -9153,7 +9832,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         zone = Z_CARDS;
                         // a tab (or Search) opens its row at the first card: a long last tab sits over the second
                         boolean tabRow = topIndex < TABS || topIndex == SEARCH_SLOT;
-                        cardIndex = cardAt(tabRow ? 0 : nearest(cardRects, visible(), topRects[topIndex].centerX()));
+                        if (!cardHeld) cardIndex = cardAt(tabRow ? 0 : nearest(cardRects, visible(), topRects[topIndex].centerX()));
                     }
                 } else if ((topIndex < TABS || topIndex == SEARCH_SLOT) && !lightButtons.isEmpty()) {
                     topIndex = TABS;   // up from the tabs reaches the corner buttons without walking the row
@@ -9314,7 +9993,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         peek.target = 0;
         zone = Z_SHELF;
         for (Spring f : watchFocus) f.snap(0);
-        if (!shelf.isEmpty() && watchIndex < watchRects.length) shelfIndex = nearest(tileRects, watchRects[watchIndex].centerX() + watchScroll.value);
+        if (!shelf.isEmpty() && !appHeld && watchIndex < watchRects.length) shelfIndex = nearest(tileRects, watchRects[watchIndex].centerX() + watchScroll.value);
         motionDirty = true;
     }
 

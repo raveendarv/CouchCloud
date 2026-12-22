@@ -89,18 +89,27 @@ final class Backdrop {
     int tint(boolean atNight) {
         if (!tinted) {
             tinted = true;
-            long r = 0, g = 0, b = 0, weight = 0;
+            // The hue most of its color is in (12 bins of 30°), not the mean of them all: a blue house under a red
+            // title averaged to a violet that is nowhere in the picture.
+            long[] r = new long[12], g = new long[12], b = new long[12], w = new long[12];
+            long weight = 0;
             for (int i = 0; i < frost.length; i += 4) {
                 int p = frost[i], pr = (p >> 16) & 255, pg = (p >> 8) & 255, pb = p & 255;
-                int chroma = Math.max(pr, Math.max(pg, pb)) - Math.min(pr, Math.min(pg, pb));   // the colorful pixels decide
-                r += pr * chroma;
-                g += pg * chroma;
-                b += pb * chroma;
+                int max = Math.max(pr, Math.max(pg, pb)), chroma = max - Math.min(pr, Math.min(pg, pb));   // the colorful pixels decide
+                if (chroma == 0) continue;
+                float hue = max == pr ? (pg - pb) / (float) chroma : max == pg ? 2 + (pb - pr) / (float) chroma : 4 + (pr - pg) / (float) chroma;   // in sixths of the circle
+                int bin = ((int) Math.floor(hue * 2) + 12) % 12;
+                r[bin] += pr * chroma;
+                g[bin] += pg * chroma;
+                b[bin] += pb * chroma;
+                w[bin] += chroma;
                 weight += chroma;
             }
+            int best = 0;
+            for (int i = 1; i < 12; i++) if (w[i] > w[best]) best = i;
             if (weight * 4 / frost.length >= 10) {
                 float[] hsv = new float[3];
-                android.graphics.Color.RGBToHSV((int) (r / weight), (int) (g / weight), (int) (b / weight), hsv);
+                android.graphics.Color.RGBToHSV((int) (r[best] / w[best]), (int) (g[best] / w[best]), (int) (b[best] / w[best]), hsv);
                 tintNight = android.graphics.Color.HSVToColor(new float[] {hsv[0], 0.55f, 1});
                 tintDay = android.graphics.Color.HSVToColor(new float[] {hsv[0], 0.8f, 0.5f});
             }

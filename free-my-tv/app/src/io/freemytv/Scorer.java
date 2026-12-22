@@ -11,14 +11,14 @@ import java.util.Set;
 /**
  * Scores TMDB candidates against the Profile, on the TV. Plain Java (no Android): tools/test.sh runs its tests on a JDK.
  *
- * score = confidence(lang) × taste + (1 − confidence(lang)) × popularity + freshness (+ 1 on the watchlist), where
+ * score = confidence(lang) × taste + (1 − confidence(lang)) × popularity + freshness, where
  * taste is the sum of the profile's weights over the title's features (plus the feedback's recent nudges), squashed to
  * -1..1; popularity is the title's TMDB popularity against the best in the pool (0..1); and freshness is a bonus of
  * FRESH_BONUS within FRESH_FULL_DAYS of release, fading to nothing at FRESH_END_DAYS. Titles you rated or hid are out.
  * Each pick gets a one-line reason: the feature that contributed most, or what else won.
  */
 final class Scorer {
-    static final double FRESH_BONUS = 0.15, FRESH_FULL_DAYS = 30, FRESH_END_DAYS = 365, WATCHLIST_BONUS = 1.0;
+    static final double FRESH_BONUS = 0.15, FRESH_FULL_DAYS = 30, FRESH_END_DAYS = 365;
     /** Taste weights sum: this much counts as a full 1 (a title sharing many liked features saturates). */
     static final double TASTE_SCALE = 3.0;
     static final double LOW_CONFIDENCE = 0.35;
@@ -106,8 +106,7 @@ final class Scorer {
         double freshness = freshness(it.releasedAt, now);
         double score = confidence * taste + (1 - confidence) * popularity + freshness;
         String reason;
-        if (profile.watchlist.contains(it.key) || watchlist.contains(it.key)) {
-            score += WATCHLIST_BONUS;
+        if (profile.watchlist.contains(it.key) || watchlist.contains(it.key)) {   // said, not ranked up: it led every row (My list is its place)
             reason = words.watchlist();
         } else if (bestFeature != null && confidence >= LOW_CONFIDENCE && best * confidence >= freshness) {
             String name = profile.names.get(bestFeature);

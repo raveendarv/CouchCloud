@@ -11,7 +11,7 @@ import java.util.function.Function;
 final class Rows {
     /** Where a title came from: what is new and popular, the best rated of all time, or TMDB's recommendations for a title you rated highly. */
     static final String POPULAR = "", TOP = "top", REC = "rec";
-    /** A title that was on screen stays away this long (on every tab), unless it is on your watchlist. */
+    /** A title that was on screen stays away this long (on every tab), twice as long each time it came back, up to 8 weeks; your watchlist has its own tab, My list. */
     static final long AWAY = 14 * 86_400_000L;
     /** Past the first NO_FLOOR cards a title needs this score, unless it is NEW or has someone you like in it. */
     static final double FLOOR = 5.0;
@@ -113,9 +113,9 @@ final class Rows {
         return out;
     }
 
-    /** Shown at `shownAt` (null: never): still to be kept out of new cards? */
-    static boolean away(Long shownAt, long now, boolean watchlisted) {
-        return shownAt != null && !watchlisted && now - shownAt < AWAY && now >= shownAt;
+    /** Shown at `shownAt` (null: never), after coming back `comebacks` times from a rest: still to be kept out of new cards? */
+    static boolean away(Long shownAt, long now, int comebacks) {
+        return shownAt != null && now - shownAt < AWAY << Math.min(Math.max(comebacks, 0), 2) && now >= shownAt;
     }
 
     /** May a title be the row's card number `place` (0 = first)? `score` 0 = no votes yet: not held against it. */

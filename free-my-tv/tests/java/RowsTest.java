@@ -66,11 +66,14 @@ public final class RowsTest {
         eq("[4, 1, 0]", Arrays.toString(Rows.count(Arrays.asList(P, P, T, P, P))), "what each source has");
 
         long day = 86_400_000L, now = 1000 * day;
-        eq(false, Rows.away(null, now, false), "never shown");
-        eq(true, Rows.away(now - 13 * day, now, false), "shown 13 days ago");
-        eq(false, Rows.away(now - 15 * day, now, false), "shown 15 days ago");
-        eq(false, Rows.away(now - day, now, true), "on the watchlist");
-        eq(false, Rows.away(now + day, now, false), "the clock went back");
+        eq(false, Rows.away(null, now, 0), "never shown");
+        eq(true, Rows.away(now - 13 * day, now, 0), "shown 13 days ago");
+        eq(false, Rows.away(now - 15 * day, now, 0), "shown 15 days ago");
+        eq(true, Rows.away(now - 15 * day, now, 1), "came back once: four weeks");
+        eq(false, Rows.away(now - 29 * day, now, 1), "came back once, 29 days ago");
+        eq(true, Rows.away(now - 55 * day, now, 2), "came back twice: eight weeks");
+        eq(false, Rows.away(now - 57 * day, now, 9), "eight weeks at most");
+        eq(false, Rows.away(now + day, now, 0), "the clock went back");
 
         eq(true, Rows.good(11, 3.9, now - 400 * day, now, false), "the first 12 cards have no floor");
         eq(false, Rows.good(12, 3.9, now - 400 * day, now, false), "deeper: below 5");

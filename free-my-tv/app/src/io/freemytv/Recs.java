@@ -487,8 +487,10 @@ final class Recs {
     private final Map<String, Integer> depths = new ConcurrentHashMap<>();
     /** A row's next cards, apart from the 6-hour refresh (which can take a minute on `io`). */
     private final ExecutorService rowIo = Ui.background(1);
-    /** Title key → when it was last on screen in a row of the TV (kept a month). Guarded by rowLock. */
+    /** Title key → when it was last on screen in a row of the TV (kept three months). Guarded by rowLock. */
     private final Map<String, Long> shownAt = new HashMap<>();
+    /** Title key → how many times it came back after its rest (Rows.away rests it longer each time). Guarded by rowLock. */
+    private final Map<String, Integer> comebacks = new HashMap<>();
     private boolean shownLoaded;
 
     /**
@@ -577,11 +579,10 @@ final class Recs {
     /** The titles a row may still take: not in `not`, not below the floor, not shown in the last two weeks. Under rowLock. */
     private List<Pick> unseen(Tabs.Tab tab, List<Pick> pool, Set<String> not) {
         long now = System.currentTimeMillis();
-        Set<String> watchlist = Account.watchlist(context);
         List<Pick> out = new ArrayList<>();
         for (Pick p : ordered(tab, pool)) {
             String k = key(p);
-            if (not.contains(k) || low.contains(k) || Rows.away(shownAt.get(k), now, watchlist.contains(k))) continue;
+            if (not.contains(k) || low.contains(k) || Rows.away(shownAt.get(k), now, comebacks.getOrDefault(k, 0))) continue;
             out.add(p);
         }
         return out;
@@ -628,10 +629,11 @@ final class Recs {
             String saved;
             if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { saved = read(in); }
             else saved = cache.getString("shown", "{}");
-            JSONObject o = new JSONObject(saved);
+            JSONObject o = new JSONObject(saved), n = (JSONObject) o.remove("#");   // "#": the comebacks
             for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
                 String k = it.next();
                 shownAt.put(k, o.getLong(k));
+                if (n != null && n.has(k)) comebacks.put(k, n.getInt(k));
             }
         } catch (Exception ignored) {
         }
@@ -648,14 +650,26 @@ final class Recs {
             loadShown();
             long now = System.currentTimeMillis();
             boolean added = false;
-            for (Pick p : visible) added |= shownAt.put(key(p), now) == null;
+            for (Pick p : visible) {
+                Long was = shownAt.put(key(p), now);
+                boolean cameBack = was != null && now - was >= Rows.AWAY;
+                if (cameBack) comebacks.merge(key(p), 1, Integer::sum);
+                added |= was == null || cameBack;
+            }
             if (!added) return;   // the same cards again: their time is written with the next new one
-            JSONObject o = new JSONObject();
+            JSONObject o = new JSONObject(), n = new JSONObject();
             try {
                 for (java.util.Iterator<Map.Entry<String, Long>> it = shownAt.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, Long> e = it.next();
-                    if (now - e.getValue() > 30 * 86_400_000L) it.remove(); else o.put(e.getKey(), e.getValue());
+                    if (now - e.getValue() > 90 * 86_400_000L) {   // past the longest rest (8 weeks)
+                        it.remove();
+                        comebacks.remove(e.getKey());
+                    } else {
+                        o.put(e.getKey(), e.getValue());
+                        if (comebacks.containsKey(e.getKey())) n.put(e.getKey(), comebacks.get(e.getKey()));
+                    }
                 }
+                o.put("#", n);
             } catch (org.json.JSONException ignored) {
             }
             json = o.toString();
@@ -2831,7 +2845,7 @@ final class Recs {
         }
     }
 
-    private static final int SEARCH_MAX = 15, SEARCH_PAGES = 8, THUMBS = 24;
+    private static final int SEARCH_MAX = 15, SEARCH_PAGES = 8, THUMBS = 40;   // a series' page shows 6 episodes and two rows of posters at once
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
     private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
     private final List<Pick> results = new ArrayList<>();   // guarded by itself
@@ -3096,6 +3110,12 @@ final class Recs {
     static final class InfoRows {
         final String collection;
         final List<Pick> parts, more;
+        List<Season> seasons = new ArrayList<>();   // a series': without the specials
+        Pick origin;      // an anime made from another series (AniList's "parent"), as TMDB has it; null: none
+        boolean reedit;   // TMDB says it is that series cut again, not a new story
+        private Pick self;   // the series itself and its names, for its franchise (asked after these rows are in)
+        private String original = "";
+        private boolean anime;
 
         InfoRows(String collection, List<Pick> parts, List<Pick> more) {
             this.collection = collection;
@@ -3130,6 +3150,18 @@ final class Recs {
                 synchronized (related) { related.put(k, r); }
                 AppLog.w("related " + k + ": " + r.parts.size() + " in its collection, " + r.more.size() + " more like it");
                 notifyListeners();
+                if (r.anime && r.self != null) {   // its franchise takes several requests: the rows above don't wait for it
+                    try {
+                        InfoRows f = franchise(r);
+                        if (f != null) {
+                            synchronized (related) { related.put(k, f); }
+                            AppLog.w("franchise of " + k + ": " + f.parts.size() + " series" + (f.origin == null ? "" : ", from “" + f.origin.title + "”"));
+                            notifyListeners();
+                        }
+                    } catch (Exception e) {
+                        AppLog.w("franchise of " + k + ": " + e.getMessage());
+                    }
+                }
             } catch (Exception e) {
                 failed.put("r:" + k, System.currentTimeMillis());
                 AppLog.w("related " + k + ": " + e.getMessage());
@@ -3141,7 +3173,8 @@ final class Recs {
     }
 
     private InfoRows fetchRelated(String kind, int id, String lang) throws Exception {
-        JSONObject o = get("/" + kind + "/" + id + "?language=" + lang() + "&append_to_response=recommendations");
+        boolean tv = kind.equals("tv");
+        JSONObject o = get("/" + kind + "/" + id + "?language=" + lang() + "&append_to_response=recommendations" + (tv ? ",keywords" : ""));
         if (lang.isEmpty()) lang = o.optString("original_language", "");
         Set<Integer> genres = new HashSet<>();
         JSONArray gs = o.optJSONArray("genres");
@@ -3186,7 +3219,371 @@ final class Recs {
         }
         List<Pick> more = new ArrayList<>();
         for (Related.Item it : Related.merge(lang, genres, kept, discover, exclude)) more.add(byId.get(it.id));
-        return new InfoRows(name, parts, more);
+        InfoRows rows = new InfoRows(name, parts, more);
+        if (tv) {
+            JSONArray ss = o.optJSONArray("seasons");
+            for (int i = 0; ss != null && i < ss.length(); i++) {
+                JSONObject se = ss.getJSONObject(i);
+                if (se.optInt("season_number") > 0 && se.optInt("episode_count") > 0) rows.seasons.add(new Season(se.optInt("season_number"), se.optString("name", ""), se.optInt("episode_count"),
+                        se.optString("air_date", "").length() >= 4 && !se.isNull("air_date") ? se.optString("air_date").substring(0, 4) : ""));
+            }
+            rows.self = brief(o, "tv");
+            rows.original = o.optString("original_name", "");
+            rows.anime = genres.contains(16) && "ja".equals(o.optString("original_language"));
+            JSONObject kw = o.optJSONObject("keywords");
+            JSONArray words = kw == null ? null : kw.optJSONArray("results");
+            for (int i = 0; words != null && i < words.length(); i++) {
+                String word = words.getJSONObject(i).optString("name");
+                rows.reedit |= word.equals("edited from tv series") || word.equals("remake");
+            }
+        }
+        return rows;
+    }
+
+    // MARK: - An anime's franchise (TMDB's collections are films only): AniList's relations, each found again on TMDB
+
+    private static final int FRANCHISE_MAX = 12;
+    private static final String ANILIST = "query($s:String){Page(perPage:6){media(search:$s,type:ANIME){...f relations{edges{relationType node{...f relations{edges{relationType node{...f}}}}}}}}}"
+            + " fragment f on Media{id type format title{english romaji} startDate{year}}";
+
+    /** `r` with the franchise's series by date in `parts` and the series it was made from; null: AniList doesn't know it, or it stands alone. */
+    private InfoRows franchise(InfoRows r) throws Exception {
+        Pick self = r.self;
+        JSONObject me = null;
+        for (String name : new String[] {self.title, r.original}) {   // AniList finds "Naruto Shippūden" only by its Japanese name
+            if (me != null || name == null || name.isEmpty()) continue;
+            JSONObject reply = Watching.postJson("https://graphql.anilist.co", new JSONObject().put("query", ANILIST).put("variables", new JSONObject().put("s", name)));
+            JSONObject data = reply.optJSONObject("data"), page = data == null ? null : data.optJSONObject("Page");
+            JSONArray media = page == null ? null : page.optJSONArray("media");
+            for (int i = 0; media != null && i < media.length(); i++) {   // the series of that name and year; else the first series of that name
+                JSONObject m = media.getJSONObject(i);
+                if (!series(m)) continue;
+                JSONObject start = m.optJSONObject("startDate");
+                boolean year = start != null && start.optInt("year") == self.year;
+                if (me == null || year) me = m;
+                if (year) break;
+            }
+        }
+        if (me == null) return null;
+        // Its relations, then theirs: Beerus → Dragon Ball Super, Z, Kai → Dragon Ball, GT. Series only (no films, specials or manga).
+        Map<Integer, JSONObject> nodes = new LinkedHashMap<>();
+        int parent = 0;
+        List<JSONObject> near = edges(me);
+        for (JSONObject e : near) {
+            JSONObject n = e.optJSONObject("node");
+            if (n == null || !series(n) || crossover(e)) continue;
+            nodes.put(n.optInt("id"), n);
+            if (parent == 0 && "PARENT".equals(e.optString("relationType"))) parent = n.optInt("id");
+        }
+        for (JSONObject e : near) {
+            JSONObject n = e.optJSONObject("node");
+            if (n == null || crossover(e)) continue;
+            for (JSONObject e2 : edges(n)) {
+                JSONObject n2 = e2.optJSONObject("node");
+                if (n2 != null && series(n2) && !crossover(e2) && !nodes.containsKey(n2.optInt("id"))) nodes.put(n2.optInt("id"), n2);
+            }
+        }
+        nodes.remove(me.optInt("id"));
+        Map<Integer, Pick> found = new LinkedHashMap<>();
+        found.put(self.id, self);
+        Pick origin = null;
+        int asked = 0;
+        for (JSONObject n : nodes.values()) {
+            if (asked++ >= FRANCHISE_MAX) break;
+            JSONObject title = n.optJSONObject("title");
+            String name = title == null ? "" : title.isNull("english") ? title.optString("romaji", "") : title.optString("english", "");
+            name = name.replaceAll("\\s*\\(\\d{4}\\)$", "");   // AniList tells a remake apart by its year: "Dragon Ball Kai (2014)"
+            if (name.isEmpty()) continue;
+            JSONArray results = get("/search/tv?query=" + URLEncoder.encode(name, "UTF-8") + "&language=" + lang()).optJSONArray("results");
+            JSONObject hit = null;   // the animated Japanese series of exactly that name ("Dragon Ball" finds Dragon Ball Z first), else the first one
+            for (int i = 0; results != null && i < results.length(); i++) {
+                JSONObject o = results.getJSONObject(i);
+                if (!"ja".equals(o.optString("original_language")) || !animated(o)) continue;
+                if (hit == null) hit = o;
+                if (name.equalsIgnoreCase(o.optString("name"))) {
+                    hit = o;
+                    break;
+                }
+            }
+            if (hit == null) continue;
+            Pick p = found.get(hit.optInt("id"));
+            if (p == null) {
+                p = brief(hit, "tv");
+                if (p != null) found.put(p.id, p);
+            }
+            if (p != null && p != self && n.optInt("id") == parent) origin = p;
+        }
+        if (found.size() < 2) return null;
+        List<Pick> parts = new ArrayList<>(found.values());
+        parts.sort((x, y) -> Long.compare(x.releasedAt == 0 ? Long.MAX_VALUE : x.releasedAt, y.releasedAt == 0 ? Long.MAX_VALUE : y.releasedAt));
+        InfoRows out = new InfoRows("", parts, r.more);
+        out.seasons = r.seasons;
+        out.reedit = r.reedit;
+        out.origin = origin;
+        return out;
+    }
+
+    private static boolean series(JSONObject m) {
+        String format = m.optString("format");
+        return "ANIME".equals(m.optString("type")) && (format.equals("TV") || format.equals("ONA"));
+    }
+
+    /** A guest appearance or a loose tie (Dragon Ball → One Piece, Dr. Slump): not its franchise. */
+    private static boolean crossover(JSONObject edge) {
+        String type = edge.optString("relationType");
+        return type.equals("CHARACTER") || type.equals("OTHER");
+    }
+
+    private static List<JSONObject> edges(JSONObject m) {
+        List<JSONObject> out = new ArrayList<>();
+        JSONObject rel = m.optJSONObject("relations");
+        JSONArray a = rel == null ? null : rel.optJSONArray("edges");
+        for (int i = 0; a != null && i < a.length(); i++) if (a.optJSONObject(i) != null) out.add(a.optJSONObject(i));
+        return out;
+    }
+
+    // MARK: - A series' seasons and episodes (the Info page's Episodes row), and which of them you watched
+
+    static final class Season {
+        final int number, count;
+        final String name, year;   // year: when it first aired ("" when TMDB has no date)
+
+        Season(int number, String name, int count, String year) {
+            this.number = number;
+            this.name = name;
+            this.count = count;
+            this.year = year;
+        }
+    }
+
+    static final class Episode {
+        int season, number, runtime;
+        String name = "", overview = "";
+        long airedAt;   // 0: no date yet
+        double score;
+        Pick still;     // carries its picture for thumb(); null without one
+
+        boolean out() {
+            return airedAt > 0 && airedAt <= System.currentTimeMillis();
+        }
+    }
+
+    private static final int SEASONS_KEPT = 12;
+    private final Map<String, List<Episode>> seasons = new LinkedHashMap<String, List<Episode>>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, List<Episode>> e) { return size() > SEASONS_KEPT; }
+    };
+    private final Set<String> seasonPending = new HashSet<>();   // guarded by seasons
+
+    /** A season's episodes if they are in (else null: asked in the background, the listeners hear; a failure waits a minute). */
+    List<Episode> episodes(Pick p, final int season) {
+        if (p == null || p.id <= 0 || Config.TMDB_KEY.trim().isEmpty()) return null;
+        final int id = p.id;
+        final String k = id + ":" + season;
+        synchronized (seasons) {
+            List<Episode> list = seasons.get(k);
+            if (list != null) return list;
+            if (failedLately("e:" + k, IMAGE_WAIT) || !seasonPending.add(k)) return null;
+        }
+        detailIo.execute(() -> {   // not behind the franchise's requests
+            try {
+                JSONArray a = get("/tv/" + id + "/season/" + season + "?language=" + lang()).optJSONArray("episodes");
+                List<Episode> list = new ArrayList<>();
+                for (int i = 0; a != null && i < a.length(); i++) {
+                    JSONObject o = a.getJSONObject(i);
+                    Episode e = new Episode();
+                    e.season = season;
+                    e.number = o.optInt("episode_number");
+                    e.name = o.optString("name", "");
+                    e.overview = o.isNull("overview") ? "" : o.optString("overview", "");
+                    e.airedAt = date(o.optString("air_date", ""));
+                    e.runtime = o.optInt("runtime");
+                    e.score = o.optDouble("vote_average", 0);
+                    String still = o.isNull("still_path") ? "" : o.optString("still_path", "");
+                    if (!still.isEmpty()) {
+                        e.still = new Pick();
+                        e.still.id = o.optInt("id");
+                        e.still.kind = "tv";
+                        e.still.title = e.name;
+                        e.still.backdrop = still;
+                    }
+                    list.add(e);
+                }
+                synchronized (seasons) { seasons.put(k, list); }
+                AppLog.w("episodes of tv:" + k + ": " + list.size());
+                notifyListeners();
+            } catch (Exception e) {
+                failed.put("e:" + k, System.currentTimeMillis());
+                AppLog.w("episodes of tv:" + k + ": " + e.getMessage());
+                notifyListeners();   // the row says it couldn't load them
+            } finally {
+                synchronized (seasons) { seasonPending.remove(k); }
+            }
+        });
+        return null;
+    }
+
+    /** The season couldn't be had just now (asked again after a minute). */
+    boolean episodesFailed(Pick p, int season) {
+        return p != null && failedLately("e:" + p.id + ":" + season, IMAGE_WAIT);
+    }
+
+    // An episode's own link on the title's services, where JustWatch has one (Crunchyroll does; Netflix gives every
+    // episode the series' address, so it is left out: a service counts only when its episodes' links differ).
+    private static final String JW_EPISODES = "query Search($country: Country!, $language: Language!, $q: String!) {"
+            + " popularTitles(country: $country, first: 6, filter: {searchQuery: $q, objectTypes: [SHOW]}) { edges { node { ... on Show {"
+            + " content(country: $country, language: $language) { externalIds { tmdbId } }"
+            + " seasons { content(country: $country, language: $language) { seasonNumber }"
+            + " episodes { content(country: $country, language: $language) { episodeNumber }"
+            + " offers(country: $country, platform: WEB) { monetizationType standardWebURL deeplinkURL(platform: ANDROID_TV) package { clearName } } } } } } } } }";
+    private final Map<Integer, Map<String, String>> episodeLinks = new LinkedHashMap<Integer, Map<String, String>>(8, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Integer, Map<String, String>> e) { return size() > 6; }
+    };
+    private final Set<Integer> episodeLinksPending = new HashSet<>();   // guarded by episodeLinks
+
+    /** "season:episode:service" → that episode's link; null until they are in (the listeners hear) or when they can't be had. */
+    Map<String, String> episodeLinks(final Pick p) {
+        if (p == null || p.id <= 0 || p.pkg == null) return null;
+        final int id = p.id;
+        synchronized (episodeLinks) {
+            Map<String, String> links = episodeLinks.get(id);
+            if (links != null) return links;
+            if (failedLately("j:" + id, 10 * 60_000L) || !episodeLinksPending.add(id)) return null;
+        }
+        detailIo.execute(() -> {
+            try {
+                Map<String, String> links = fetchEpisodeLinks(p);
+                synchronized (episodeLinks) { episodeLinks.put(id, links); }
+                AppLog.w("episode links of tv:" + id + ": " + links.size());
+                notifyListeners();
+            } catch (Exception e) {
+                failed.put("j:" + id, System.currentTimeMillis());
+                AppLog.w("episode links of tv:" + id + ": " + e.getMessage());
+            } finally {
+                synchronized (episodeLinks) { episodeLinksPending.remove(id); }
+            }
+        });
+        return null;
+    }
+
+    private Map<String, String> fetchEpisodeLinks(Pick p) throws IOException, org.json.JSONException {
+        List<String> apps = servicesOf(p);
+        JSONObject body = new JSONObject().put("query", JW_EPISODES)
+                .put("variables", new JSONObject().put("country", REGION).put("language", "en").put("q", p.title));
+        JSONObject res = post(JUSTWATCH, body.toString());
+        if (res.has("errors") && res.getJSONArray("errors").optJSONObject(0).optString("message").contains("complexity")) {
+            // A long-running show (Rick and Morty: 9 seasons) times 6 titles is more than JustWatch answers: the first 2 then
+            res = post(JUSTWATCH, body.put("query", JW_EPISODES.replace("first: 6", "first: 2")).toString());
+        }
+        if (res.has("errors")) throw new IOException("JustWatch: " + res.getJSONArray("errors").optJSONObject(0).optString("message"));
+        JSONObject data = res.optJSONObject("data");
+        JSONObject titles = data == null ? null : data.optJSONObject("popularTitles");
+        JSONArray edges = titles == null ? null : titles.optJSONArray("edges");
+        String netflix = null;   // the series on Netflix, as JustWatch links it
+        Map<String, String> out = new HashMap<>();
+        Map<String, Set<String>> distinct = new HashMap<>();
+        for (int i = 0; edges != null && i < edges.length(); i++) {
+            JSONObject node = edges.getJSONObject(i).optJSONObject("node");
+            JSONObject content = node == null ? null : node.optJSONObject("content");
+            JSONObject ids = content == null ? null : content.optJSONObject("externalIds");
+            if (ids == null || !String.valueOf(ids.opt("tmdbId")).equals(String.valueOf(p.id))) continue;
+            JSONArray seasons = node.optJSONArray("seasons");
+            for (int s = 0; seasons != null && s < seasons.length(); s++) {
+                JSONObject season = seasons.getJSONObject(s), sc = season.optJSONObject("content");
+                JSONArray episodes = season.optJSONArray("episodes");
+                for (int e = 0; sc != null && episodes != null && e < episodes.length(); e++) {
+                    JSONObject episode = episodes.getJSONObject(e), ec = episode.optJSONObject("content");
+                    JSONArray offers = episode.optJSONArray("offers");
+                    for (int j = 0; ec != null && offers != null && j < offers.length(); j++) {
+                        JSONObject o = offers.getJSONObject(j);
+                        String type = o.optString("monetizationType");
+                        if (!type.equals("FLATRATE") && !type.equals("ADS") && !type.equals("FREE")) continue;
+                        JSONObject pack = o.optJSONObject("package");
+                        String app = serviceOf(pack == null ? "" : pack.optString("clearName"), apps);
+                        if (app == null) continue;
+                        String intent = o.optString("deeplinkURL"), url = o.optString("standardWebURL");
+                        String link = intent.startsWith("intent:") ? intent : url.startsWith("https://") ? url : null;   // the intent beats a web address
+                        if (link == null) continue;
+                        String k = sc.optInt("seasonNumber") + ":" + ec.optInt("episodeNumber") + ":" + app;
+                        if (out.containsKey(k) && !link.startsWith("intent:")) continue;
+                        out.put(k, link);
+                        if (app.equals("netflix")) netflix = link;
+                        Set<String> seen = distinct.get(app);
+                        if (seen == null) distinct.put(app, seen = new HashSet<>());
+                        seen.add(link);
+                    }
+                }
+            }
+            break;
+        }
+        for (java.util.Iterator<Map.Entry<String, String>> it = out.entrySet().iterator(); it.hasNext(); ) {   // one link for every episode: the series' page
+            String k = it.next().getKey(), app = k.substring(k.lastIndexOf(':') + 1);
+            if (distinct.get(app).size() < 2) it.remove();
+        }
+        java.util.regex.Matcher id = netflix == null ? null : NETFLIX_ID.matcher(netflix);
+        if (id != null && id.find()) {   // Netflix: one address for every episode on JustWatch; its own page has each one's id
+            try {
+                for (Map.Entry<String, String> e : Titles.netflixEpisodes(page("https://www.netflix.com/title/" + id.group(1))).entrySet()) {
+                    out.put(e.getKey() + ":netflix", netflix.substring(0, id.start()) + "netflix.com/watch/" + e.getValue() + netflix.substring(id.end()));
+                }
+            } catch (Exception e) {
+                AppLog.w("episodes of tv:" + p.id + " on Netflix: " + e);
+            }
+        }
+        return out;
+    }
+
+    private static final java.util.regex.Pattern NETFLIX_ID = java.util.regex.Pattern.compile("netflix\\.com/(?:watch|title)/(\\d+)");
+
+    /** A web page as a browser gets it. */
+    private static String page(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(15000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
+        c.setRequestProperty("Accept-Language", "en");
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            return read(c.getInputStream());
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private Episodes watched;   // guarded by rowLock
+
+    private File watchedFile() {
+        return new File(new File(context.getFilesDir(), "recs"), "episodes.txt");
+    }
+
+    /** The episodes you watched (read once, a small file). After changing it: watchedChanged(). */
+    Episodes watched() {
+        synchronized (rowLock) {
+            if (watched == null) {
+                String text = "";
+                File f = watchedFile();
+                if (f.exists()) try (FileInputStream in = new FileInputStream(f)) { text = read(in); } catch (IOException ignored) { }
+                watched = Episodes.parse(text);
+            }
+            return watched;
+        }
+    }
+
+    void watchedChanged() {
+        final String text = watched().text();
+        rowIo.execute(() -> {
+            File f = watchedFile(), part = new File(f.getPath() + ".part");
+            //noinspection ResultOfMethodCallIgnored
+            f.getParentFile().mkdirs();
+            try (FileOutputStream out = new FileOutputStream(part)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                AppLog.w("episodes watched: not saved: " + e.getMessage());
+                return;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            part.renameTo(f);
+            Backup.changed(context);
+        });
     }
 
     /** A results page as Related's items; each one's Pick into `byId`. */
