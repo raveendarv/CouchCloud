@@ -3119,7 +3119,6 @@ final class Recs {
         searching = true;
         searchIo.execute(() -> {
             try {
-                if (seq != searchSeq) return;   // more letters came while it waited
                 look(q, seq, typing, searchKind, searchLang, searchGenres);
             } catch (Exception e) {
                 if (seq == searchSeq) searchError = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -3135,7 +3134,7 @@ final class Recs {
 
     /** One search with these filters; with nothing left by them, once more without (searchWide says so). */
     private void look(final String q, final int seq, boolean typing, final String onlyKind, final String onlyLang, final String onlyGenres) throws Exception {
-        if (seq != searchSeq) return;
+        if (seq != searchSeq) return;   // more letters came while it waited
         // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
         // every unknown "Aya"), so up to 8 pages of each kind are ranked here: as many as TMDB has (a whole
         // name has one), and two for a letter or two.
