@@ -479,7 +479,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private Paint sQuery, sHint, sPill;
     private TextPaint sMeta, sTitle;
     private final Runnable runSearch = new Runnable() {
-        @Override public void run() { recs.search(field.getText().toString()); }
+        @Override public void run() { recs.search(field.getText().toString(), true); }
     };
     private final Matrix shaderMatrix = new Matrix();
     private final List<HomeApps.Item> lightButtons = new ArrayList<>();
@@ -8451,6 +8451,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         else if (!recs.searchError().isEmpty()) status = Ui.trf("Couldn't search now: {error}", "error", recs.searchError());
         else if (results.isEmpty() && !recs.searchQuery().isEmpty() && recs.searchQuery().equals(query.trim())) status = Ui.trf("Nothing found for “{query}”", "query", query.trim());
         else if (query.trim().isEmpty()) status = Ui.tr("Type the name, or press the mic and say it.");
+        if (status == null && !results.isEmpty() && !suggesting() && recs.searchWide()) status = Ui.tr("Nothing with your filters. These are the results without them.");
+        if (status == null && !results.isEmpty() && !suggesting() && !recs.searchMeant().isEmpty()) status = Ui.trf("Showing results for “{query}”", "query", recs.searchMeant());
         if (status == null && !results.isEmpty() && !suggesting()) status = Ui.plural("plural|one:{n} result|other:{n} results", results.size());
         if (status != null) {   // over the grid's left edge, under the drop-downs
             fitPaint.set(gridLabel);

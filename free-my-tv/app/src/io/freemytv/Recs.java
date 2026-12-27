@@ -79,6 +79,7 @@ final class Recs {
         long releasedAt;
         double rank;   // a search result's place (Titles.searchRank); not saved
         boolean named;   // its name (or its person's) fits the words searched
+        int votes;      // TMDB's count of votes, as a search found it; not saved
         /** TMDB's user score (vote_average, 0 to 10; 0 = none yet) and its text for the card ("7.8", by its logo; made once). */
         double score;
         String scoreText = "";
@@ -2861,11 +2862,13 @@ final class Recs {
 
     /** As TMDB answers it, whoever is at the TV: only for get() and Kids. */
     JSONObject ask(String path) throws IOException, org.json.JSONException {
-        // Some evenings this home line's TMDB connections are reset halfway: one more try before giving up.
-        try {
-            return getOnce(path);
-        } catch (java.net.SocketException | javax.net.ssl.SSLException e) {
-            return getOnce(path);
+        // Some evenings a third to a half of this home line's TMDB connections are reset (at once, not after a wait): five tries.
+        for (int tries = 1; ; tries++) {
+            try {
+                return getOnce(path);
+            } catch (java.net.SocketException | javax.net.ssl.SSLException e) {
+                if (tries == 5) throw e;
+            }
         }
     }
 
@@ -3074,7 +3077,16 @@ final class Recs {
     private final Set<String> thumbPending = new HashSet<>();   // guarded by thumbs
     private volatile int searchSeq;
     private volatile boolean searching;
-    private volatile String searchQuery = "", searchError = "", resultsQuery = "";
+    private volatile String searchQuery = "", searchError = "", resultsQuery = "", searchMeant = "";
+    private volatile boolean searchWide;
+    private static final int KNOWN_VOTES = 30, TYPING_PAUSE_MS = 1200;
+    private final Object searchQuiet = new Object();
+    private final Map<String, JSONObject> searchAnswers = new LinkedHashMap<String, JSONObject>(32, 0.75f, true) {   // guarded by itself
+        @Override protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) { return size() > 60; }
+    };
+    private final Map<String, Pick> searchDetailed = new LinkedHashMap<String, Pick>(32, 0.75f, true) {   // only on searchIo
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Pick> eldest) { return size() > 60; }
+    };
     /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
     volatile String searchKind = "", searchLang = "", searchGenres = "";   // genres: several, comma separated (Genres.ALL)
 
@@ -3085,12 +3097,22 @@ final class Recs {
      * the previous one's remaining steps.
      */
     void search(String query) {
+        search(query, false);
+    }
+
+    /** `typing`: the words may not be whole yet, so what costs requests per result (the details, the links) waits for a pause. */
+    void search(String query, boolean typing) {
         final String q = query.trim();
         final int seq = ++searchSeq;
+        synchronized (searchQuiet) { searchQuiet.notifyAll(); }   // the search before this one stops waiting for a pause
         searchQuery = q;
         searchError = "";
+        searchMeant = "";
+        searchWide = false;
         if (q.isEmpty()) {   // nothing typed: what is popular among the tabs' titles, for the filters chosen
             searching = false;
+            synchronized (searchAnswers) { searchAnswers.clear(); }   // the page was opened or cleared: the next words are asked afresh
+            searchIo.execute(searchDetailed::clear);
             publish(popular(), "");
             return;
         }
@@ -3098,90 +3120,7 @@ final class Recs {
         searchIo.execute(() -> {
             try {
                 if (seq != searchSeq) return;   // more letters came while it waited
-                final String onlyKind = searchKind, onlyLang = searchLang, onlyGenres = searchGenres;
-                // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
-                // every unknown "Aya"), so 8 pages of each kind are read at once and ranked here.
-                String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
-                List<Future<JSONObject>> pages = askPages(q, kinds, SEARCH_PAGES);
-                Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
-                Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(() -> byKeyword(q, kinds, onlyLang, onlyGenres));
-                Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
-                Map<String, Pick> found = new LinkedHashMap<>();
-                Exception failed = null;
-                int answered = 0;
-                // The first page of each kind shows at once; the rest (two round trips later) puts the list in its final order.
-                for (int pass = 0; pass < 2; pass++) {
-                    for (int n = 0; n < pages.size(); n++) {
-                        if ((n % SEARCH_PAGES == 0) != (pass == 0)) continue;
-                        try {
-                            take(pages.get(n).get().getJSONArray("results"), kinds[n / SEARCH_PAGES], q, null, onlyKind, onlyLang, onlyGenres, yours, found);
-                            answered++;
-                        } catch (Exception e) {   // a page lost: the others still count
-                            failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
-                        }
-                    }
-                    if (seq != searchSeq) return;
-                    if (pass == 0 && !found.isEmpty()) publish(best(found), q);
-                }
-                if (answered == 0 && failed != null) throw failed;
-                if (person != null) {   // an actor's or a director's name: their best known titles
-                    try {
-                        JSONObject who = person.get();
-                        if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
-                    } catch (Exception e) {
-                        AppLog.w("search by person “" + q + "”: " + e.getMessage());
-                    }
-                }
-                if (theme != null) {   // a theme TMDB tags titles with ("bank robbery", "slice of life"): its best known ones
-                    try {
-                        JSONObject what = theme.get();
-                        if (what != null) {
-                            String name = what.getString("name");
-                            Map<String, Pick> themed = new LinkedHashMap<>();
-                            take(what.getJSONArray("results"), null, name, name, onlyKind, onlyLang, onlyGenres, yours, themed);
-                            for (Pick p : themed.values()) {
-                                p.rank -= 3 * (Titles.fit(name, name) - 1);   // as a title with the words in its name: one named so, or starting so, stays ahead
-                                p.named = false;
-                                Pick had = found.get(key(p));
-                                if (had == null || had.rank < p.rank) found.put(key(p), p);
-                            }
-                            AppLog.w("search by theme “" + name + "”: " + themed.size());
-                        }
-                    } catch (Exception e) {
-                        AppLog.w("search by theme “" + q + "”: " + e.getMessage());
-                    }
-                }
-                String looser = Titles.looser(q);
-                boolean fits = false;
-                for (Pick p : found.values()) fits |= p.named;
-                if (!fits && !looser.equals(q.toLowerCase(Locale.ROOT))) {   // nothing is named so: the plainer spelling (Ayyan → Ayan)
-                    List<Future<JSONObject>> again = askPages(looser, kinds, 2);
-                    for (int n = 0; n < again.size(); n++) {
-                        try {
-                            take(again.get(n).get().getJSONArray("results"), kinds[n / 2], looser, null, onlyKind, onlyLang, onlyGenres, yours, found);
-                        } catch (Exception e) {
-                            AppLog.w("search “" + looser + "”: " + e.getMessage());
-                        }
-                    }
-                }
-                if (seq != searchSeq) return;
-                List<Pick> list = best(found);
-                publish(list, q);
-                int asked = 0;
-                for (Pick p : list) {
-                    if (seq != searchSeq) return;
-                    try {
-                        fetchDetails(p);
-                        p.verdict = Account.verdict(context, key(p));
-                        // The first few results TMDB has no service for ask JustWatch too (0.8 s each: not all fifteen).
-                        if (p.pkg != null || (noService(p) && asked++ < 5)) findLink(p);
-                    } catch (Exception e) {
-                        AppLog.w("search details “" + p.title + "”: " + e.getMessage());
-                    }
-                    if (seq != searchSeq) return;
-                    notifyListeners();   // its details are in; the order stays (Stremio plays what no app has)
-                }
-                AppLog.w("search “" + q + "”: " + list.size() + " of " + found.size() + " shown");
+                look(q, seq, typing, searchKind, searchLang, searchGenres);
             } catch (Exception e) {
                 if (seq == searchSeq) searchError = e.getMessage() == null ? e.toString() : e.getMessage();
                 AppLog.w("search: " + e.getMessage());
@@ -3194,15 +3133,200 @@ final class Recs {
         });
     }
 
-    private List<Future<JSONObject>> askPages(String q, String[] kinds, int count) throws IOException {
-        List<Future<JSONObject>> out = new ArrayList<>();
-        for (String kind : kinds) {
-            for (int page = 1; page <= count; page++) {
-                final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
-                out.add(searchPages.submit(() -> get(path)));
+    /** One search with these filters; with nothing left by them, once more without (searchWide says so). */
+    private void look(final String q, final int seq, boolean typing, final String onlyKind, final String onlyLang, final String onlyGenres) throws Exception {
+        if (seq != searchSeq) return;
+        // TMDB's search puts a known title far down while its name is half typed ("aya": Ayan on page 6, behind
+        // every unknown "Aya"), so up to 8 pages of each kind are ranked here: as many as TMDB has (a whole
+        // name has one), and two for a letter or two.
+        String[] kinds = onlyKind.isEmpty() ? new String[] {"movie", "tv"} : new String[] {onlyKind};
+        int deep = q.length() < 3 ? Math.min(2, SEARCH_PAGES) : SEARCH_PAGES;
+        List<Future<JSONObject>> pages = new ArrayList<>();
+        List<String> pageKinds = new ArrayList<>(Arrays.asList(kinds));
+        for (String kind : kinds) pages.add(askPage(q, kind, 1));
+        Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
+        Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(() -> byKeyword(q, kinds, onlyLang, onlyGenres));
+        Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
+        Map<String, Pick> found = new LinkedHashMap<>();
+        Exception failed = null;
+        // The first page of each kind shows at once; the rest (a round trip later) puts the list in its final order.
+        for (int n = 0; n < pages.size(); n++) {
+            try {
+                JSONObject o = pages.get(n).get();
+                take(o.getJSONArray("results"), pageKinds.get(n), q, null, onlyKind, onlyLang, onlyGenres, yours, found);
+                for (int page = 2; n < kinds.length && page <= Math.min(deep, o.optInt("total_pages", 1)); page++) {
+                    pages.add(askPage(q, kinds[n], page));
+                    pageKinds.add(kinds[n]);
+                }
+            } catch (Exception e) {   // a page lost: the others still count
+                failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+            }
+            if (n == kinds.length - 1) {
+                if (seq != searchSeq) return;
+                if (!found.isEmpty()) publish(best(found), q);
             }
         }
-        return out;
+        if (seq != searchSeq) return;
+        if (person != null) {   // an actor's or a director's name: their best known titles
+            try {
+                JSONObject who = person.get();
+                if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
+            } catch (Exception e) {
+                AppLog.w("search by person “" + q + "”: " + e.getMessage());
+            }
+        }
+        if (theme != null) {   // a theme TMDB tags titles with ("bank robbery", "slice of life"): its best known ones
+            try {
+                JSONObject what = theme.get();
+                if (what != null) {
+                    String name = what.getString("name");
+                    Map<String, Pick> themed = new LinkedHashMap<>();
+                    take(what.getJSONArray("results"), null, name, name, onlyKind, onlyLang, onlyGenres, yours, themed);
+                    for (Pick p : themed.values()) {
+                        p.rank -= 3 * (Titles.fit(name, name) - 1);   // as a title with the words in its name: one named so, or starting so, stays ahead
+                        p.named = false;
+                        Pick had = found.get(key(p));
+                        if (had == null || had.rank < p.rank) found.put(key(p), p);
+                    }
+                    AppLog.w("search by theme “" + name + "”: " + themed.size());
+                }
+            } catch (Exception e) {
+                AppLog.w("search by theme “" + q + "”: " + e.getMessage());
+            }
+        }
+        String looser = Titles.looser(q);
+        boolean fits = false;
+        for (Pick p : found.values()) fits |= p.named;
+        if (!fits && !looser.equals(q.toLowerCase(Locale.ROOT))) {   // nothing is named so: the plainer spelling (Ayyan → Ayan)
+            List<Future<JSONObject>> again = new ArrayList<>();
+            for (String kind : kinds) again.add(askPage(looser, kind, 1));
+            for (int n = 0; n < again.size(); n++) {
+                try {
+                    take(again.get(n).get().getJSONArray("results"), kinds[n], looser, null, onlyKind, onlyLang, onlyGenres, yours, found);
+                } catch (Exception e) {
+                    AppLog.w("search “" + looser + "”: " + e.getMessage());
+                }
+            }
+            for (Pick p : found.values()) fits |= p.named;
+        }
+        if (seq != searchSeq) return;
+        boolean paused = !typing;   // while typing, what follows waits once for a pause
+        // Nothing well known is named so (nothing at all, or an unknown film that happens to be): a slip, maybe.
+        boolean known = false;
+        for (Pick p : found.values()) known |= p.named && p.votes >= KNOWN_VOTES;
+        if (!known && q.length() >= 4) {
+            if (!paused && !found.isEmpty()) {   // with nothing to show there is nothing to wait for
+                publish(best(found), q);
+                if (!quiet(seq)) return;
+                paused = true;
+            }
+            try {
+                String meant = nearly(q, onlyKind, onlyLang, onlyGenres, yours, found);
+                if (!fits && meant != null && !found.isEmpty()) searchMeant = meant;
+            } catch (Exception e) {
+                AppLog.w("search near “" + q + "”: " + e.getMessage());
+            }
+        }
+        if (seq != searchSeq) return;
+        if (found.isEmpty() && failed != null) throw failed;   // the lost page may have had it: not "Nothing found"
+        if (found.isEmpty() && !(onlyKind + onlyLang + onlyGenres).isEmpty()) {   // the filters hide it, maybe (a Telugu film, with Tamil chosen)
+            searchWide = true;   // said only over results: with none either way it is "Nothing found"
+            look(q, seq, typing, "", "", "");
+            return;
+        }
+        List<Pick> list = best(found);
+        for (int i = 0; i < list.size(); i++) {   // a result of the words before these keeps its details
+            Pick p = list.get(i), had = searchDetailed.get(key(p));
+            if (had == null) continue;
+            had.rank = p.rank;
+            had.named = p.named;
+            list.set(i, had);
+        }
+        publish(list, q);
+        if (!paused && !quiet(seq)) return;
+        int asked = 0;
+        for (Pick p : list) {
+            if (seq != searchSeq) return;
+            p.verdict = Account.verdict(context, key(p));
+            if (searchDetailed.containsKey(key(p))) continue;
+            try {
+                fetchDetails(p);
+                // The first few results TMDB has no service for ask JustWatch too (0.8 s each: not all fifteen).
+                if (p.pkg != null || (noService(p) && asked++ < 5)) findLink(p);
+                searchDetailed.put(key(p), p);
+            } catch (Exception e) {
+                AppLog.w("search details “" + p.title + "”: " + e.getMessage());
+            }
+            if (seq != searchSeq) return;
+            notifyListeners();   // its details are in; the order stays (Stremio plays what no app has)
+        }
+        AppLog.w("search “" + q + "”: " + list.size() + " of " + found.size() + " shown" + (searchMeant.isEmpty() ? "" : ", meant “" + searchMeant + "”"));
+    }
+
+    private Future<JSONObject> askPage(String q, String kind, int page) throws IOException {
+        final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
+        return searchPages.submit(() -> searchGet(path));
+    }
+
+    /** A search's answer (TMDB's by its path, another service's by its address), asked once while the Search page is used. */
+    private JSONObject searchGet(String path) throws IOException, org.json.JSONException {
+        synchronized (searchAnswers) {
+            JSONObject o = searchAnswers.get(path);
+            if (o != null) return o;
+        }
+        JSONObject o = path.startsWith("https://") ? new JSONObject(page(path)) : get(path);
+        synchronized (searchAnswers) { searchAnswers.put(path, o); }
+        return o;
+    }
+
+    /** Waits for a pause in the typing; false when another search began meanwhile. */
+    private boolean quiet(int seq) throws InterruptedException {
+        long until = System.currentTimeMillis() + TYPING_PAUSE_MS;
+        synchronized (searchQuiet) {
+            for (long left = TYPING_PAUSE_MS; seq == searchSeq && left > 0; left = until - System.currentTimeMillis()) searchQuiet.wait(left);
+        }
+        return seq == searchSeq;
+    }
+
+    private static final String IMDB_SUGGEST = "https://v3.sg.media-imdb.com/suggestion/x/";
+    private static final int NEAR_MAX = 3;
+
+    /**
+     * The titles named nearly as the words (a letter wrong or missing, a space too many or too few), which TMDB's search
+     * never finds: the suggestions of IMDb's search box, which forgives those, each then asked of TMDB by its IMDb id.
+     * Into `found`, placed as a title whose name starts with the words. Returns the nearest one's name, or null.
+     */
+    private String nearly(String q, String onlyKind, String onlyLang, String onlyGenres, Set<String> yours, Map<String, Pick> found) throws IOException, org.json.JSONException {
+        JSONArray all = searchGet(IMDB_SUGGEST + URLEncoder.encode(Titles.plain(q).replace(' ', '_'), "UTF-8") + ".json").optJSONArray("d");
+        String meant = null;
+        int asked = 0;
+        for (int i = 0; all != null && i < all.length() && asked < NEAR_MAX; i++) {
+            JSONObject o = all.getJSONObject(i);
+            String id = o.optString("id"), name = o.optString("l"), type = o.optString("qid");
+            if (!id.startsWith("tt") || !Arrays.asList("movie", "tvSeries", "tvMiniSeries", "tvMovie").contains(type) || !Titles.near(q, name)) continue;
+            if (meant == null) meant = name;
+            boolean have = false;
+            for (Pick p : found.values()) have |= Titles.fit(name, p.title) >= 2.5;
+            if (have) continue;
+            asked++;
+            JSONObject there = searchGet("/find/" + id + "?external_source=imdb_id&language=" + lang());
+            JSONArray both = new JSONArray();
+            for (String list : new String[] {"movie_results", "tv_results"}) {
+                JSONArray a = there.optJSONArray(list);
+                for (int j = 0; a != null && j < a.length(); j++) {
+                    JSONObject t = a.getJSONObject(j);
+                    if (Kids.check(this, t.optString("media_type") + ":" + t.optInt("id"))) both.put(t);
+                }
+            }
+            Map<String, Pick> near = new LinkedHashMap<>();
+            take(both, null, name, name, onlyKind, onlyLang, onlyGenres, yours, near);
+            for (Pick p : near.values()) {
+                p.rank -= 3 * (Titles.fit(name, name) - 2);   // as a title that starts with the words: one named exactly so stays ahead
+                Pick had = found.get(key(p));
+                if (had == null || had.rank < p.rank) found.put(key(p), p);
+            }
+        }
+        return meant;
     }
 
     /**
@@ -3232,6 +3356,7 @@ final class Recs {
             p.poster = poster.isEmpty() || "null".equals(poster) ? null : poster;
             p.lang = o.optString("original_language", "");
             p.popularity = o.optDouble("popularity", 0);
+            p.votes = o.optInt("vote_count");
             p.setScore(o.optDouble("vote_average", 0));
             p.releasedAt = date(o.optString(kind.equals("movie") ? "release_date" : "first_air_date"));
             String original = o.optString(kind.equals("movie") ? "original_title" : "original_name");
@@ -3250,7 +3375,7 @@ final class Recs {
      * (a director's films, an actor's leading roles), or null. From 4 letters on: "vik" is somebody's whole first name.
      */
     private JSONObject byPerson(String q) throws IOException, org.json.JSONException {
-        JSONArray people = get("/search/person?query=" + URLEncoder.encode(q, "UTF-8") + "&include_adult=false&page=1").getJSONArray("results");
+        JSONArray people = searchGet("/search/person?query=" + URLEncoder.encode(q, "UTF-8") + "&include_adult=false&page=1").getJSONArray("results");
         JSONObject who = null;
         for (int i = 0; i < people.length(); i++) {
             JSONObject o = people.getJSONObject(i);
@@ -3281,7 +3406,7 @@ final class Recs {
      * results: its 9 most voted titles of `kinds`, each with its media_type}, or null. The filters go to TMDB, so the 9 are of them.
      */
     private JSONObject byKeyword(String q, String[] kinds, String onlyLang, String onlyGenres) throws IOException, org.json.JSONException {
-        JSONArray keywords = get("/search/keyword?query=" + URLEncoder.encode(q, "UTF-8") + "&page=1").getJSONArray("results");
+        JSONArray keywords = searchGet("/search/keyword?query=" + URLEncoder.encode(q, "UTF-8") + "&page=1").getJSONArray("results");
         JSONObject what = null;
         for (int i = 0; i < keywords.length(); i++) {
             JSONObject o = keywords.getJSONObject(i);
@@ -3381,6 +3506,10 @@ final class Recs {
     String searchQuery() { return searchQuery; }
     boolean searching() { return searching; }
     String searchError() { return searchError; }
+    /** The name the results are for, when nothing is named as the words were typed ("Vrishakarma": "Vrushakarma"); else "". */
+    String searchMeant() { return searchMeant; }
+    /** The filters left nothing: the results are the ones without them. */
+    boolean searchWide() { return searchWide; }
 
     // MARK: - The Info page's rows under its tiles: the film's collection, and more like it
 

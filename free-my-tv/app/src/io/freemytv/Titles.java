@@ -141,8 +141,35 @@ final class Titles {
         return query.trim().toLowerCase(java.util.Locale.ROOT).replace("ck", "k").replace("ee", "i").replace("oo", "u").replaceAll("(.)\\1+", "$1");
     }
 
+    /**
+     * The name is the words but for a slip: a letter wrong, missing or too many (one, and one more from 9 letters on, every
+     * 5), spaces and a leading "the" aside. The words may stop before the name does ("ponniyan selvan": "Ponniyin Selvan: Part Two").
+     */
+    static boolean near(String query, String name) {
+        String q = squeezed(query), n = squeezed(name);
+        if (q.length() < 4 || n.isEmpty()) return false;
+        int[] row = new int[n.length() + 1], next = new int[n.length() + 1];
+        for (int j = 0; j <= n.length(); j++) row[j] = j;
+        for (int i = 1; i <= q.length(); i++) {   // the edit distance from the words to each start of the name
+            next[0] = i;
+            for (int j = 1; j <= n.length(); j++) {
+                next[j] = Math.min(Math.min(next[j - 1], row[j]) + 1, row[j - 1] + (q.charAt(i - 1) == n.charAt(j - 1) ? 0 : 1));
+            }
+            int[] t = row;
+            row = next;
+            next = t;
+        }
+        int slips = q.length();
+        for (int j = 0; j <= n.length(); j++) slips = Math.min(slips, row[j]);
+        return slips <= Math.max(1, (q.length() + 1) / 5);
+    }
+
+    private static String squeezed(String s) {
+        return plain(s).replaceFirst("^(the|an|a) ", "").replace(" ", "");
+    }
+
     /** Lower case, anything but letters and digits a space ("Spider-Man" has a word "man"). */
-    private static String plain(String s) {
+    static String plain(String s) {
         return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
     }
 

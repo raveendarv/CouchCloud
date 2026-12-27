@@ -61,6 +61,11 @@ public class TitlesTest {
         eq("ayan", Titles.looser("Ayyan"), "a doubled letter");
         eq("vikram", Titles.looser("vickram"), "ck");
         eq("jailer", Titles.looser("jailer"), "nothing to change");
+        eq(true, Titles.near("Vrishakarma", "Vrushakarma") && Titles.near("Vrusha Karma", "Vrushakarma") && Titles.near("vrushkarma", "Vrushakarma"), "a letter wrong, a space too many, a letter missing");
+        eq(true, Titles.near("darkknight", "The Dark Knight") && Titles.near("dark night rises", "The Dark Knight Rises") && Titles.near("thuglife", "Thug Life"), "spaces and a leading the aside");
+        eq(true, Titles.near("ponniyan selvan", "Ponniyin Selvan: Part Two") && Titles.near("lucky baskar", "Lucky Baskhar 2") && Titles.near("maharajah", "Maharaja"), "the words stop before the name does, or after");
+        eq(true, Titles.near("money hiest", "Money Heist") && Titles.near("kangua", "Kanguva") && Titles.near("avesham", "Aavesham"), "two slips in a long name, one in a short one");
+        eq(false, Titles.near("vrusha karma", "Dharmarakshak Ahilyadevi Holkar ek yug") || Titles.near("kangua", "Kantara") || Titles.near("leo", "Lea") || Titles.near("jailer", "Jawan"), "another name, or too few letters to tell");
         eq(true, Titles.fit("lokesh", "Lokesh Kanagaraj") >= 1 && Titles.fit("kanagaraj", "Lokesh Kanagaraj") >= 1 && Titles.fit("kesh", "Lokesh Kanagaraj") < 1, "a person's first or last name");
         if (failures > 0) {
             System.out.println(failures + " failed");
