@@ -76,7 +76,9 @@ final class RemoteKeys {
                     : launchIntent(c.getPackageManager(), pkg);
             if (!pkg.equals(HomeMode.PKG) && !People.now(c).now().mayOpen(pkg)) intent = null;   // a kids' profile: the button does nothing
             AppLog.w("remote key " + e.getKeyCode() + " -> " + pkg + (intent == null ? " (not installed, or not for this profile)" : ""));
-            if (intent != null) c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            // As a home screen opens an app: one already open on a title we linked (Stremio) comes back as it is; without the
+            // second flag Android puts another copy of its screen on top.
+            if (intent != null) c.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
         }
         return true;
     }
