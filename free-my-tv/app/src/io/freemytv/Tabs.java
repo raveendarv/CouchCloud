@@ -18,7 +18,8 @@ final class Tabs {
         final boolean other;            // movies and series just out and coming, per language (Recs.fetchOther)
         final boolean watchlist;
         final boolean library;          // your own Jellyfin's newest (MY_LIBRARY)
-        final boolean torrents;         // 1TamilMV's newest, through your Radarr (TORRENTS)
+        final boolean torrents;         // a site's newest films: 1TamilMV's through your Radarr (TORRENTS), YTS's own list (YTS)
+        final boolean favorites;        // what you hearted or rated as watched (FAVORITES)
         final boolean language;         // one language's movies and series
 
         Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, boolean watchlist, String... languages) {
@@ -30,7 +31,8 @@ final class Tabs {
             this.other = other;
             this.watchlist = watchlist;
             this.library = id.equals("library");
-            this.torrents = id.equals("tmv");
+            this.torrents = id.equals("tmv") || id.equals("yts");
+            this.favorites = id.equals("fav");
             this.languages = languages;
             this.language = !pan && !other && languages.length == 1;
         }
@@ -39,7 +41,7 @@ final class Tabs {
                 : pan ? Ui.tr("Pan-India") : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
 
         /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
-        boolean own() { return watchlist || library || torrents; }
+        boolean own() { return watchlist || library || torrents || favorites; }
 
         String[] kinds() {
             return kind == null ? new String[] {"movie", "tv"} : new String[] {kind};
@@ -49,7 +51,9 @@ final class Tabs {
     private static final Tab TRENDING = new Tab("trending", "Trending", null, false, true, false, false),
             MY_LIST = new Tab("mylist", "My list", null, false, false, false, true);
     static final Tab MY_LIBRARY = new Tab("library", "My library", null, false, false, false, false);   // not a tab on screen: the list MY_LIST shows beside the watchlist
-    static final Tab TORRENTS = new Tab("tmv", "TamilRock", null, false, false, false, false);   // not a tab on screen: the list New & upcoming shows as "TamilRock"
+    static final Tab TORRENTS = new Tab("tmv", "TamilRockz", null, false, false, false, false);   // not a tab on screen: the list New & upcoming shows as "TamilRockz"
+    static final Tab YTS = new Tab("yts", "YTS", null, false, false, false, false);   // not a tab on screen: the list New & upcoming shows as "YTS"
+    static final Tab FAVORITES = new Tab("fav", "Favorites", null, false, false, false, false);   // not a tab on screen: the list My list shows as "Favorites"
     /** Trending, then by language (movies and series: Recs.tabKind), then what the TV's apps lack. */
     private static final Tab[] FIRST = {
         TRENDING, language("ta"), language("en"), pan(Languages.PAN),
@@ -128,6 +132,7 @@ final class Tabs {
     static Tab byId(String id) {
         if (id.equals(MY_LIBRARY.id)) return MY_LIBRARY;
         if (id.equals(TORRENTS.id)) return TORRENTS;
+        if (id.equals(YTS.id)) return YTS;
         for (Tab t : all()) if (t.id.equals(id)) return t;
         return null;
     }
@@ -151,9 +156,11 @@ final class Tabs {
         List<Tab> out = enabled();
         int at = out.indexOf(MY_LIST);
         if (at >= 0 && JellyfinUser.on()) out.add(at + 1, MY_LIBRARY);
+        if (at >= 0) out.add(at + 1, FAVORITES);
         for (int i = 0; i < out.size(); i++) {
             if (out.get(i).other && Recs.radarrSetUp()) {
                 out.add(i + 1, TORRENTS);
+                out.add(i + 2, YTS);
                 break;
             }
         }

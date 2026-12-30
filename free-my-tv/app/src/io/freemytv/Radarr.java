@@ -109,6 +109,22 @@ final class Radarr {
         return r;
     }
 
+    /** Prowlarr's search of its indexer named like `site` for a word: Radarr can only search for a film of its library. */
+    static Result find(String base, String key, String site, String word) {
+        Result r = new Result();
+        try {
+            String b = trim(base);
+            int id = Releases.indexerId(call(b, key, "GET", "/api/v1/indexer", null, READ, null), site);
+            if (id < 0) throw new Failure(NOT_SET_UP, "");
+            r.rows = Releases.parse(call(b, key, "GET", "/api/v1/search?type=search&limit=1000&indexerIds=" + id + "&query=" + word, null, SEARCH, null), 1000, true);
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
     static Result grab(String base, String key, String guid, int indexerId) {
         Result r = new Result();
         try {

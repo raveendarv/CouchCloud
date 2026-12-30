@@ -32,6 +32,8 @@ final class Keys {
     static String stremio() { return get("stremio_auth_key", People.first() ? Config.STREMIO_AUTH_KEY : ""); }
     static String radarrUrl() { return get("radarr_url", Config.RADARR_URL); }
     static String radarr() { return get("radarr_key", Config.RADARR_KEY); }
+    static String prowlarrUrl() { return get("prowlarr_url", Config.PROWLARR_URL); }
+    static String prowlarr() { return get("prowlarr_key", Config.PROWLARR_KEY); }
     static String qbittorrentUrl() { return get("qbittorrent_url", Config.QBITTORRENT_URL); }
     static String jellyfinUrl() { return get("jellyfin_url", Config.JELLYFIN_URL); }
     /** The signed-in user's token, id and name: from Jellyfin itself, never typed. */

@@ -36,6 +36,11 @@ MAP = {
     # downloads (Radarr): the top button, a download's menu, the release picker
     "download": ("download", 0), "pause": ("pause", 1), "delete": ("delete", 1), "swap": ("swap_horiz", 0),
     "bolt": ("bolt", 1), "warning": ("warning", 1), "star": ("star", 1),
+    # the filter panel's rows, and the copies in the TamilRock list's quality filter
+    "language": ("language", 0), "genre": ("theater_comedy", 1), "quality": ("hd", 1), "filter_off": ("filter_alt_off", 1),
+    "videocam": ("videocam", 1), "disc": ("album", 1),
+    # Favorites: the Info page's heart (outlined until it is on), the filter panel's Show and Sort rows
+    "heart": ("favorite", 1), "heart_outline": ("favorite", 0), "sort": ("sort", 0),
 }
 
 

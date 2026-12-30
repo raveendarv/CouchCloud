@@ -66,6 +66,8 @@ final class Config {
     static final String STREMIO_AUTH_KEY = "$(prop stremio_auth_key '')";
     static final String RADARR_URL = "$(prop radarr_url '')";
     static final String RADARR_KEY = "$(prop radarr_key '')";
+    static final String PROWLARR_URL = "$(prop prowlarr_url '')";
+    static final String PROWLARR_KEY = "$(prop prowlarr_key '')";
     static final String QBITTORRENT_URL = "$(prop qbittorrent_url '')";
     static final String JELLYFIN_URL = "$(prop jellyfin_url '')";
     static final String TMDB_REGION = "$(prop tmdb_region "$REGION")";

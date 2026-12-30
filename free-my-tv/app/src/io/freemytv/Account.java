@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -198,6 +199,26 @@ final class Account {
         }
     }
 
+    static boolean favorite(Context c, String key) {
+        synchronized (lock) {
+            return load(c).favorites.contains(key);
+        }
+    }
+
+    /** The Favorites list's titles (Outbox.mine). */
+    static List<String> mine(Context c) {
+        synchronized (lock) {
+            return load(c).mine();
+        }
+    }
+
+    /** When the title was hearted or rated, the newer one (Outbox.addedAt). */
+    static long addedAt(Context c, String key) {
+        synchronized (lock) {
+            return load(c).addedAt(key);
+        }
+    }
+
     static boolean pulledHere(Context c) {
         synchronized (lock) {
             return load(c).pulledHere();
@@ -231,6 +252,13 @@ final class Account {
     static void unrate(Context c, String key, String title) {
         synchronized (lock) {
             load(c).unrate(key, title, System.currentTimeMillis());
+            save(c);
+        }
+    }
+
+    static void favorite(Context c, String key, String title, boolean on) {
+        synchronized (lock) {
+            load(c).favorite(key, title, on, System.currentTimeMillis());
             save(c);
         }
     }
@@ -335,7 +363,9 @@ final class Account {
         if (pullDue) {
             try {
                 Map<String, Double> rated = new HashMap<>();
-                Set<String> watchlist = new java.util.LinkedHashSet<>(), favorites = new HashSet<>();
+                Map<String, Long> ratedAt = new HashMap<>();
+                Set<String> watchlist = new java.util.LinkedHashSet<>();
+                List<String> favorites = new ArrayList<>();
                 for (String kind : new String[] {"movie", "tv"}) {
                     for (String what : new String[] {"rated", "watchlist", "favorites"}) {
                         for (int page = 1, pages = 1; page <= pages && page <= 50; page++) {
@@ -348,6 +378,8 @@ final class Account {
                                 if (what.equals("rated")) {
                                     JSONObject ar = it.optJSONObject("account_rating");
                                     rated.put(key, ar == null ? 0 : ar.optDouble("value", 0));
+                                    long at = ar == null ? 0 : isoTime(ar.optString("created_at"));
+                                    if (at > 0) ratedAt.put(key, at);
                                 } else if (what.equals("watchlist")) {
                                     watchlist.add(key);
                                 } else {
@@ -360,7 +392,7 @@ final class Account {
                 synchronized (lock) {
                     Outbox o = load(c);
                     Set<String> seenBefore = o.seen(), watchBefore = new HashSet<>(o.watchlist);
-                    o.pulled(rated, watchlist, favorites, System.currentTimeMillis());
+                    o.pulled(rated, ratedAt, watchlist, favorites, System.currentTimeMillis());
                     changed = !seenBefore.equals(o.seen()) || !watchBefore.equals(o.watchlist);
                     lastError = "";
                     save(c);
@@ -380,6 +412,17 @@ final class Account {
             }
         }
         return changed || sent;
+    }
+
+    /** "2026-12-30T10:20:30.000Z" (TMDB's account_rating.created_at) in ms, 0 when it isn't one. */
+    static long isoTime(String s) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return f.parse(s).getTime();
+        } catch (java.text.ParseException | RuntimeException e) {
+            return 0;
+        }
     }
 
     private static List<Outbox.Op> snapshotDue(Context c, long now) {
@@ -410,6 +453,11 @@ final class Account {
                 url = API3 + "/" + op.kind() + "/" + op.id() + "/rating";
                 method = "DELETE";
                 body = null;
+                break;
+            case Outbox.FAVORITE: case Outbox.UNFAVORITE:
+                url = API3 + "/account/" + t.accountId + "/favorite";
+                method = "POST";
+                body = "{\"media_type\":\"" + op.kind() + "\",\"media_id\":" + op.id() + ",\"favorite\":" + Outbox.FAVORITE.equals(op.op) + "}";
                 break;
             default:
                 url = API3 + "/account/" + t.accountId + "/watchlist";
@@ -484,6 +532,13 @@ final class Account {
             JSONArray w = a.optJSONArray("watchlist"), f = a.optJSONArray("favorites");
             for (int i = 0; w != null && i < w.length(); i++) o.watchlist.add(w.optString(i));
             for (int i = 0; f != null && i < f.length(); i++) o.favorites.add(f.optString(i));
+            for (int i = 0; i < 2; i++) {
+                JSONObject at = a.optJSONObject(i == 0 ? "ratedAt" : "favoriteAt");
+                for (Iterator<String> it = at == null ? new HashSet<String>().iterator() : at.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    (i == 0 ? o.ratedAt : o.favoriteAt).put(k, at.optLong(k, 0));
+                }
+            }
             o.pulledAt = a.optLong("at", 0);
         }
         if (ob != null) {
@@ -511,6 +566,7 @@ final class Account {
                 op.key = j.optString("key");
                 op.title = j.optString("title");
                 op.value = j.optDouble("value", 0);
+                op.at = j.optLong("at");
                 op.doneAt = j.optLong("doneAt");
                 if (op.key.contains(":") && !op.op.isEmpty()) o.recent.add(op);
             }
@@ -547,7 +603,8 @@ final class Account {
             JSONObject rated = new JSONObject();
             for (Map.Entry<String, Double> e : o.rated.entrySet()) rated.put(e.getKey(), e.getValue());
             writeJson(new File(dir(c), ACCOUNT_FILE), new JSONObject().put("at", o.pulledAt).put("rated", rated)
-                    .put("watchlist", new JSONArray(o.watchlist)).put("favorites", new JSONArray(o.favorites)));
+                    .put("watchlist", new JSONArray(o.watchlist)).put("favorites", new JSONArray(o.favorites))
+                    .put("ratedAt", new JSONObject(o.ratedAt)).put("favoriteAt", new JSONObject(o.favoriteAt)));
             JSONArray ops = new JSONArray();
             for (Outbox.Op op : o.ops) {
                 ops.put(new JSONObject().put("op", op.op).put("key", op.key).put("title", op.title).put("value", op.value)
@@ -555,7 +612,7 @@ final class Account {
             }
             JSONArray recent = new JSONArray();
             for (Outbox.Op op : o.recent) {
-                recent.put(new JSONObject().put("op", op.op).put("key", op.key).put("title", op.title).put("value", op.value).put("doneAt", op.doneAt));
+                recent.put(new JSONObject().put("op", op.op).put("key", op.key).put("title", op.title).put("value", op.value).put("at", op.at).put("doneAt", op.doneAt));
             }
             writeJson(new File(dir(c), OUTBOX_FILE), new JSONObject().put("ops", ops).put("recent", recent).put("refusedStamp", refusedStamp).put("error", lastError));
         } catch (org.json.JSONException e) {

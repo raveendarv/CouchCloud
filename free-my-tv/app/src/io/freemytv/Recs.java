@@ -50,11 +50,19 @@ final class Recs {
         int id;
         String kind;            // "movie" or "tv"
         String title, backdrop, meta = "", app, pkg;
-        String langMeta, langMetaOf;   // the home card's line with the language first, and the `meta` it was made from (not saved)
+        String langMeta, langMetaOf;   // the home card's line (year, language, `meta`), and the `meta` it was made from (not saved)
         int langMetaAt;
-        /** A film of the TamilRock list: "Tamil, Telugu|CAM|1080p, 720p" (its posts' languages, best copy, sizes), and when it was posted. */
+        long langMetaWhen;
+        boolean langMetaMixed;
+        /** A film of the TamilRock list: "Tamil, Telugu|WEB-DL|1080p, 720p" (its posts' languages, best copy's source, sizes), and when it was posted. */
         String torrent = "";
         long postedAt;
+        /** A TamilRock film's copy (Releases.CAM, HD or BLURAY), "" when its posts don't say. */
+        String copy() {
+            String[] parts = torrent.split("\\|", -1);
+            return parts.length > 1 ? Releases.grade(parts[1]) : "";
+        }
+
         String feedLine, feedSource;   // the home card's line made of those, and the copy's name in it (not saved)
         long feedLineAt;
         int feedLineGen;
@@ -98,6 +106,10 @@ final class Recs {
         String starText = "";   // a card without the focus: "★ 7.4", IMDb's score, else TMDB's
         /** For the info page: the synopsis, the director (or the series' creators), the top cast, every genre, the age rating. */
         String overview = "", director = "", cast = "", genres = "", certification = "", length = "";   // length: "2h 5m", "3 seasons"
+        /** A title of the Favorites list, as fitting() last found it: hearted, your rating (0: none), when it joined (Outbox.addedAt). */
+        boolean fav;
+        int myRating;
+        long addedAt;
         String window = "";     // Trending tab: "day", "week" or "day,week" (the windows the title is trending in)
         int year;
         String trailer;         // the YouTube key of the trailer (TMDB /videos), or null
@@ -570,7 +582,7 @@ final class Recs {
     List<Pick> now(Tabs.Tab tab) {
         if (!hasKey(context) || tab == null) return new ArrayList<>();
         List<Pick> pool = candidates(tab);
-        if (pool.isEmpty() || tab.own() || torrentsOn(tab)) return pool;
+        if (pool.isEmpty() || tab.own() || side(tab) != null) return pool;
         String rk = rowKey(tab);
         synchronized (rowLock) {
             loadShown();
@@ -601,6 +613,7 @@ final class Recs {
     private List<Pick> fitting(Tabs.Tab tab) {
         List<Pick> list = new ArrayList<>();
         List<Pick> source = lists.get(tab.id);
+        if (favoritesOn(tab)) return favorites(tab);
         if (tab.watchlist) {   // the watchlist, then the library's others; its filters narrow it
             String side = listSide(), language = tabLanguages(tab), only = tabKind(tab);
             Set<String> have = new HashSet<>(), watchlist = Account.watchlist(context);
@@ -613,19 +626,21 @@ final class Recs {
             return Rows.filterListLanguage(list, language, p -> p.lang);
         }
         if (torrentsOn(tab)) {   // the feed whole, newest first: only the language filter narrows it (a dub counts)
-            List<Pick> feed = lists.get(TMV);
+            List<Pick> feed = lists.get(otherWhen());
             List<String> only = new ArrayList<>();
             for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
+            List<String> copies = Arrays.asList(torrentCopies().split(","));
             if (feed != null) for (Pick p : feed) {
+                if (!copies.contains("") && !copies.contains(p.copy())) continue;
                 List<String> dubs = Arrays.asList(p.torrent.split("\\|")[0].split(", "));
                 boolean speaks = only.isEmpty() || only.contains(p.lang);
                 for (String code : only) speaks |= dubs.contains(Languages.name(code));
-                if (speaks) list.add(p);
+                if (speaks && list.size() < ROW_MAX) list.add(p);   // the list holds more: what other filters asked for
             }
             return list;
         }
         if (source == null) return list;
-        if (tab.library || tab.torrents) return new ArrayList<>(source);
+        if (tab.library || tab.torrents || tab.favorites) return new ArrayList<>(source);
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, languages = tabLanguages(tab), kind = tabKind(tab), genres = tabGenres(tab);
         String when = tab.other ? otherWhen() : "";
@@ -648,7 +663,7 @@ final class Recs {
     /** A row belongs to its tab and the choices made on it: another window, language, kind, genre or side is another row. */
     String rowKey(Tabs.Tab tab) {
         return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + tabLanguages(tab) + "|" + tabKind(tab)
-                + "|" + (tab.other ? otherWhen() : tab.watchlist ? listSide() : "") + "|" + tabGenres(tab);
+                + "|" + (tab.other ? otherWhen() : tab.watchlist ? listSide() + (favoritesOn(tab) ? favShow() + favSort() : "") : "") + "|" + tabGenres(tab);
     }
 
     private void saveRow(String rk, List<Pick> row) {
@@ -804,8 +819,8 @@ final class Recs {
      */
     void fresh(Tabs.Tab tab) {
         if (tab == null) return;
-        if (tab.own() || torrentsOn(tab)) {
-            if (!tab.own()) myListFailedAt.remove(TMV);
+        if (tab.own() || side(tab) != null) {
+            if (side(tab) != null) myListFailedAt.remove(side(tab));
             if (tab.watchlist) myListFailedAt.remove(LIBRARY);   // OK on the tab: you may have just turned the computer on
             reload(tab, 0);
             return;
@@ -827,10 +842,16 @@ final class Recs {
      * hear when they are in. Nothing when the row is full, is being extended, or found nothing more lately.
      */
     void more(Tabs.Tab tab) {
-        if (!hasKey(context) || tab == null || tab.own() || torrentsOn(tab)) return;
+        if (!hasKey(context) || tab == null || tab.own()) return;
+        final String rk = rowKey(tab);
+        if (favoritesOn(tab)) return;   // the whole list is in the row
+        if (torrentsOn(tab)) {
+            if (YTS.equals(otherWhen())) moreYts(tab, rk);
+            else moreTorrents(tab, rk);
+            return;
+        }
         List<Pick> l = lists.get(tab.id);
         if (l == null || l.isEmpty()) return;   // no list yet: the refresh brings it
-        final String rk = rowKey(tab);
         Long at = dry.get(rk);
         long now = System.currentTimeMillis();
         if (at != null && now - at < DRY_WAIT && now >= at) return;
@@ -1119,8 +1140,9 @@ final class Recs {
      */
     boolean reload(Tabs.Tab tab, long olderThan) {
         if (tab == null) return false;
-        if (torrentsOn(tab)) {   // the feed alone: New & upcoming's own list keeps its age
-            boolean asked = expire(TMV, olderThan < 30_000 ? olderThan : 10 * 60_000);
+        if (side(tab) != null) {   // the feed, or your favorites, alone: New & upcoming's own list keeps its age
+            if (favoritesOn(tab) && !myListInBackoff(FAV)) Account.pullSoon();
+            boolean asked = expire(side(tab), olderThan < 30_000 ? olderThan : 10 * 60_000);
             if (asked) refreshIfStale();
             return asked;
         }
@@ -1144,7 +1166,7 @@ final class Recs {
     /** reload()'s list hasn't come yet. */
     boolean reloading(Tabs.Tab tab) {
         if (tab == null) return false;
-        return torrentsOn(tab) ? waiting(TMV) : waiting(tab.id) || (tab.watchlist && JellyfinUser.on() && waiting(LIBRARY));
+        return side(tab) != null ? waiting(side(tab)) : waiting(tab.id) || (tab.watchlist && JellyfinUser.on() && waiting(LIBRARY));
     }
 
     private boolean waiting(String id) {
@@ -1223,11 +1245,11 @@ final class Recs {
         for (Tabs.Tab t : Tabs.sources()) {
             String id = t.id;
             if (t.own() && myListInBackoff(id)) continue;
-            boolean feedAway = t.torrents && !TMV.equals(otherWhen());
-            if (feedAway && !lists.containsKey(id)) continue;   // Radarr asks every indexer for it: not before it was ever chosen
+            boolean feedAway = (t.torrents && !t.id.equals(otherWhen())) || (t.favorites && !FAV.equals(listSide()));
+            if (feedAway && !lists.containsKey(id)) continue;   // Radarr asks every indexer for it, TMDB is asked a title at a time: not before it was ever chosen
             long at = listAts.getOrDefault(id, 0L);
             List<Pick> l = lists.get(id);
-            boolean expired = l == null || at == 0 || now - at > (t.library || (t.torrents && !feedAway) ? LIBRARY_EVERY : LIST_EVERY) || now < at;
+            boolean expired = l == null || at == 0 || now - at > (t.library || ((t.torrents || t.favorites) && !feedAway) ? LIBRARY_EVERY : LIST_EVERY) || now < at;
             if (expired || (!t.own() && (all || l.isEmpty()))) stale.add(t);
         }
         boolean missing = false;
@@ -1259,7 +1281,8 @@ final class Recs {
                 Tabs.Tab shown = current != null ? current : Tabs.enabled().get(0);
                 if (order.remove(shown)) order.add(0, shown);
                 if (shown.watchlist && order.remove(Tabs.MY_LIBRARY)) order.add(order.contains(shown) ? 1 : 0, Tabs.MY_LIBRARY);
-                if (torrentsOn(shown) && order.remove(Tabs.TORRENTS)) order.add(0, Tabs.TORRENTS);
+                if (torrentsOn(shown) && order.remove(Tabs.byId(otherWhen()))) order.add(0, Tabs.byId(otherWhen()));
+                if (favoritesOn(shown) && order.remove(Tabs.FAVORITES)) order.add(0, Tabs.FAVORITES);
                 int listFailures = 0;
                 String listError = "";
                 for (int i = 0; i < order.size(); i++) {
@@ -1638,7 +1661,7 @@ final class Recs {
         List<String> out = Genres.offered(tabKind(tab));
         if (!tab.watchlist) return out;
         List<Pick> mine = new ArrayList<>();
-        for (String id : new String[] {tab.id, LIBRARY}) if (lists.get(id) != null) mine.addAll(lists.get(id));
+        for (String id : new String[] {tab.id, LIBRARY, FAV}) if (lists.get(id) != null) mine.addAll(lists.get(id));
         List<String> on = Arrays.asList(tabGenres(tab).split(","));
         out.removeIf(g -> !on.contains(g) && mine.stream().noneMatch(p -> Genres.fits(g, p.kind, p.features)));
         return out;
@@ -1764,20 +1787,46 @@ final class Recs {
     /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
     String otherWhen() {
         String when = savedWhen();
-        return TMV.equals(when) && !radarrSetUp() ? "" : when;
+        return ((TMV.equals(when) || YTS.equals(when)) && !radarrSetUp()) || FAV.equals(when) ? "" : when;   // "fav": Favorites was a side here for a day
     }
 
     /** The New & upcoming tab's "TamilRock" side: 1TamilMV's newest films, as your Radarr's indexer feed has them. */
     static final String TMV = "tmv";
     private static final String TMV_SITE = "tamilmv";
+    /** Its "YTS" side: the films YTS added last, from its own list. Downloading one is Radarr's work, as for any film. */
+    static final String YTS = "yts";
     /** The answer to the last fetch of that feed (Radarr.OK…). */
     private volatile int torrentsState = Radarr.OK;
+    private volatile boolean ytsFailed;
 
     int torrentsState() { return torrentsState; }
 
-    /** New & upcoming is showing that side. */
+    /** YTS didn't answer the last time its list was asked. */
+    boolean ytsFailed() { return ytsFailed; }
+
+    /** The copies the list shown has now: what its quality filter offers. */
+    List<String> copyChoices() {
+        List<String> out = new ArrayList<>(Arrays.asList(Releases.CAM, Releases.HD, Releases.BLURAY));
+        List<Pick> feed = lists.get(otherWhen());
+        out.removeIf(copy -> feed == null || feed.stream().noneMatch(p -> copy.equals(p.copy())));
+        return out;
+    }
+
+    /** That filter: copies, comma separated ("HD,BluRay"), or "" for all. One the list no longer has doesn't count. Kept across restarts, one per side. */
+    String torrentCopies() {
+        List<String> out = copyChoices();
+        out.retainAll(Arrays.asList(cache.getString(otherWhen() + "Copies", "").split(",")));
+        return String.join(",", out);
+    }
+
+    void setTorrentCopies(String copies) {
+        cache.edit().putString(otherWhen() + "Copies", copies).apply();
+        chosen();
+    }
+
+    /** New & upcoming is showing one of those sides. */
     boolean torrentsOn(Tabs.Tab tab) {
-        return tab != null && tab.other && TMV.equals(otherWhen());
+        return tab != null && tab.other && (TMV.equals(otherWhen()) || YTS.equals(otherWhen()));
     }
 
     /**
@@ -1785,20 +1834,42 @@ final class Recs {
      * a post can use another of the film's names); one TMDB doesn't know, or has no picture of, is left out. Asked every
      * 30 minutes while it is the list shown, else with the other lists, so the row misses no day.
      */
+    private final Object tmvLock = new Object();   // the feed's refresh and the row's end both add to the list
+
     private List<Pick> fetchTorrents(String id) throws IOException {
         Radarr.Result r = Radarr.latest(Keys.radarrUrl(), Keys.radarr());
         torrentsState = r.state;
         if (r.state != Radarr.OK) throw new IOException("Radarr, state " + r.state);
+        synchronized (tmvLock) {
+            List<Pick> list = torrentsOf(r, id);
+            lists.put(id, list);   // here, not after the lock: the row's end must add to this one
+            return list;
+        }
+    }
+
+    private List<Pick> torrentsOf(Radarr.Result r, String id) throws IOException {
         Map<String, Pick> known = new HashMap<>();
         List<Pick> old = lists.get(id), list = new ArrayList<>();
         if (old != null) for (Pick p : old) known.put(key(p), p);
         Map<String, Releases.Post> posts = new HashMap<>();
+        addPosts(Releases.latest(r.rows, TMV_SITE), known, posts, list, true);
+        int fresh = list.size();
+        // The feed holds about five days and has no second page: what it showed before stays in the row, after the newer ones.
+        if (old != null) for (Pick p : old) if (list.size() < POOL_MAX && !posts.containsKey(key(p))) list.add(p);
+        newestFirst(list);
+        AppLog.w("tamilrock: " + fresh + " films in the feed, " + (list.size() - fresh) + " kept from before");
+        return list;
+    }
+
+    /** Adds the posts' films to `list`, each matched to TMDB. `again`: a film of `known` is read again (the feed); otherwise it is passed over. */
+    private void addPosts(List<Releases.Post> found, Map<String, Pick> known, Map<String, Releases.Post> posts, List<Pick> list, boolean again) throws IOException {
         long now = System.currentTimeMillis();
-        for (Releases.Post post : Releases.latest(r.rows, TMV_SITE)) {
-            if (list.size() >= ROW_MAX) break;
+        for (Releases.Post post : found) {
+            if (list.size() >= POOL_MAX) break;
             String ck = "tmv:" + Titles.plain(post.name) + ":" + post.year;
             int tmdb = cache.getInt(ck, 0);
             Pick p = tmdb > 0 ? known.get("movie:" + tmdb) : null;
+            if (p != null && !again && !posts.containsKey(key(p))) continue;
             if (p == null) {
                 try {
                     JSONArray a = get("/search/movie?query=" + URLEncoder.encode(post.name, "UTF-8") + "&year=" + post.year + "&include_adult=false").getJSONArray("results");
@@ -1815,7 +1886,10 @@ final class Recs {
                     }
                     p = pick(o, "movie", "", backdrop);
                     cache.edit().putInt(ck, p.id).apply();
-                    if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
+                    if (known.containsKey(key(p))) {   // the one on the card: it is filled in place
+                        p = known.get(key(p));
+                        if (!again && !posts.containsKey(key(p))) continue;
+                    }
                 } catch (org.json.JSONException e) {
                     throw new IOException(e);
                 }
@@ -1833,11 +1907,237 @@ final class Recs {
             p.postedAt = first.hours < 0 ? 0 : now - (long) (first.hours * 3_600_000);
             p.feedLine = null;
         }
-        int fresh = list.size();
-        // The feed holds about five days and has no second page: what it showed before stays in the row, after the newer ones.
-        if (old != null) for (Pick p : old) if (list.size() < ROW_MAX && !posts.containsKey(key(p))) list.add(p);
-        AppLog.w("tamilrock: " + fresh + " films in the feed, " + (list.size() - fresh) + " kept from before");
-        return list;
+    }
+
+    /**
+     * The feed is the site's newest hundred posts (about ten films), so the row's end asks Prowlarr for more: the indexer
+     * searched for one of these words at a time (each answers about a hundred posts again, in 20 to 140 s), the next
+     * word when one brought no new film. From the first word again the next day. With a language or a copy chosen the
+     * words are those ("Tamil 2026", or "BluRay"), so the site is asked for what the filter wants, not just narrowed.
+     * shortcut: Prowlarr's address and key come from config.properties only; a Connected Services field when someone else needs it.
+     */
+    private static final String[] TMV_WORDS = {"", "-1", "WEB-DL", "BluRay", "HDRip", "PreDVD", "Tamil", "Telugu", "Malayalam", "Hindi"};   // "": this year, "-1": the last
+
+    /** A feed's films, newest post first (one without a date last): what a filter's search brought goes among the others. */
+    private static void newestFirst(List<Pick> list) {
+        Collections.sort(list, (x, y) -> Long.compare(y.postedAt, x.postedAt));
+    }
+
+    /** The words to ask 1TamilMV for, in order: the chosen languages with this year and the two before, else the chosen copies, else TMV_WORDS. */
+    private List<String> tmvWords(Tabs.Tab tab) {
+        int year = Calendar.getInstance().get(Calendar.YEAR);
+        List<String> out = new ArrayList<>(), sources = new ArrayList<>();
+        for (String copy : torrentCopies().split(",")) {
+            if (copy.equals(Releases.CAM)) sources.add("PreDVD");
+            if (copy.equals(Releases.HD)) Collections.addAll(sources, "WEB-DL", "HDRip");
+            if (copy.equals(Releases.BLURAY)) sources.add("BluRay");
+        }
+        for (String code : tabLanguages(tab).split(",")) {
+            if (code.isEmpty()) continue;
+            String language = Languages.name(code);
+            // Measured: "Tamil 2026" answers 18 films, "Tamil WEB-DL" none: a copy chosen too is left to the row's own filter.
+            Collections.addAll(out, language + " " + year, language + " " + (year - 1), language + " " + (year - 2), language);
+        }
+        if (out.isEmpty()) out.addAll(sources);
+        if (out.isEmpty()) for (String word : TMV_WORDS) out.add(word.isEmpty() ? "" + year : word.equals("-1") ? "" + (year - 1) : word);
+        return out;
+    }
+
+    private void moreTorrents(Tabs.Tab tab, String rk) {
+        final List<String> words = tmvWords(tab);
+        final String wk = "tmvWord:" + System.currentTimeMillis() / 86_400_000L + ":" + tabLanguages(tab) + "|" + torrentCopies();   // each filter has its own words
+        if (Keys.prowlarrUrl().isEmpty() || Keys.prowlarr().isEmpty() || cache.getInt(wk, 0) >= words.size()) return;
+        List<Pick> l = lists.get(TMV);
+        if (l == null || l.isEmpty() || l.size() >= POOL_MAX || fitting(tab).size() >= ROW_MAX) return;
+        Long at = dry.get(rk);
+        long now = System.currentTimeMillis();
+        if (at != null && now - at < DRY_WAIT && now >= at) return;
+        if (!extending.add(rk)) return;
+        rowIo.execute(() -> {
+            try {
+                int added = 0;
+                for (int i = cache.getInt(wk, 0); added == 0 && i < words.size(); cache.edit().putInt(wk, ++i).apply()) {
+                    String word = words.get(i);
+                    Radarr.Result r = Radarr.find(Keys.prowlarrUrl(), Keys.prowlarr(), TMV_SITE, URLEncoder.encode(word, "UTF-8"));
+                    if (r.state != Radarr.OK) throw new IOException("Prowlarr, state " + r.state);
+                    synchronized (tmvLock) {
+                        List<Pick> list = new ArrayList<>(lists.get(TMV));
+                        Map<String, Pick> known = new HashMap<>();
+                        for (Pick p : list) known.put(key(p), p);
+                        int before = list.size();
+                        addPosts(Releases.latest(r.rows, TMV_SITE), known, new HashMap<>(), list, false);
+                        added = list.size() - before;
+                        newestFirst(list);
+                        lists.put(TMV, list);
+                    }
+                    AppLog.w("tamilrock: “" + word + "” brought " + added + " more films");
+                }
+                if (added > 0) {
+                    notifyListeners();
+                    detailTab(Tabs.TORRENTS);
+                    save();
+                }
+            } catch (Exception e) {
+                dry.put(rk, System.currentTimeMillis() - DRY_WAIT + 60_000L);   // the computer didn't answer: a minute
+                AppLog.w("more cards for tmv: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            } finally {
+                extending.remove(rk);
+                notifyListeners();
+            }
+        });
+    }
+
+    private static final String[] YTS_HOSTS = {"https://movies-api.accel.li", "https://yts.lt"};   // the address its answers name, then its site (which redirects to today's)
+    private static final int YTS_PAGE = 50;   // the most it gives at once
+    private static final int YTS_SCAN = 20, YTS_DEEP = 200;   // pages read at once for a filter, and the furthest page (10,000 films back)
+
+    /** A page of YTS's list, newest first. Its addresses change: the next one when one doesn't answer. */
+    private static List<Releases.Post> ytsFilms(int page) throws IOException {
+        IOException last = null;
+        for (String host : YTS_HOSTS) {
+            HttpURLConnection c = (HttpURLConnection) new URL(host + "/api/v2/list_movies.json?sort_by=date_added&limit=" + YTS_PAGE + "&page=" + page).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "FreeMyTV/1.0 (Android TV)");
+            try {
+                int code = c.getResponseCode();
+                if (code != 200) throw new IOException("YTS returned HTTP " + code);
+                return Releases.yts(read(c.getInputStream()), System.currentTimeMillis());
+            } catch (IOException e) {
+                last = e;
+            } catch (IllegalArgumentException e) {   // a provider's block page
+                last = new IOException("YTS sent an answer I couldn't read");
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw last;
+    }
+
+    /**
+     * Those films as cards, in their order, each once: one of `known` (the row's, by key) as it is, another matched to
+     * TMDB by its IMDb id. One TMDB doesn't know, or has no picture of, is left out and asked again the next day.
+     */
+    private List<Pick> ytsPicks(List<Releases.Post> films, Map<String, Pick> known) throws IOException {
+        long now = System.currentTimeMillis();
+        int day = (int) (now / 86_400_000L);
+        List<Pick> out = new ArrayList<>();
+        Set<String> have = new HashSet<>();
+        for (Releases.Post film : films) {
+            String ck = "yts:" + film.imdb;
+            int tmdb = cache.getInt(ck, 0);
+            if (tmdb == -day) continue;
+            Pick p = tmdb > 0 ? known.get("movie:" + tmdb) : null;
+            if (p == null) {
+                try {
+                    JSONArray a = get("/find/" + film.imdb + "?external_source=imdb_id").optJSONArray("movie_results");
+                    JSONObject o = a != null && a.length() > 0 ? a.getJSONObject(0) : null;
+                    String backdrop = o == null ? "" : o.optString("backdrop_path", "");
+                    if (backdrop.isEmpty() || "null".equals(backdrop)) {
+                        cache.edit().putInt(ck, -day).apply();
+                        AppLog.w("yts: TMDB has no “" + film.name + "” (" + film.year + ")" + (o == null ? "" : " with a picture"));
+                        continue;
+                    }
+                    p = pick(o, "movie", "", backdrop);
+                    cache.edit().putInt(ck, p.id).apply();
+                    if (known.containsKey(key(p))) p = known.get(key(p));
+                } catch (org.json.JSONException e) {
+                    throw new IOException(e);
+                }
+            }
+            if (!have.add(key(p))) continue;
+            p.window = YTS;
+            p.torrent = "|" + film.source + "|" + String.join(", ", film.resolutions);   // no languages: the card says the film's own
+            p.postedAt = film.hours < 0 ? 0 : now - (long) (film.hours * 3_600_000);
+            p.feedLine = null;
+            out.add(p);
+        }
+        return out;
+    }
+
+    /** YTS's newest page, then what the row held before (its later pages, and films that left the first). */
+    private List<Pick> fetchYts(String id) throws IOException {
+        List<Releases.Post> films;
+        try {
+            films = ytsFilms(1);
+            ytsFailed = false;
+        } catch (IOException e) {
+            ytsFailed = true;
+            throw e;
+        }
+        synchronized (tmvLock) {
+            Map<String, Pick> known = new HashMap<>();
+            List<Pick> old = lists.get(id);
+            if (old != null) for (Pick p : old) known.put(key(p), p);
+            List<Pick> list = ytsPicks(films, known);
+            int fresh = list.size();
+            Set<String> have = new HashSet<>();
+            for (Pick p : list) have.add(key(p));
+            // shortcut: past POOL_MAX the oldest go, a filter's finds first; give each filter its own list if that shows.
+            if (old != null) for (Pick p : old) if (list.size() < POOL_MAX && have.add(key(p))) list.add(p);
+            newestFirst(list);
+            lists.put(id, list);   // here, not after the lock: the row's end must add to this one
+            AppLog.w("yts: " + fresh + " films on its first page, " + (list.size() - fresh) + " kept from before");
+            return list;
+        }
+    }
+
+    /**
+     * The row's end asks YTS for its next pages, until one brings a film the row doesn't have. YTS can't be asked for a
+     * language or a copy, so with one chosen its pages are read on (YTS_SCAN at a time, one request each) and only the
+     * films that fit go to TMDB: Tamil is about one film in 150 there. Each filter remembers the page it reached.
+     */
+    private void moreYts(Tabs.Tab tab, String rk) {
+        List<Pick> l = lists.get(YTS);
+        if (l == null || l.isEmpty() || l.size() >= POOL_MAX || fitting(tab).size() >= ROW_MAX) return;
+        Long at = dry.get(rk);
+        long now = System.currentTimeMillis();
+        if (at != null && now - at < DRY_WAIT && now >= at) return;
+        if (!extending.add(rk)) return;
+        final List<String> only = new ArrayList<>(), copies = new ArrayList<>();
+        for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
+        for (String copy : torrentCopies().split(",")) if (!copy.isEmpty()) copies.add(copy);
+        final boolean filtered = !only.isEmpty() || !copies.isEmpty();
+        final String pk = "ytsPage:" + String.join(",", only) + "|" + String.join(",", copies);
+        rowIo.execute(() -> {
+            try {
+                int added = 0, page = cache.getInt(pk, 1), from = page;
+                boolean end = false;
+                for (int tries = 0; !end && added < (filtered ? CARDS : 1) && tries < (filtered ? YTS_SCAN : 4); tries++) {   // unfiltered: after a restart the first pages are the row's own
+                    List<Releases.Post> films = ytsFilms(page + 1);
+                    end = films.isEmpty() || page + 1 >= YTS_DEEP;
+                    films.removeIf(f -> (!only.isEmpty() && Collections.disjoint(only, f.languages)) || (!copies.isEmpty() && !copies.contains(Releases.grade(f.source))));
+                    int before = added;
+                    synchronized (tmvLock) {
+                        List<Pick> list = new ArrayList<>(lists.get(YTS));
+                        Map<String, Pick> known = new HashMap<>();
+                        for (Pick p : list) known.put(key(p), p);
+                        for (Pick p : ytsPicks(films, known)) {
+                            if (list.size() >= POOL_MAX || known.containsKey(key(p))) continue;
+                            list.add(p);
+                            added++;
+                        }
+                        newestFirst(list);
+                        lists.put(YTS, list);
+                    }
+                    cache.edit().putInt(pk, ++page).apply();
+                    if (added > before) notifyListeners();   // the cards as they are found
+                }
+                AppLog.w("yts: pages " + (from + 1) + " to " + page + (filtered ? " for " + pk.substring(8) : "") + " brought " + added + " more films");
+                if (added > 0) {
+                    detailTab(Tabs.YTS);
+                    save();
+                }
+                if (end) dry.put(rk, System.currentTimeMillis());
+            } catch (Exception e) {
+                dry.put(rk, System.currentTimeMillis() - DRY_WAIT + 60_000L);   // no answer: a minute
+                AppLog.w("more cards for yts: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            } finally {
+                extending.remove(rk);
+                notifyListeners();
+            }
+        });
     }
 
     String savedWhen() {
@@ -1849,12 +2149,12 @@ final class Recs {
         chosen();
     }
 
-    /** What the My list tab shows: one of these, or "" for both together. Kept across restarts. */
+    /** What the My list tab shows: one of these or FAV (your favorites), or "" for the watchlist and the library together. Kept across restarts. */
     static final String WATCH = "watch", LIBRARY = "library";
 
     String listSide() {
         String side = cache.getString("listSide", "");
-        return JellyfinUser.on() && (side.equals(WATCH) || side.equals(LIBRARY)) ? side : "";
+        return side.equals(FAV) || (JellyfinUser.on() && (side.equals(WATCH) || side.equals(LIBRARY))) ? side : "";
     }
 
     void setListSide(String side) {
@@ -1910,7 +2210,7 @@ final class Recs {
         if (myListInBackoff(id)) return false;
         List<Pick> list;
         try {
-            list = tab.library ? fetchLibrary(id) : tab.torrents ? fetchTorrents(id) : fetchWatchlist(id);
+            list = tab.library ? fetchLibrary(id) : tab.torrents ? YTS.equals(id) ? fetchYts(id) : fetchTorrents(id) : tab.favorites ? fetchFavorites(id) : fetchWatchlist(id);
         } catch (IOException | RuntimeException e) {
             boolean again = myListFailedAt.put(id, android.os.SystemClock.elapsedRealtime()) != null;
             listAts.remove(id);
@@ -1929,32 +2229,130 @@ final class Recs {
     }
 
     private List<Pick> fetchWatchlist(String id) throws IOException {
-        List<Pick> old = lists.get(id), list = new ArrayList<>();
-        Map<String, Pick> known = new HashMap<>();
-        if (old != null) for (Pick p : old) known.put(key(p), p);
+        List<Pick> list = new ArrayList<>();
+        Map<String, Pick> known = known(id);
         List<String> keys = new ArrayList<>(Account.watchlist(context));
         for (int i = keys.size() - 1; i >= 0 && list.size() < ROW_MAX; i--) {
-            String k = keys.get(i);
-            Pick p = known.get(k);
-            try {
-                // Cards without a backdrop cannot finish loading. Keep animation: this is the person's own list.
-                if (p == null) {
-                    int colon = k.indexOf(':');
-                    String kind = k.substring(0, colon);
-                    JSONObject o = get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang());
-                    String backdrop = o.optString("backdrop_path", "");
-                    if (!Rows.watchlistHasArt(backdrop)) throw new IllegalArgumentException("missing backdrop");
-                    p = pick(o, kind, "", backdrop);
-                    if (!k.equals(key(p))) throw new IllegalArgumentException("unexpected title id");
-                    p.window = Rows.WATCH;
-                } else if (!Rows.watchlistHasArt(p.backdrop)) {
-                    throw new IllegalArgumentException("missing backdrop");
-                }
-                list.add(p);
-            } catch (HttpError | org.json.JSONException | RuntimeException e) {
-                AppLog.w("watchlist " + k + ": " + e);
+            Pick p = mine(keys.get(i), known, Rows.WATCH);
+            if (p != null) list.add(p);
+        }
+        return list;
+    }
+
+    private Map<String, Pick> known(String id) {
+        Map<String, Pick> known = new HashMap<>();
+        List<Pick> old = lists.get(id);
+        if (old != null) for (Pick p : old) known.put(key(p), p);
+        return known;
+    }
+
+    /** One of your own titles by its key: the one the list had, else asked from TMDB; null without a picture (logged). */
+    private Pick mine(String k, Map<String, Pick> known, String window) throws IOException {
+        Pick p = known.get(k);
+        try {
+            // Cards without a backdrop cannot finish loading. Keep animation: this is the person's own list.
+            if (p == null) {
+                int colon = k.indexOf(':');
+                String kind = k.substring(0, colon);
+                JSONObject o = get("/" + kind + "/" + k.substring(colon + 1) + "?language=" + lang());
+                String backdrop = o.optString("backdrop_path", "");
+                if (!Rows.watchlistHasArt(backdrop)) throw new IllegalArgumentException("missing backdrop");
+                p = pick(o, kind, "", backdrop);
+                if (!k.equals(key(p))) throw new IllegalArgumentException("unexpected title id");
+                p.window = window;
+            } else if (!Rows.watchlistHasArt(p.backdrop)) {
+                throw new IllegalArgumentException("missing backdrop");
+            }
+            return p;
+        } catch (HttpError | org.json.JSONException | RuntimeException e) {
+            AppLog.w(window + " " + k + ": " + e);
+            return null;
+        }
+    }
+
+    // MARK: - Favorites: what you hearted, and what you rated as watched
+
+    /** The My list tab's "Favorites" side, between the watchlist and the library. */
+    static final String FAV = "fav";
+    /** Its "show" filter: "" (hearted, or rated Good and up), these, or SHOW_ALL (everything you rated as watched). */
+    static final String SHOW_HEARTS = "fav", SHOW_TOP = "top", SHOW_ALL = "all";
+    /** Its order: "" (newest in the list first), your rating, the newest release, the best rated. */
+    static final String SORT_MINE = "mine", SORT_NEW = "new", SORT_RATED = "imdb";
+    // shortcut: the newest FAV_MAX titles only (every heart first), each asked from TMDB once; page it when someone has more.
+    private static final int FAV_MAX = 150;
+
+    boolean favoritesOn(Tabs.Tab tab) {
+        return tab != null && tab.watchlist && FAV.equals(listSide());
+    }
+
+    /** The list a tab shows in place of its own (New & upcoming: TMV or YTS; My list: FAV), or null. */
+    private String side(Tabs.Tab tab) {
+        return torrentsOn(tab) ? otherWhen() : favoritesOn(tab) ? FAV : null;
+    }
+
+    String favShow() { return cache.getString("favShow", ""); }
+
+    String favSort() { return cache.getString("favSort", ""); }
+
+    void setFavShow(String show) {
+        cache.edit().putString("favShow", show).apply();
+        chosen();
+    }
+
+    void setFavSort(String sort) {
+        cache.edit().putString("favSort", sort).apply();
+        chosen();
+    }
+
+    /** You hearted or rated a title: the list takes it in now. Nothing before the side was ever opened. */
+    void favoritesChanged() {
+        if (!lists.containsKey(FAV)) return;
+        listAts.remove(FAV);
+        refreshIfStale();
+    }
+
+    private List<Pick> fetchFavorites(String id) throws IOException {
+        List<Pick> list = new ArrayList<>();
+        Map<String, Pick> known = known(id);
+        int asked = 0;
+        for (String k : Account.mine(context)) {
+            if (list.size() >= FAV_MAX) break;
+            boolean had = known.containsKey(k);
+            Pick p = mine(k, known, FAV);
+            if (p == null) continue;
+            if (!had) loadScores(p);   // IMDb's rating, where a row asked for it before: the "best rated" order
+            list.add(p);
+            if (!had && ++asked % 8 == 0) {   // a first fetch asks TMDB for every title: the row fills as they come
+                lists.put(id, new ArrayList<>(list));
+                notifyListeners();
             }
         }
+        return list;
+    }
+
+    /** That list as its filters and its order have it; each title says whether it is hearted, your rating and when it joined. */
+    private List<Pick> favorites(Tabs.Tab tab) {
+        List<Pick> list = new ArrayList<>(), source = lists.get(FAV);
+        if (source == null) return list;
+        String show = favShow(), sort = favSort(), only = tabKind(tab), genres = tabGenres(tab);
+        Set<String> hearts = Account.favorites(context);
+        for (Pick p : source) {
+            String k = key(p);
+            p.fav = hearts.contains(k);
+            p.myRating = Account.watchedRating(context, k);
+            p.addedAt = Account.addedAt(context, k);
+            boolean top = p.myRating >= Outbox.TOP_RATING;
+            if (show.equals(SHOW_HEARTS) ? !p.fav : show.equals(SHOW_TOP) ? !top : show.equals(SHOW_ALL) ? !p.fav && p.myRating == 0 : !p.fav && !top) continue;
+            if (!only.isEmpty() && !only.equals(p.kind)) continue;
+            if (!Genres.fits(genres, p.kind, p.features)) continue;
+            list.add(p);
+        }
+        list = Rows.filterListLanguage(list, tabLanguages(tab), p -> p.lang);
+        java.util.Comparator<Pick> newest = (a, b) -> Long.compare(b.addedAt, a.addedAt);
+        list.sort(sort.equals(SORT_MINE) ? java.util.Comparator.comparingInt((Pick p) -> -p.myRating).thenComparing(newest)
+                : sort.equals(SORT_NEW) ? (a, b) -> Long.compare(b.releasedAt, a.releasedAt)
+                : sort.equals(SORT_RATED) ? (a, b) -> Double.compare(b.imdb > 0 ? b.imdb : b.score, a.imdb > 0 ? a.imdb : a.score)
+                : newest);
         return list;
     }
 
@@ -2669,11 +3067,20 @@ final class Recs {
 
     private boolean needsLink(Pick p) {
         if (System.currentTimeMillis() < linkRetryAt) return false;
-        if (noService(p)) return System.currentTimeMillis() - cache.getLong("jwn:" + p.kind + p.id, 0) >= 24 * 3_600_000L;
-        if (p.pkg == null) return false;
-        if (cache.getString(scoreKey(p), null) == null) return true;
+        if (p.pkg == null) return out(p) && System.currentTimeMillis() - cache.getLong("jwn:" + p.kind + p.id, 0) >= 24 * 3_600_000L;
+        if (cache.getString(scoreKey(p), null) == null || ratingsOld(p)) return true;
         for (String app : servicesOf(p)) if (cache.getString(linkKey(p, app), null) == null) return true;
         return false;
+    }
+
+    /**
+     * Ratings saved before IMDb had any, or of a title out in the last 90 days (its votes still move): asked again, once a
+     * day. They were kept as first saved (Ramayana: Rise of a Legend, saved at its release, showed only TMDB's).
+     */
+    private boolean ratingsOld(Pick p) {
+        long now = System.currentTimeMillis();
+        return (p.imdb == 0 || now - p.releasedAt < 90 * 24 * 3_600_000L)
+                && now - cache.getLong("jwn:" + p.kind + p.id, 0) >= 24 * 3_600_000L;
     }
 
     /** Puts the saved ratings on the pick ("sc:" entry: "imdb,votes,tomato,fresh,jw"). True if there was an entry. */
@@ -2708,11 +3115,12 @@ final class Recs {
     /** Sets the links of the title's services from what was looked up before, or looks them up (JustWatch, then Watchmode). */
     private void findLink(Pick p) {
         if (p.pkg == null) {
-            if (noService(p)) findFromJustWatch(p);
+            loadScores(p);
+            if (out(p)) findFromJustWatch(p);
             return;
         }
         List<String> apps = servicesOf(p);
-        boolean missing = !loadScores(p);
+        boolean missing = !loadScores(p) || ratingsOld(p);
         for (String app : apps) {
             String saved = cache.getString(linkKey(p, app), null);
             if (saved != null) setLink(p, app, saved); else missing = true;
@@ -2744,10 +3152,10 @@ final class Recs {
                 return;
             }
         }
-        SharedPreferences.Editor e = cache.edit().putString(scoreKey(p), scoresText(p));
-        StringBuilder log = new StringBuilder("link “" + p.title + "”:");
+        SharedPreferences.Editor e = cache.edit().putString(scoreKey(p), scoresText(p)).putLong("jwn:" + p.kind + p.id, System.currentTimeMillis());
+        StringBuilder log = new StringBuilder("link “" + p.title + "” (IMDb " + p.imdbText + ", RT " + p.tomatoText + "):");
         for (String app : apps) {
-            String link = links.containsKey(app) ? links.get(app) : "";
+            String link = links.containsKey(app) ? links.get(app) : cache.getString(linkKey(p, app), "");   // asked again for the ratings: a link found before stays
             e.putString(linkKey(p, app), link);
             setLink(p, app, link);
             log.append(' ').append(SERVICE_NAME.get(app)).append(' ').append(link.isEmpty() ? "none" : describe(link) + " (" + from + ")");
@@ -2762,16 +3170,20 @@ final class Recs {
      */
     /** Out already, and TMDB lists no service for it in the region (not even one the TV lacks, or a rental): JustWatch may know one. */
     private static boolean noService(Pick p) {
-        long now = System.currentTimeMillis();
-        return p.id > 0 && p.detailed && p.app == null && p.elsewhere == null && p.rentOn == null
-                && p.releasedAt > 0 && p.releasedAt <= now && p.inCinemas <= now;
+        return out(p) && p.app == null && p.elsewhere == null && p.rentOn == null && p.inCinemas <= System.currentTimeMillis();
+    }
+
+    /** Out already, in cinemas or on a service the TV lacks too: JustWatch may have its ratings (Ramayana: Rise of a Legend had only TMDB's). */
+    private static boolean out(Pick p) {
+        return p.id > 0 && p.detailed && p.releasedAt > 0 && p.releasedAt <= System.currentTimeMillis();
     }
 
     private void findFromJustWatch(Pick p) {
         String none = "jwn:" + p.kind + p.id;
         if (System.currentTimeMillis() < linkRetryAt || System.currentTimeMillis() - cache.getLong(none, 0) < 24 * 3_600_000L) return;
-        List<String> apps = new ArrayList<>();
-        for (String[] s : SERVICES) if (installed(s[2]) && !apps.contains(s[1])) apps.add(s[1]);
+        List<String> apps = new ArrayList<>();   // none: only the ratings are wanted
+        if (noService(p)) for (String[] s : SERVICES) if (installed(s[2]) && !apps.contains(s[1])) apps.add(s[1]);
+        String ratings = scoresText(p);
         Map<String, String> links;
         try {
             links = justwatchLinks(p, apps);
@@ -2783,7 +3195,8 @@ final class Recs {
         List<String> found = new ArrayList<>();
         for (String app : apps) if (links.containsKey(app)) found.add(app);
         if (found.isEmpty()) {
-            cache.edit().putLong(none, System.currentTimeMillis()).apply();
+            cache.edit().putLong(none, System.currentTimeMillis()).putString(scoreKey(p), scoresText(p)).apply();
+            if (!ratings.equals(scoresText(p))) notifyListeners();
             return;
         }
         p.alts.clear();
@@ -3442,8 +3855,8 @@ final class Recs {
             try {
                 fetchDetails(p);
                 if (seq != searchSeq) return;   // closed mid-way, maybe: its details are not kept, and its link is not asked
-                // The first few results TMDB has no service for ask JustWatch too (0.8 s each: not all fifteen).
-                if (p.pkg != null || (noService(p) && asked++ < 5)) findLink(p);
+                // The first few results without a service on the TV ask JustWatch too (0.8 s each: not all fifteen).
+                if (p.pkg != null || (out(p) && asked++ < 5)) findLink(p);
                 searchDetailed.put(key(p), p);
             } catch (Exception e) {
                 if (seq != searchSeq) return;
@@ -4357,7 +4770,7 @@ final class Recs {
             try {
                 fetchDetails(p);
                 p.verdict = Account.verdict(context, key(p));
-                if (p.pkg != null || noService(p)) findLink(p);
+                if (p.pkg != null || out(p)) findLink(p);
             } catch (Exception e) {
                 AppLog.w("details “" + p.title + "”: " + e.getMessage());
                 out = null;
@@ -4445,7 +4858,8 @@ final class Recs {
             for (Map.Entry<String, Long> entry : listAts.entrySet()) e.putLong("listAt:" + entry.getKey(), entry.getValue());
             // Watchmode links of titles no longer in the list go (the refused-key mark stays).
             Set<String> keep = new HashSet<>();
-            for (Pick p : all()) {
+            // Every list's titles, the Favorites' and the feed's too: without theirs, each save took their links away and the next pass asked again.
+            for (List<Pick> l : lists.values()) for (Pick p : l) {
                 keep.add(scoreKey(p));
                 for (String app : servicesOf(p)) keep.add(linkKey(p, app));
             }

@@ -1102,26 +1102,55 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return name.equalsIgnoreCase(p.lang) ? "" : name;
     }
 
-    /** The large card's line with the title's language first (made once per title, line and app language). */
-    private static String metaWithLanguage(Recs.Pick p) {
-        if (p.langMetaOf != p.meta || p.langMetaAt != Ui.generation) {
-            String language = languageName(p);
-            p.langMeta = language.isEmpty() ? p.meta : language + " · " + p.meta;
-            p.langMetaOf = p.meta;
+    private static final long NEW_FOR = 365 * 86_400_000L;
+    private static java.text.SimpleDateFormat monthFormat;
+    private static int monthFormatAt = -1;
+
+    /** "Dec 2026", as the app's language writes a month and a year. */
+    private static String monthYear(long at) {
+        if (monthFormat == null || monthFormatAt != Ui.generation) {
+            monthFormat = new java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Ui.locale(), "yMMM"), Ui.locale());
+            monthFormat.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));   // release dates are UTC days
+            monthFormatAt = Ui.generation;
+        }
+        return monthFormat.format(new java.util.Date(at));
+    }
+
+    /**
+     * The line under a card: when it came out (the month too in its first year, then the year alone; a title to come
+     * says its date), its language on a tab of several (`mixed`), then the rest. Made once per title, line and app language.
+     */
+    private static String cardMeta(Recs.Pick p, boolean mixed) {
+        String meta = metaOf(p);
+        int year = p.upcoming() ? 0 : p.year > 0 ? p.year : p.releasedAt > 0 ? (int) (1970 + p.releasedAt / 31_556_952_000L) : 0;
+        boolean recent = year > 0 && p.releasedAt > 0 && System.currentTimeMillis() - p.releasedAt < NEW_FOR;
+        long when = recent ? p.releasedAt : year;
+        if (p.langMetaOf != meta || p.langMetaAt != Ui.generation || p.langMetaMixed != mixed || p.langMetaWhen != when) {
+            StringBuilder s = new StringBuilder();
+            if (year > 0 && (p.addedAt > 0 || !meta.contains(String.valueOf(year)))) s.append(recent ? monthYear(p.releasedAt) : String.valueOf(year));   // "Released Dec 3, 2026" says it already
+            String language = mixed && (p.torrent.isEmpty() || p.torrent.startsWith("|")) ? languageName(p) : "";   // a TamilRock film says its posts' languages
+            if (!language.isEmpty()) s.append(s.length() == 0 ? "" : " · ").append(language);
+            if (!meta.isEmpty()) s.append(s.length() == 0 ? "" : " · ").append(meta);
+            p.langMeta = s.toString();
+            p.langMetaOf = meta;
             p.langMetaAt = Ui.generation;
+            p.langMetaMixed = mixed;
+            p.langMetaWhen = when;
         }
         return p.langMeta;
     }
 
     private static final int COPY_CINEMA = 0xFFF0BD62, COPY_GOOD = 0xFF8FE0B4;
 
-    /** The line under a card. A film of the TamilRock list says its copy: "Tamil, Telugu · CAM · 1080p, 720p · 2 days ago". */
+    /** The line under a card. A film of the TamilRock list says its copy: "Tamil, Telugu · HD · 1080p, 720p · 2 days ago". */
     private static String metaOf(Recs.Pick p) {
+        if (p.fav || p.myRating > 0) return mineLine(p);
         if (p.torrent.isEmpty()) return p.meta == null ? "" : p.meta;
         long minute = System.currentTimeMillis() / 60_000;
         if (p.feedLine == null || p.feedLineAt != minute || p.feedLineGen != Ui.generation) {
             String[] parts = p.torrent.split("\\|", -1);
             StringBuilder s = new StringBuilder();
+            if (parts.length > 1) parts[1] = p.copy();   // CAM, HD or BluRay
             for (String part : parts) if (!part.isEmpty()) s.append(s.length() == 0 ? "" : " · ").append(part);
             if (p.postedAt > 0) s.append(s.length() == 0 ? "" : " · ").append(agoText(Math.max(0, minute * 60_000 - p.postedAt)));
             p.feedLine = s.toString();
@@ -1132,11 +1161,37 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return p.feedLine;
     }
 
-    /** That line with the copy's name in its colour: a cinema print amber, a WEB-DL or BluRay green. */
+    private static final int HEART = 0xFFFF453A;   // Apple's red
+
+    /** A title of the Favorites list: "Loved it · added 3 days ago" (your word for it, when it joined; a heart is on its card). */
+    private static String mineLine(Recs.Pick p) {
+        long minute = System.currentTimeMillis() / 60_000;
+        String stamp = p.fav + "," + p.myRating + "," + p.addedAt;   // feedSource holds it here: this list's titles have no copy
+        if (p.feedLine == null || p.feedLineAt != minute || p.feedLineGen != Ui.generation || !stamp.equals(p.feedSource)) {
+            StringBuilder s = new StringBuilder(p.myRating > 0 ? ratingWord(p.myRating) : "");
+            if (Outbox.dated(p.addedAt)) {
+                long ago = Math.max(0, minute * 60_000 - p.addedAt);
+                String when = ago < 60 * 86_400_000L ? agoText(ago) : monthYear(p.addedAt);
+                s.append(s.length() == 0 ? "" : " · ").append(p.fav ? Ui.trf("added {when}", "when", when) : Ui.trf("watched {when}", "when", when));
+            }
+            p.feedLine = s.toString();
+            p.feedSource = stamp;
+            p.feedLineAt = minute;
+            p.feedLineGen = Ui.generation;
+        }
+        return p.feedLine;
+    }
+
+    /** Your rating as the Watched pills say it; one given on TMDB's site falls on the nearest pill. */
+    private static String ratingWord(int rating) {
+        return menuLabel(rating >= 9 ? "rate:10" : rating >= Outbox.TOP_RATING ? "rate:8" : rating >= 5 ? "rate:6" : "rate:4");
+    }
+
+    /** That line with the copy's name in its colour: a cinema print amber, HD and BluRay green. */
     private static void drawMeta(Canvas c, Recs.Pick p, String text, float x, float y, Paint paint) {
         String source = p.torrent.isEmpty() ? "" : p.feedSource;
         int at = source == null || source.isEmpty() ? -1 : text.indexOf(source);
-        int tint = at < 0 ? 0 : source.equals("CAM") ? COPY_CINEMA : source.equals("HDRip") || source.equals("HDTV") || source.equals("DVD") ? 0 : COPY_GOOD;
+        int tint = at < 0 ? 0 : source.equals(Releases.CAM) ? COPY_CINEMA : COPY_GOOD;
         if (tint == 0) {
             c.drawText(text, x, y, paint);
             return;
@@ -1156,7 +1211,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String tabName(Tabs.Tab t) {
         if (t.trending && Recs.rated(recs.trendingWindow())) return menuLabel("mode:rated");
         if (t.other && !recs.otherWhen().isEmpty()) return menuLabel("when:" + recs.otherWhen());
-        if (t.watchlist && JellyfinUser.on() && !recs.listSide().isEmpty()) return menuLabel("side:" + recs.listSide());
+        if (t.watchlist && !recs.listSide().isEmpty()) return menuLabel("side:" + recs.listSide());
         return t.name();
     }
 
@@ -1391,6 +1446,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         qPanel.set(Q_LEFT * k, 0, 2040 * k, 1080 * k);
         fPanel.set(F_LEFT * k, 0, 2040 * k, 1080 * k);   // past the right edge: only its left corners are round
         for (String symbol : new String[] {"pause", "play", "bolt", "delete", "close", "swap"}) Symbols.warm(getContext(), symbol, 26 * k);
+        for (String symbol : new String[] {"language", "genre", "quality", "filter_off", "shuffle", "videocam", "disc", "heart", "sort"}) Symbols.warm(getContext(), symbol, 24 * k);
         for (String symbol : new String[] {"pause", "warning", "download"}) Symbols.warm(getContext(), symbol, 15 * k);
         layoutQueue();
         infoTitle = infoOverview = null;
@@ -3502,8 +3558,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else if (p.jellyfin != null) {
             click.open();
             launchJellyfin(p.jellyfin, p.title, from == null ? new RectF(screen) : from);
+        } else if (p.id > 0 && pickOpening != p) {   // its details aren't in yet (Favorites asks a long list): asked now, not at the refresh's turn
+            pickOpening = p;
+            click.open();
+            recs.details(p, ready -> {
+                if (pickOpening != p) return;
+                pickOpening = null;
+                Recs.Pick at = zone == Z_HERO ? currentPick() : zone == Z_CARDS && cardIndex < cards.size() ? cards.get(cardIndex) : null;
+                if (!running || infoOpen || searchOpen || sheetOpen || at != p) return;   // moved on meanwhile
+                if (ready == null) showToast(Ui.tr("Couldn't load this title."), NOTE_ERROR);
+                else openInfo(ready);
+            });
         }
     }
+    private Recs.Pick pickOpening;   // OK on a card without its details: they are loading
 
     // MARK: - Holding OK: All Apps puts the app on the shelf or takes it off; on the shelf, the app is lifted to move
 
@@ -3528,6 +3596,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
+    private static final String FAVORITE = "favorite";   // the Info page's heart: a TMDB favorite, on New & upcoming's Favorites side
+    private Recs.Pick heartAfterRating;   // the heart was pressed on a title not rated yet: the rating pills are open, and the rating hearts it
     private static final String DOWNLOAD = "download";   // the Info page's Download pill (Radarr), the last of the pills
     private static final String JELLYFIN = "jellyfin", JELLYFIN_PKG = Watching.JELLYFIN_PKG;   // the tile for a movie Radarr has on disk
     private static final String STREAM = "stream", STREMIO = "com.stremio.one";   // Stremio (with its Torrentio add-on) finds a stream for any title
@@ -3644,12 +3714,24 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         Account.rate(getContext(), Recs.key(p), p.title, value);
         Feedback.add(getContext(), recs.item(p), Feedback.WATCHED, value);
         p.verdict = Feedback.WATCHED;
+        recs.favoritesChanged();
         recs.rerank();
         recs.syncSoon();
         heroDirty = searchDirty = true;
         updateCards();   // watched: out of the rows
         showToast(Ui.trf("Watched · {n}/10", "n", value) + accountNote(), NOTE_DONE);
         if (infoOpen) layoutInfoPills();
+    }
+
+    /** The heart: a TMDB favorite, listed on New & upcoming's Favorites side; taken back, the title stays rated. */
+    private void favorite(Recs.Pick p, boolean on) {
+        Account.favorite(getContext(), Recs.key(p), p.title, on);
+        recs.favoritesChanged();
+        recs.syncSoon();
+        updateCards();
+        showToast((on ? Ui.tr("Added to Favorites") : Ui.tr("Taken out of Favorites")) + accountNote(), on ? NOTE_DONE : NOTE_INFO);
+        if (infoOpen) layoutInfoPills();
+        invalidateOverlays();
     }
 
     /** A film marked watched by mistake, or on Simkl: it can be picked again. */
@@ -3669,6 +3751,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void openMenu(Recs.Pick p, RectF base) {
         menuPick = p;
+        heartAfterRating = null;
         if (p != null) {   // a title's menu: round buttons
             menuPills = NO_PILLS;
         }
@@ -3900,8 +3983,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         if (menuPills == RATINGS) {
+            boolean heart = heartAfterRating == p;
+            heartAfterRating = null;
             if (a.equals(UNWATCH)) unwatch(p);
             else rate(p, Integer.parseInt(a.substring("rate:".length())));
+            if (heart && !a.equals(UNWATCH)) favorite(p, true);
             layoutMenu();
             return;
         }
@@ -4011,6 +4097,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static String menuSymbol(String action, boolean given) {
         switch (action) {
             case Feedback.WATCHED: return "check";
+            case FAVORITE: return given ? "heart" : "heart_outline";
             case TRAILER: return "trailer";
             case STREAM: case EPISODE: return "play";
             case EPISODES: return "layers";
@@ -4038,6 +4125,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private static String menuLabel(String action) {
         if (action.startsWith("genre:")) return genreLabel(action.substring("genre:".length()));
+        if (action.startsWith("copy:")) return action.length() > "copy:".length() ? action.substring("copy:".length()) : Ui.tr("All qualities");
         if (action.startsWith("lang:") && action.length() > "lang:".length()) return Ui.contentLanguage(action.substring("lang:".length()));
         if (Languages.known(action)) return Ui.contentLanguage(action);   // Search's
         switch (action) {
@@ -4053,10 +4141,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "rate:6": return Ui.tr("Okay");
             case "rate:8": return Ui.tr("Good");
             case "rate:10": return Ui.tr("Loved it");
-            case "when:": case "side:": return Ui.tr("All");
+            case "when:": return Ui.tr("All");
+            case "side:": return JellyfinUser.on() ? Ui.tr("All") : Ui.tr("Watchlist");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
-            case "when:tmv": return "TamilRock";
+            case "when:tmv": return "TamilRockz";
+            case "when:yts": return "YTS";
+            case "side:" + Recs.FAV: return Ui.tr("Favorites");
+            case "show:": return Ui.tr("Favorites & top rated");
+            case "show:" + Recs.SHOW_HEARTS: return Ui.tr("Favorites only");
+            case "show:" + Recs.SHOW_TOP: return Ui.tr("Top rated only");
+            case "show:" + Recs.SHOW_ALL: return Ui.tr("Everything watched");
+            case "sort:": return Ui.tr("Recently added");
+            case "sort:" + Recs.SORT_MINE: return Ui.tr("My rating");
+            case "sort:" + Recs.SORT_NEW: return Ui.tr("Newest release");
+            case "sort:" + Recs.SORT_RATED: return Ui.tr("IMDb rating");
             case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
             case "side:" + Recs.LIBRARY: return Ui.tr("My library");
             case "kind:": return Ui.tr("Movies · Series");
@@ -4219,7 +4318,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int ink = blend(0xEBFFFFFF, L_INK, f);
             lTip.setColor(ink);
             lTip.setAlpha(255);
-            if (menuChecked[i]) Symbols.draw(getContext(), c, "check", cell.left + 32 * k, cell.centerY(), 24 * k, ink);
+            String copy = copySymbol(menuActions.get(i));
+            if (copy != null) {   // the quality list: each copy's symbol in its colour, the check after the name
+                Symbols.draw(getContext(), c, copy, cell.left + 32 * k, cell.centerY(), 24 * k, blend(copy.equals("videocam") ? COPY_CINEMA : COPY_GOOD, L_INK, f));
+                if (menuChecked[i]) Symbols.draw(getContext(), c, "check", cell.right - 32 * k, cell.centerY(), 24 * k, ink);
+            } else if (menuChecked[i]) {
+                Symbols.draw(getContext(), c, "check", cell.left + 32 * k, cell.centerY(), 24 * k, ink);
+            }
             c.drawText(menuLabels[i], cell.left + DD_TEXT * k, cell.centerY() + Ui.halfCap(lTip), lTip);
         }
         lTip.setTextAlign(Paint.Align.CENTER);
@@ -4581,6 +4686,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         } else {
             infoActions.add(Feedback.WATCHED);
             infoItems.add(null);
+            if (p.id > 0 && !Kids.on()) {   // one only Jellyfin knows has no TMDB page to heart
+                infoActions.add(FAVORITE);
+                infoItems.add(null);
+            }
             infoActions.add(Feedback.UP);
             infoItems.add(null);
             if (inRow && p.jellyfin == null) {   // Remove: only a title in the picks (a search result isn't in a row)
@@ -5770,7 +5879,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Your verdicts and Download are round buttons, a symbol each: the name shows under the one in focus (three long pills ran off the row). */
     private boolean infoRound(int i) {
         String a = infoActions.get(i);
-        return a.equals(Feedback.WATCHED) || a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(DOWNLOAD);
+        return a.equals(Feedback.WATCHED) || a.equals(FAVORITE) || a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(DOWNLOAD);
     }
 
     /** 1: a place to watch it (a service's tile, Jellyfin, Stremio); 0: an action pill (download, trailer, watchlist, watched, not interested). */
@@ -5941,6 +6050,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case Feedback.UP: return up ? Ui.tr("On watchlist") : Ui.tr("Watchlist");
             case REMIND: return up ? Ui.tr("Reminder set") : Ui.tr("Remind me");
             case Feedback.DOWN: return Ui.tr("Not interested");
+            case FAVORITE: return Account.favorite(getContext(), Recs.key(infoPick)) ? Ui.tr("In Favorites") : Ui.tr("Add to Favorites");
             case Feedback.WATCHED: return rated > 0 ? Ui.trf("Watched · {n}/10", "n", rated)
                     : Account.watched(getContext(), Recs.key(infoPick)) ? Ui.tr("Watched") : Ui.tr("Mark as watched");
             case EPISODE: return epPill;
@@ -6092,6 +6202,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (epOn && !epSeasons.isEmpty()) enterEp();
         } else if (a.equals(Feedback.WATCHED)) {
             openRatingMenu(p, r);
+        } else if (a.equals(FAVORITE)) {
+            String key = Recs.key(p);
+            if (Account.favorite(getContext(), key)) {
+                favorite(p, false);
+            } else if (Account.watchedRating(getContext(), key) > 0) {
+                favorite(p, true);
+            } else {   // not rated yet: a favorite is one you watched, so its rating first
+                openRatingMenu(p, r);
+                heartAfterRating = p;
+                showToast(Ui.tr("Rate it to add it to Favorites"), NOTE_INFO);
+            }
         } else if (a.equals(Feedback.UP) || a.equals(Feedback.DOWN) || a.equals(REMIND)) {
             verdict(p, a.equals(REMIND) ? Feedback.UP : a);
             layoutInfoPills();   // "· given" follows
@@ -6369,12 +6490,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             String a = infoActions.get(i);
             RectF rr = infoRects[i];
             float f = Ui.clamp(infoFocus[i].value), rad = rr.height() / 2;
-            boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watched(getContext(), Recs.key(p)));
+            boolean heart = a.equals(FAVORITE);
+            boolean given = a.equals(p.verdict) || (a.equals(Feedback.WATCHED) && Account.watched(getContext(), Recs.key(p))) || (heart && Account.favorite(getContext(), Recs.key(p)));
+            int givenInk = heart ? HEART : GIVEN;
             liftShadow(c, rr, rad, f, 0.8f, 0.5f);
             scene.glass(c, rr, rad, SMOKE, 0.55f, 0, 0, 0.02f, 1 - f);
             fill.setShader(null);
-            if (given && f < 0.99f) {   // a verdict already given: the capsule is tinted green
-                fill.setColor(Ui.alpha(GIVEN, 0.2f * (1 - f)));
+            if (given && !infoRound(i) && f < 0.99f) {   // a pill already given ("Reminder set") is tinted green; a round button's coloured symbol says it alone
+                fill.setColor(Ui.alpha(givenInk, 0.2f * (1 - f)));
                 c.drawRoundRect(rr, rad, rad, fill);
             }
             if (f > 0.01f) {
@@ -6397,7 +6520,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 Symbols.draw(getContext(), c, state == Downloads.PAUSED ? "pause" : state == Downloads.FAILED || state == Downloads.STALLED ? "warning" : "download",
                         icx, icy, 15 * k, color);
             } else if (!drawBrand(c, a, icx, icy, 20 * k)) {
-                Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? GIVEN : blend(0xFFFFFFFF, L_INK, f));
+                Symbols.draw(getContext(), c, menuSymbol(a, given), icx, icy, 20 * k, given ? givenInk : blend(0xFFFFFFFF, L_INK, f));
             }
             if (round) {   // its name: under it, while it has the focus
                 if (f > 0.01f && infoLabels[i] != null) {
@@ -7381,9 +7504,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         fill.setShader(null);
         fill.setColor(Ui.alpha(0xFF000000, 0.62f * m));
         if (r != fPanel) c.drawRect(screen, fill);   // the cards change as the filters do: no dim over them
-        int save = c.saveLayerAlpha(r.left - 4, r.top - 4, w, r.bottom + 28 * k, Math.round(255 * m));
+        // See-through: a lighter tint over the frost, and a little of what is behind the panel itself.
+        int save = c.saveLayerAlpha(r.left - 4, r.top - 4, w, r.bottom + 28 * k, Math.round(255 * 0.98f * m));
         c.translate((1 - m) * dx * k, (1 - m) * dy * k);
-        scene.glass(c, r, 44 * k, SMOKE, 0.78f, 0, 0, 0.02f, 1);
+        scene.glass(c, r, 44 * k, SMOKE, 0.73f, 0, 0, 0.02f, 1);
         c.restoreToCount(save);
     }
 
@@ -8625,7 +8749,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawRoundRect(cell, cr, cr, border);
             drawFocusRing(c, cell, cr, rf);
             if (t != null) drawBadges(c, p, rs, 0);
-            if (t != null && Feedback.UP.equals(p.verdict)) drawVerdict(c, rs, p.upcoming());
+            if (t != null && Feedback.UP.equals(p.verdict)) drawVerdict(c, rs, p.upcoming() ? "bell" : "bookmark", GIVEN);
             if (resultLabels[i] == null) resultLabels[i] = TextUtils.ellipsize(p.title == null ? "" : p.title, sTitle, S_W * k, TextUtils.TruncateAt.END).toString();
             if (resultMetas[i] == null) resultMetas[i] = p.meta == null ? "" : TextUtils.ellipsize(p.meta, sMeta, S_W * k, TextUtils.TruncateAt.END).toString();
             sTitle.setColor(blend(0xD9FFFFFF, 0xFFFFFFFF, rf));
@@ -9112,6 +9236,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final List<String> filters = new ArrayList<>();
     private final String[] filterLabels = new String[FILTERS_MAX];
     private final float[] filterWidths = new float[FILTERS_MAX];
+    private final String[] filterIcons = new String[FILTERS_MAX], filterCaps = new String[FILTERS_MAX];   // a row's symbol (null: none) and the small line saying what it filters ("": none)
+    private static final float F_ICON = 28, F_TEXT = 76;   // the symbol's circle, and where the text starts after it
     private final int[] filterCounts = new int[FILTERS_MAX], filterAt = new int[FILTERS_MAX];   // a row of one choice: how many, and which is on
     private final boolean[] filterLit = new boolean[FILTERS_MAX];   // languages or genres chosen
     private final RectF fPanel = new RectF(), fRow = new RectF();
@@ -9125,29 +9251,36 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** How many filters narrow the tab's row: what Clear takes off. */
     private int filterCount(Tabs.Tab t) {
-        return (recs.tabKind(t).isEmpty() ? 0 : 1) + (recs.tabLanguages(t).isEmpty() ? 0 : 1) + (recs.tabGenres(t).isEmpty() ? 0 : 1);
+        // Only what narrows the list shown: the TamilRock side has no kind or genre row, so those chosen on another side don't count there.
+        int languages = recs.tabLanguages(t).isEmpty() ? 0 : 1;
+        if (recs.torrentsOn(t)) return languages + (recs.torrentCopies().isEmpty() ? 0 : 1);
+        if (recs.favoritesOn(t)) languages += (recs.favShow().isEmpty() ? 0 : 1) + (recs.favSort().isEmpty() ? 0 : 1);
+        return languages + (recs.tabKind(t).isEmpty() ? 0 : 1) + (recs.tabGenres(t).isEmpty() ? 0 : 1);
     }
 
     private boolean filtered(Tabs.Tab t) {
         return filterCount(t) > 0;
     }
 
-    /** A filter that takes more than one choice: languages, genres. */
+    /** A filter that takes more than one choice: languages, genres, the TamilRock list's copies. */
     private static boolean several(String a) {
-        return a.equals("lang") || a.equals("genre");
+        return a.equals("lang") || a.equals("genre") || a.equals("copy");
     }
 
     private String severalOn(String a) {
-        return a.equals("lang") ? recs.tabLanguages(openTab()) : recs.tabGenres(openTab());
+        return a.equals("lang") ? recs.tabLanguages(openTab()) : a.equals("copy") ? recs.torrentCopies() : recs.tabGenres(openTab());
     }
 
     /** The choices of a row that takes one; null for languages, genres, Clear and Other picks. */
     private String[] options(String a) {
         switch (a) {
             case "mode": return new String[] {"mode:trend", "mode:rated"};
-            case "when": return Recs.radarrSetUp() ? new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON, "when:" + Recs.TMV}
+            case "when": return Recs.radarrSetUp() ? new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON, "when:" + Recs.TMV, "when:" + Recs.YTS}
                     : new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON};
-            case "side": return new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.LIBRARY};
+            case "show": return new String[] {"show:", "show:" + Recs.SHOW_HEARTS, "show:" + Recs.SHOW_TOP, "show:" + Recs.SHOW_ALL};
+            case "sort": return new String[] {"sort:", "sort:" + Recs.SORT_MINE, "sort:" + Recs.SORT_NEW, "sort:" + Recs.SORT_RATED};
+            case "side": return JellyfinUser.on() ? new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.FAV, "side:" + Recs.LIBRARY}
+                    : new String[] {"side:", "side:" + Recs.FAV};   // without a library the watchlist is the list itself
             case "window": return Recs.rated(recs.trendingWindow()) ? Recs.RATED : Recs.TREND;
             case "kind": return new String[] {"kind:", "kind:movie", "kind:tv"};
             default: return null;
@@ -9160,6 +9293,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "mode": return Recs.rated(recs.trendingWindow()) ? "mode:rated" : "mode:trend";
             case "when": return "when:" + recs.otherWhen();
             case "side": return "side:" + recs.listSide();
+            case "show": return "show:" + recs.favShow();
+            case "sort": return "sort:" + recs.favSort();
             case "window": return recs.trendingWindow();
             default: return "kind:" + recs.tabKind(openTab());
         }
@@ -9170,8 +9305,41 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (o.startsWith("mode:")) recs.setTrendingWindow(value.equals("rated") ? Recs.RATED[Recs.RATED.length - 1] : Recs.TREND[0]);
         else if (o.startsWith("when:")) recs.setOtherWhen(value);
         else if (o.startsWith("side:")) recs.setListSide(value);
+        else if (o.startsWith("show:")) recs.setFavShow(value);
+        else if (o.startsWith("sort:")) recs.setFavSort(value);
         else if (o.startsWith("kind:")) recs.setTabKind(openTab(), value);
         else recs.setTrendingWindow(o);
+    }
+
+    /** The symbol in a row's circle; none on a row of one choice (its arrows and bars say what it is), but for Favorites' Show and Sort, which need their caption. */
+    private static String filterIcon(String a) {
+        switch (a) {
+            case "lang": return "language";
+            case "genre": return "genre";
+            case "copy": return "quality";
+            case "show": return "heart";
+            case "sort": return "sort";
+            case CLEAR_FILTERS: return "filter_off";
+            case FRESH: return "shuffle";
+            default: return null;
+        }
+    }
+
+    /** What a list's row filters, above what is chosen: "Tamil" alone doesn't say it is a language. */
+    private static String filterCap(String a) {
+        String cap = a.equals("lang") ? Ui.tr("Languages") : a.equals("genre") ? Ui.tr("Genres") : a.equals("copy") ? Ui.tr("Quality")
+                : a.equals("show") ? Ui.tr("filter|Show") : a.equals("sort") ? Ui.tr("Sort by") : "";
+        return cap.toUpperCase(Ui.locale());
+    }
+
+    /** A copy's symbol in the quality list, or null. */
+    private static String copySymbol(String action) {
+        switch (action) {
+            case "copy:" + Releases.CAM: return "videocam";
+            case "copy:" + Releases.HD: return "quality";
+            case "copy:" + Releases.BLURAY: return "disc";
+            default: return null;
+        }
     }
 
     /** `brief`: too long for the row, so two choices are "Tamil +1" as well. */
@@ -9198,11 +9366,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         filters.clear();
         if (t.trending) java.util.Collections.addAll(filters, "mode", "window");
         if (t.other) filters.add("when");
-        if (t.watchlist && JellyfinUser.on()) filters.add("side");
+        if (t.watchlist) filters.add("side");
         boolean feed = recs.torrentsOn(t);   // films only, and no genre before TMDB's details
+        if (recs.favoritesOn(t)) java.util.Collections.addAll(filters, "show", "sort");
         if (!feed) filters.add("kind");
         if (Tabs.choices(t).size() > 1) filters.add("lang");
         if (!feed && !recs.genreChoices(t).isEmpty()) filters.add("genre");
+        if (feed && !recs.copyChoices().isEmpty()) filters.add("copy");
         if (filtered(t)) filters.add(CLEAR_FILTERS);
         filters.add(FRESH);
         filterIndex = Math.max(0, filters.contains(at) ? filters.indexOf(at) : Math.min(filterIndex, filters.size() - 1));
@@ -9212,11 +9382,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < filters.size(); i++) {
             String a = filters.get(i);
             String[] o = options(a);
-            filterCounts[i] = o == null ? 0 : o.length;
+            filterIcons[i] = filterIcon(a);
+            filterCounts[i] = o == null || filterIcons[i] != null ? 0 : o.length;   // Show and Sort: a symbol and a caption, no bars
             filterAt[i] = o == null ? 0 : Math.max(0, Arrays.asList(o).indexOf(optionOn(a)));
-            filterLit[i] = several(a) && !severalOn(a).isEmpty();
+            filterLit[i] = several(a) ? !severalOn(a).isEmpty() : filterCounts[i] == 0 && o != null && !optionOn(a).endsWith(":");
+            filterCaps[i] = filterCap(a);
+            float fits = filterIcons[i] == null ? room : room - (F_TEXT - 30) * k;   // the circle takes more than the left arrow did
             filterLabels[i] = filterLabel(a, false);
-            if (dName.measureText(filterLabels[i]) > room) filterLabels[i] = filterLabel(a, true);
+            if (dName.measureText(filterLabels[i]) > fits) filterLabels[i] = filterLabel(a, true);
             filterWidths[i] = dName.measureText(filterLabels[i]);
         }
     }
@@ -9267,9 +9440,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             int n = filterCounts[i], ink = blend(filterLit[i] ? ACCENT : 0xFFFFFFFF, L_INK, t);
             float cy = n > 0 ? cell.top + 40 * k : cell.centerY(), base = cy + Ui.halfCap(dName);
             dName.setColor(ink);
-            if (n == 0) {   // languages, genres: OK opens their list; Clear; Other picks
-                c.drawText(filterLabels[i], cell.left + in, base, dName);
-                if (several(filters.get(i))) chevron(c, cell.right - in - 6 * k, cy, 1, ink);
+            if (n == 0) {   // languages, genres, quality: OK opens their list; Clear; Other picks
+                float tx = cell.left + in;
+                if (filterIcons[i] != null) {
+                    float icx = tx + F_ICON * k;
+                    fill.setColor(blend(0x1AFFFFFF, 0x14000000, t));
+                    c.drawCircle(icx, cy, F_ICON * k, fill);
+                    Symbols.draw(getContext(), c, filterIcons[i], icx, cy, 24 * k, blend(0xFFFFFFFF, L_INK, t));
+                    tx += F_TEXT * k;
+                }
+                if (!filterCaps[i].isEmpty()) {
+                    fitPaint.set(dName);
+                    fitPaint.setTextSize(16 * k);
+                    fitPaint.setLetterSpacing(0.09f);
+                    fitPaint.setColor(Ui.alpha(blend(0xFFFFFFFF, L_INK, t), 0.55f));
+                    c.drawText(filterCaps[i], tx, cy - 13 * k, fitPaint);
+                    base = cy + 28 * k;
+                }
+                c.drawText(filterLabels[i], tx, base, dName);
+                if (several(filters.get(i)) || options(filters.get(i)) != null) chevron(c, cell.right - in - 6 * k, cy, 1, ink);
                 continue;
             }
             // One choice: Left and Right change it; a bar per choice under it, the one that is on in colour
@@ -9375,10 +9564,26 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (a.equals(CLEAR_FILTERS)) {
             click.open();
-            recs.setTabKind(t, "");
             if (Tabs.choices(t).size() > 1) recs.setTabLanguages(t, "");
-            recs.setTabGenres(t, "");
+            if (recs.favoritesOn(t)) {
+                recs.setFavShow("");
+                recs.setFavSort("");
+            }
+            if (recs.torrentsOn(t)) {
+                recs.setTorrentCopies("");
+            } else {
+                recs.setTabKind(t, "");
+                recs.setTabGenres(t, "");
+            }
             filtersChanged();
+            return;
+        }
+        String[] o = options(a);
+        if (o != null && filterIcon(a) != null) {   // Show, Sort: OK is the next choice, as Right is
+            click.move();
+            setOption(o[wrap(Math.max(0, Arrays.asList(o).indexOf(optionOn(a))), 1, o.length)]);
+            filtersChanged();
+            announceForAccessibility(filterText(filterIndex));
             return;
         }
         if (!several(a)) {
@@ -9387,7 +9592,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         menuActions.clear();
         menuActions.add(a + ":");
-        for (String one : a.equals("lang") ? Tabs.choices(t) : recs.genreChoices(t)) menuActions.add(a + ":" + one);
+        for (String one : a.equals("lang") ? Tabs.choices(t) : a.equals("copy") ? recs.copyChoices() : recs.genreChoices(t)) menuActions.add(a + ":" + one);
         menuFilter = a;
         menuPills = FILTER;
         filterRow(filterIndex, fRow);
@@ -9407,8 +9612,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         click.open();
         boolean language = menuFilter.equals("lang");
         String one = a.substring(a.indexOf(':') + 1);
-        String now = one.isEmpty() ? "" : Rows.toggled(severalOn(menuFilter), one, language ? Tabs.choices(t) : Genres.offered(recs.tabKind(t)));
+        boolean copy = menuFilter.equals("copy");
+        String now = one.isEmpty() ? "" : Rows.toggled(severalOn(menuFilter), one, language ? Tabs.choices(t) : copy ? recs.copyChoices() : Genres.offered(recs.tabKind(t)));
         if (language) recs.setTabLanguages(t, now);
+        else if (copy) recs.setTorrentCopies(now);
         else recs.setTabGenres(t, now);
         filtersChanged();
         layoutMenu();
@@ -9507,13 +9714,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         for (Recs.Pick p : cards) p.verdict = Account.verdict(getContext(), Recs.key(p));
         emptyList = "";
-        if (current.watchlist && cards.isEmpty()) {
+        if (cards.isEmpty() && recs.favoritesOn(current)) {
+            emptyList = recs.reloading(current) ? "" : filtered(current) ? Ui.tr("Nothing here with these filters")
+                    : Ui.tr("Nothing here yet: press the heart on a title's page, or rate one Good or Loved it");
+        } else if (current.watchlist && cards.isEmpty()) {
             emptyList = listNote(current);
         } else if (cards.isEmpty() && recs.torrentsOn(current)) {
-            int state = recs.torrentsState();
-            emptyList = state == Radarr.UNREACHABLE || state == Radarr.UNAUTHORIZED ? dlFailText(state, "")
+            boolean yts = Recs.YTS.equals(recs.otherWhen());   // its list doesn't come through Radarr
+            int state = yts ? Radarr.OK : recs.torrentsState();
+            emptyList = yts && recs.ytsFailed() ? Ui.trf("{name} didn't answer. Try again in a moment.", "name", "YTS")
+                    : state == Radarr.UNREACHABLE || state == Radarr.UNAUTHORIZED ? dlFailText(state, "")
                     : state != Radarr.OK ? Ui.tr("Radarr sent an answer I couldn't read.")
-                    : !recs.tabLanguages(current).isEmpty() && !recs.reloading(current) ? Ui.tr("Nothing here with these filters") : "";
+                    : !(recs.tabLanguages(current) + recs.torrentCopies()).isEmpty() && !recs.reloading(current) && !recs.loadingMore(current) ? Ui.tr("Nothing here with these filters") : "";
         } else if (cards.isEmpty() && filtered(current) && !recs.loadingMore(current)) {
             emptyList = Ui.tr("Nothing here with these filters");
         }
@@ -10238,7 +10450,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (p != null) {
             if (img != null) drawBadges(c, p, s, f);
-            if (img != null && Feedback.UP.equals(p.verdict)) drawVerdict(c, s, p.upcoming());
+            if (img != null && Feedback.UP.equals(p.verdict)) drawVerdict(c, s, p.upcoming() ? "bell" : "bookmark", GIVEN);
+            else if (img != null && p.fav) drawVerdict(c, s, "heart", HEART);
             // The text under the card fades while its menu is open (the row of buttons takes its place).
             float textA = menuPick == p && menu.value > 0.001f ? 1 - Ui.clamp(menu.value) : 1;
             int titleA = lCardTitle.getAlpha(), metaA = lCardMeta.getAlpha();
@@ -10247,11 +10460,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(TextUtils.ellipsize(p.title, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 46 * k, lCardTitle);
             lCardTitle.setAlpha(titleA);
             // Genre · runtime · service: always under the large card, and under a small one while it is focused.
-            String meta = metaOf(p);
-            if (!meta.isEmpty() && (isWide || f > 0.01f)) {
+            String meta = isWide || f > 0.01f ? cardMeta(p, isWide && tabMixed) : "";
+            if (!meta.isEmpty()) {
                 fitPaint.set(lCardMeta);
                 lCardMeta.setAlpha(Math.round(metaA * textA * (isWide ? 1 : f)));
-                drawMeta(c, p, TextUtils.ellipsize(isWide && tabMixed && p.torrent.isEmpty() ? metaWithLanguage(p) : meta, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 80 * k, lCardMeta);
+                drawMeta(c, p, TextUtils.ellipsize(meta, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 80 * k, lCardMeta);
             }
             lCardMeta.setAlpha(metaA);   // why this pick (p.reason) is on the Info page: three lines under a card was too much
         }
@@ -10308,12 +10521,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return in;
     }
 
-    /** On your watchlist: a bookmark top left on the card; on a title not out yet, the bell of your reminder. */
-    private void drawVerdict(Canvas c, float s, boolean reminder) {
+    /** On your watchlist: a bookmark top left on the card; on a title not out yet, the bell of your reminder; in the Favorites list, a red heart. */
+    private void drawVerdict(Canvas c, float s, String symbol, int color) {
         float h = 34 * k * s, m = 14 * k * s;
         tmp.set(cell.left + m, cell.top + m, cell.left + m + h, cell.top + m + h);
         c.drawRoundRect(tmp, h / 2, h / 2, scorePill);
-        Symbols.draw(getContext(), c, reminder ? "bell" : "bookmark", tmp.centerX(), tmp.centerY(), 17 * k * s, GIVEN);
+        Symbols.draw(getContext(), c, symbol, tmp.centerX(), tmp.centerY(), 17 * k * s, color);
     }
 
     /** "2" to "9": how many of the TV's apps have the title (text made once: nothing is built while drawing). */

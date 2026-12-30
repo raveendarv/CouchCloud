@@ -175,7 +175,7 @@ final class Releases {
 
     /** One film in an indexer's feed: its posts (one per language and copy) read together. */
     static final class Post {
-        String name = "", source = "";   // source: its best copy ("WEB-DL", "CAM"), "" when no name says
+        String name = "", source = "", imdb = "";   // source: its best copy ("WEB-DL", "CAM"), "" when no name says; imdb: YTS says it
         int year;
         double hours = -1;   // since its newest post; -1 unknown
         List<String> languages = new ArrayList<>(), resolutions = new ArrayList<>();
@@ -205,24 +205,68 @@ final class Releases {
                 films.put(key, p);
             }
             if (r.hours >= 0 && (p.hours < 0 || r.hours < p.hours)) p.hours = r.hours;
-            for (String chip : r.chips) {
-                if (isResolution(chip) && !p.resolutions.contains(chip)) p.resolutions.add(chip);
-                if (sourceRank(chip) < sourceRank(p.source)) p.source = chip;
-            }
+            copies(p, r.chips);
             for (String l : r.languages) if (!l.equals("Multi") && !p.languages.contains(l)) p.languages.add(l);
         }
         List<Post> out = new ArrayList<>(films.values());
-        for (Post p : out) {
-            Collections.sort(p.resolutions, new Comparator<String>() {
-                @Override public int compare(String a, String b) { return resolutionRank(a) - resolutionRank(b); }
-            });
-        }
         Collections.sort(out, new Comparator<Post>() {   // stable: the feed's order on a tie
             @Override public int compare(Post a, Post b) {
                 return Double.compare(a.hours >= 0 ? a.hours : Double.MAX_VALUE, b.hours >= 0 ? b.hours : Double.MAX_VALUE);
             }
         });
         return out;
+    }
+
+    /** One more copy of a film: its size joins the film's (biggest first), and its source is the film's when it is the better one. */
+    private static void copies(Post p, List<String> chips) {
+        for (String chip : chips) {
+            if (isResolution(chip) && !p.resolutions.contains(chip)) p.resolutions.add(chip);
+            if (sourceRank(chip) < sourceRank(p.source)) p.source = chip;
+        }
+        Collections.sort(p.resolutions, new Comparator<String>() {
+            @Override public int compare(String a, String b) { return resolutionRank(a) - resolutionRank(b); }
+        });
+    }
+
+    /**
+     * A page of YTS's own list (list_movies.json, newest first), in its order: each film with its IMDb id, its copies
+     * read together and the hours since it was added (`now` in ms). A page past the last is empty; a film without an
+     * IMDb id is left out. Text that isn't YTS's answer: IllegalArgumentException.
+     */
+    static List<Post> yts(String json, long now) {
+        Object root = json(json), data = root instanceof Map ? ((Map<?, ?>) root).get("data") : null;
+        if (!(data instanceof Map)) throw new IllegalArgumentException("no data");
+        List<Post> out = new ArrayList<>();
+        Object movies = ((Map<?, ?>) data).get("movies");
+        if (movies instanceof List) for (Object o : (List<?>) movies) {
+            if (!(o instanceof Map)) continue;
+            Map<?, ?> m = (Map<?, ?>) o;
+            Post p = new Post();
+            p.imdb = orEmpty(str(m.get("imdb_code")));
+            if (!p.imdb.matches("tt[0-9]+")) continue;   // it goes into TMDB's address as it is
+            p.name = orEmpty(str(m.get("title")));
+            p.year = (int) num(m.get("year"), 0);
+            String language = orEmpty(str(m.get("language")));   // its code here ("ta"), where a feed's posts have names
+            if (!language.isEmpty()) p.languages.add(language);
+            double at = num(m.get("date_uploaded_unix"), 0);
+            if (at > 0) p.hours = Math.max(0, (now / 1000.0 - at) / 3600);
+            Object torrents = m.get("torrents");
+            if (torrents instanceof List) for (Object t : (List<?>) torrents) {   // {"quality":"2160p","type":"web"}
+                if (t instanceof Map) copies(p, chips(orEmpty(str(((Map<?, ?>) t).get("quality"))) + " " + orEmpty(str(((Map<?, ?>) t).get("type")))));
+            }
+            out.add(p);
+        }
+        return out;
+    }
+
+    static final String CAM = "CAM", HD = "HD", BLURAY = "BluRay";
+
+    /**
+     * A copy's source in three grades: CAM (filmed in a cinema), BluRay (from the disc, a Remux too), HD (everything
+     * between: WEB-DL is the streaming service's own file, HDRip and WEBRip a smaller encode of it). "" stays "".
+     */
+    static String grade(String source) {
+        return source.isEmpty() ? "" : source.equals(CAM) ? CAM : source.equals(BLURAY) || source.equals("Remux") ? BLURAY : HD;
     }
 
     /** SOURCE lists the best copy first; a chip that is no source comes after them all. */
@@ -350,6 +394,16 @@ final class Releases {
     static String firstPath(String json) {
         Map<?, ?> m = firstObject(json);
         return m == null ? null : str(m.get("path"));
+    }
+
+    /** Prowlarr's list of indexers: the id of the one named like `site` (lower case), or -1. */
+    static int indexerId(String json, String site) {
+        Object root = read(json);
+        if (root instanceof List) for (Object o : (List<?>) root) {
+            String name = o instanceof Map ? str(((Map<?, ?>) o).get("name")) : null;
+            if (name != null && name.toLowerCase(Locale.ROOT).contains(site)) return (int) num(((Map<?, ?>) o).get("id"), -1);
+        }
+        return -1;
     }
 
     static int firstId(String json) {

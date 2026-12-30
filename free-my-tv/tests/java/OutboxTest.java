@@ -24,6 +24,7 @@ public final class OutboxTest {
         pullKeepsThePendingOps();
         pullKeepsMixedWatchlistOrder();
         restoredAccountIsNotAFreshPull();
+        heartsAndTheirDates();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -134,6 +135,30 @@ public final class OutboxTest {
         check("a restored timestamp is not a successful live pull", !o.pulledHere());
         o.pulled(Collections.emptyMap(), Collections.emptySet(), Collections.emptySet(), NOW + 1);
         check("a live pull counts even when the account lists are empty", o.pulledHere());
+    }
+
+    static void heartsAndTheirDates() {
+        Outbox o = new Outbox();
+        Map<String, Double> rated = new HashMap<>();
+        Map<String, Long> ratedAt = new HashMap<>();
+        rated.put("movie:1", 8.0);
+        ratedAt.put("movie:1", NOW - 5000);
+        rated.put("movie:2", 10.0);
+        ratedAt.put("movie:2", NOW - 9000);
+        rated.put("movie:3", Outbox.DOWN_RATING);
+        o.pulled(rated, ratedAt, Collections.emptySet(), Arrays.asList("tv:7", "movie:2"), NOW);
+        check("TMDB's favorites keep their order, without a real date", o.favoriteAt.get("tv:7") == 1 && !Outbox.dated(o.addedAt("tv:7")));
+        check("a rated favorite is dated by its rating", o.addedAt("movie:2") == NOW - 9000);
+        o.favorite("movie:1", "A", true, NOW + 1);
+        o.favorite("movie:1", "A", false, NOW + 2);
+        o.favorite("movie:1", "A", true, NOW + 3);
+        check("one favorite op per title", o.ops.size() == 1 && Outbox.FAVORITE.equals(o.ops.get(0).op));
+        check("hearts first and newest first, then the rated, a thumb down never",
+                o.mine().equals(Arrays.asList("movie:1", "movie:2", "tv:7")));
+        o.pulled(rated, ratedAt, Collections.emptySet(), Arrays.asList("tv:7", "movie:2"), NOW + 4);   // TMDB hasn't got the heart yet
+        check("a pending heart survives a pull, with its date", o.favorites.contains("movie:1") && o.addedAt("movie:1") == NOW + 3);
+        o.favorite("tv:7", "B", false, NOW + 5);
+        check("taken out", !o.favorites.contains("tv:7") && !o.mine().contains("tv:7") && o.seen().contains("movie:3"));
     }
 
     private static void check(String what, boolean ok) {

@@ -59,6 +59,8 @@ public class ReleasesTest {
     }
 
     public static void main(String[] args) {
+        eq(11, Releases.indexerId("[{\"id\":7,\"name\":\"YTS\"},{\"id\":11,\"name\":\"1TamilMV\",\"fields\":[{\"name\":\"x\"}]}]", "tamilmv"), "indexerId: by name");
+        eq(-1, Releases.indexerId("[{\"id\":7,\"name\":\"YTS\"}]", "tamilmv"), "indexerId: none");
         List<Releases.Row> rows = Releases.parse(SAMPLE, 60);
         List<String> want = new ArrayList<>();
         want.add("magnet:?xt=urn:btih:ABC&dn=a\"b");
@@ -190,6 +192,23 @@ public class ReleasesTest {
         eq(2, feed.size(), "feed: two films");
         eq("King (Part 2)|2026|CAM|[Telugu, Tamil]|[1080p, 720p]|42.0", feed.get(0).name + "|" + feed.get(0).year + "|" + feed.get(0).source + "|" + feed.get(0).languages + "|" + feed.get(0).resolutions + "|" + feed.get(0).hours, "feed: newest film, its posts together");
         eq("Aazhi|WEB-DL|96.2", feed.get(1).name + "|" + feed.get(1).source + "|" + feed.get(1).hours, "feed: the best copy and the newest post");
+
+        // YTS's own list: its order, the copies of a film together, no film without an IMDb id, an empty page past the end.
+        List<Releases.Post> yts = Releases.yts("{\"status\":\"ok\",\"data\":{\"movie_count\":3,\"movies\":["
+            + "{\"imdb_code\":\"tt38773219\",\"title\":\"Ebenezer\",\"year\":2026,\"language\":\"en\",\"date_uploaded_unix\":3600,\"torrents\":[{\"quality\":\"720p\",\"type\":\"web\"},{\"quality\":\"2160p\",\"type\":\"web\"},{\"quality\":\"1080p\",\"type\":\"web\"}]},"
+            + "{\"imdb_code\":\"\",\"title\":\"No id\",\"year\":2026},"
+            + "{\"imdb_code\":\"tt0058216\",\"title\":\"Hysteria\",\"year\":1965,\"torrents\":[{\"quality\":\"1080p\",\"type\":\"bluray\"}]}]}}", 2 * 3_600_000L);
+        eq(2, yts.size(), "yts: two films");
+        eq("tt38773219|Ebenezer|2026|[en]|WEB-DL|[4K, 1080p, 720p]|1.0", yts.get(0).imdb + "|" + yts.get(0).name + "|" + yts.get(0).year + "|" + yts.get(0).languages + "|" + yts.get(0).source + "|" + yts.get(0).resolutions + "|" + yts.get(0).hours, "yts: a film, its copies together");
+        eq("Hysteria|BluRay|BluRay|-1.0", yts.get(1).name + "|" + yts.get(1).source + "|" + Releases.grade(yts.get(1).source) + "|" + yts.get(1).hours, "yts: a disc copy, no date");
+        eq(0, Releases.yts("{\"status\":\"ok\",\"data\":{\"movie_count\":3,\"page_number\":9}}", 0).size(), "yts: past the last page");
+        boolean refused = false;
+        try {
+            Releases.yts("<html>blocked</html>", 0);
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        eq(true, refused, "yts: a page that isn't its answer");
 
         if (failures > 0) {
             System.out.println(failures + " failed");
