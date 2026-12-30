@@ -96,6 +96,19 @@ final class Radarr {
         return r;
     }
 
+    /** What every indexer's feed holds now (Radarr asks each of them: ten seconds or more). */
+    static Result latest(String base, String key) {
+        Result r = new Result();
+        try {
+            r.rows = Releases.parse(call(trim(base), key, "GET", "/api/v3/release", null, SEARCH, null), 1000, true);
+        } catch (Failure f) {
+            fail(r, f);
+        } catch (RuntimeException e) {
+            fail(r, new Failure(BAD_ANSWER, ""));
+        }
+        return r;
+    }
+
     static Result grab(String base, String key, String guid, int indexerId) {
         Result r = new Result();
         try {

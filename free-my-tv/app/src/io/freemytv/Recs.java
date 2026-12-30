@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -51,6 +52,12 @@ final class Recs {
         String title, backdrop, meta = "", app, pkg;
         String langMeta, langMetaOf;   // the home card's line with the language first, and the `meta` it was made from (not saved)
         int langMetaAt;
+        /** A film of the TamilRock list: "Tamil, Telugu|CAM|1080p, 720p" (its posts' languages, best copy, sizes), and when it was posted. */
+        String torrent = "";
+        long postedAt;
+        String feedLine, feedSource;   // the home card's line made of those, and the copy's name in it (not saved)
+        long feedLineAt;
+        int feedLineGen;
         String link;            // opens the title in its app (JustWatch, Watchmode), or null: the app's home
         /** The title's other services on the TV ({app, pkg}), and their links (app → link, "" = none): "Watch on" picks one. */
         List<String[]> alts = new ArrayList<>();
@@ -103,7 +110,8 @@ final class Recs {
         boolean other;          // New & upcoming tab: not out yet (window = SOON); the card opens the info page
         long inCinemas, streamingAt;   // the movie's theatrical and digital release dates in the region (TMDB release_dates), 0 = unknown
 
-        boolean upcoming() { return other && SOON.equals(window); }
+        /** Not out yet: on the Upcoming side, or (a search result, a title of "More like this") with a release date still ahead. */
+        boolean upcoming() { return (other && SOON.equals(window)) || releasedAt > System.currentTimeMillis(); }
         boolean art;            // the backdrop is key art with the title on it: the wide card shows all of it, not a cut around faces
         String logo;            // TMDB's title logo, laid over the wide card when the backdrop has no title on it (non-English titles)
         String poster;          // TMDB's poster: the narrow card's picture (made for that shape); in Search, the picture of a title without a backdrop
@@ -562,7 +570,7 @@ final class Recs {
     List<Pick> now(Tabs.Tab tab) {
         if (!hasKey(context) || tab == null) return new ArrayList<>();
         List<Pick> pool = candidates(tab);
-        if (pool.isEmpty() || tab.own()) return pool;
+        if (pool.isEmpty() || tab.own() || torrentsOn(tab)) return pool;
         String rk = rowKey(tab);
         synchronized (rowLock) {
             loadShown();
@@ -604,8 +612,20 @@ final class Recs {
             list.removeIf(p -> !Genres.fits(genres, p.kind, p.features));
             return Rows.filterListLanguage(list, language, p -> p.lang);
         }
+        if (torrentsOn(tab)) {   // the feed whole, newest first: only the language filter narrows it (a dub counts)
+            List<Pick> feed = lists.get(TMV);
+            List<String> only = new ArrayList<>();
+            for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
+            if (feed != null) for (Pick p : feed) {
+                List<String> dubs = Arrays.asList(p.torrent.split("\\|")[0].split(", "));
+                boolean speaks = only.isEmpty() || only.contains(p.lang);
+                for (String code : only) speaks |= dubs.contains(Languages.name(code));
+                if (speaks) list.add(p);
+            }
+            return list;
+        }
         if (source == null) return list;
-        if (tab.library) return new ArrayList<>(source);
+        if (tab.library || tab.torrents) return new ArrayList<>(source);
         Set<String> rated = Account.seen(context), profileSeen = ProfileStore.get(context).seen;   // rated (👎 too) or favorited: gone
         String window = tab.trending ? trendingWindow() : null, languages = tabLanguages(tab), kind = tabKind(tab), genres = tabGenres(tab);
         String when = tab.other ? otherWhen() : "";
@@ -784,7 +804,8 @@ final class Recs {
      */
     void fresh(Tabs.Tab tab) {
         if (tab == null) return;
-        if (tab.own()) {
+        if (tab.own() || torrentsOn(tab)) {
+            if (!tab.own()) myListFailedAt.remove(TMV);
             if (tab.watchlist) myListFailedAt.remove(LIBRARY);   // OK on the tab: you may have just turned the computer on
             reload(tab, 0);
             return;
@@ -806,7 +827,7 @@ final class Recs {
      * hear when they are in. Nothing when the row is full, is being extended, or found nothing more lately.
      */
     void more(Tabs.Tab tab) {
-        if (!hasKey(context) || tab == null || tab.own()) return;
+        if (!hasKey(context) || tab == null || tab.own() || torrentsOn(tab)) return;
         List<Pick> l = lists.get(tab.id);
         if (l == null || l.isEmpty()) return;   // no list yet: the refresh brings it
         final String rk = rowKey(tab);
@@ -1098,6 +1119,11 @@ final class Recs {
      */
     boolean reload(Tabs.Tab tab, long olderThan) {
         if (tab == null) return false;
+        if (torrentsOn(tab)) {   // the feed alone: New & upcoming's own list keeps its age
+            boolean asked = expire(TMV, olderThan < 30_000 ? olderThan : 10 * 60_000);
+            if (asked) refreshIfStale();
+            return asked;
+        }
         if (tab.watchlist && !myListInBackoff(tab.id)) Account.pullSoon();
         boolean asked = expire(tab.id, olderThan);
         // The library: opening the tab asks again after ten minutes; OK, or a download that just came in, at once.
@@ -1118,7 +1144,7 @@ final class Recs {
     /** reload()'s list hasn't come yet. */
     boolean reloading(Tabs.Tab tab) {
         if (tab == null) return false;
-        return waiting(tab.id) || (tab.watchlist && JellyfinUser.on() && waiting(LIBRARY));
+        return torrentsOn(tab) ? waiting(TMV) : waiting(tab.id) || (tab.watchlist && JellyfinUser.on() && waiting(LIBRARY));
     }
 
     private boolean waiting(String id) {
@@ -1197,9 +1223,11 @@ final class Recs {
         for (Tabs.Tab t : Tabs.sources()) {
             String id = t.id;
             if (t.own() && myListInBackoff(id)) continue;
+            boolean feedAway = t.torrents && !TMV.equals(otherWhen());
+            if (feedAway && !lists.containsKey(id)) continue;   // Radarr asks every indexer for it: not before it was ever chosen
             long at = listAts.getOrDefault(id, 0L);
             List<Pick> l = lists.get(id);
-            boolean expired = l == null || at == 0 || now - at > (t.library ? LIBRARY_EVERY : LIST_EVERY) || now < at;
+            boolean expired = l == null || at == 0 || now - at > (t.library || (t.torrents && !feedAway) ? LIBRARY_EVERY : LIST_EVERY) || now < at;
             if (expired || (!t.own() && (all || l.isEmpty()))) stale.add(t);
         }
         boolean missing = false;
@@ -1231,6 +1259,7 @@ final class Recs {
                 Tabs.Tab shown = current != null ? current : Tabs.enabled().get(0);
                 if (order.remove(shown)) order.add(0, shown);
                 if (shown.watchlist && order.remove(Tabs.MY_LIBRARY)) order.add(order.contains(shown) ? 1 : 0, Tabs.MY_LIBRARY);
+                if (torrentsOn(shown) && order.remove(Tabs.TORRENTS)) order.add(0, Tabs.TORRENTS);
                 int listFailures = 0;
                 String listError = "";
                 for (int i = 0; i < order.size(); i++) {
@@ -1734,7 +1763,81 @@ final class Recs {
 
     /** The New & upcoming tab's side: OUT (just released), SOON (coming) or "" for both together. Kept across restarts. */
     String otherWhen() {
-        return savedWhen();
+        String when = savedWhen();
+        return TMV.equals(when) && !radarrSetUp() ? "" : when;
+    }
+
+    /** The New & upcoming tab's "TamilRock" side: 1TamilMV's newest films, as your Radarr's indexer feed has them. */
+    static final String TMV = "tmv";
+    private static final String TMV_SITE = "tamilmv";
+    /** The answer to the last fetch of that feed (Radarr.OK…). */
+    private volatile int torrentsState = Radarr.OK;
+
+    int torrentsState() { return torrentsState; }
+
+    /** New & upcoming is showing that side. */
+    boolean torrentsOn(Tabs.Tab tab) {
+        return tab != null && tab.other && TMV.equals(otherWhen());
+    }
+
+    /**
+     * The feed's films, newest first, each matched to TMDB by its name and year (the same name, or the only answer:
+     * a post can use another of the film's names); one TMDB doesn't know, or has no picture of, is left out. Asked every
+     * 30 minutes while it is the list shown, else with the other lists, so the row misses no day.
+     */
+    private List<Pick> fetchTorrents(String id) throws IOException {
+        Radarr.Result r = Radarr.latest(Keys.radarrUrl(), Keys.radarr());
+        torrentsState = r.state;
+        if (r.state != Radarr.OK) throw new IOException("Radarr, state " + r.state);
+        Map<String, Pick> known = new HashMap<>();
+        List<Pick> old = lists.get(id), list = new ArrayList<>();
+        if (old != null) for (Pick p : old) known.put(key(p), p);
+        Map<String, Releases.Post> posts = new HashMap<>();
+        long now = System.currentTimeMillis();
+        for (Releases.Post post : Releases.latest(r.rows, TMV_SITE)) {
+            if (list.size() >= ROW_MAX) break;
+            String ck = "tmv:" + Titles.plain(post.name) + ":" + post.year;
+            int tmdb = cache.getInt(ck, 0);
+            Pick p = tmdb > 0 ? known.get("movie:" + tmdb) : null;
+            if (p == null) {
+                try {
+                    JSONArray a = get("/search/movie?query=" + URLEncoder.encode(post.name, "UTF-8") + "&year=" + post.year + "&include_adult=false").getJSONArray("results");
+                    JSONObject o = a.length() == 1 ? a.getJSONObject(0) : null;
+                    String want = Titles.plain(post.name);
+                    for (int i = 0; o == null && i < a.length(); i++) {
+                        JSONObject x = a.getJSONObject(i);
+                        if (want.equals(Titles.plain(x.optString("title"))) || want.equals(Titles.plain(x.optString("original_title")))) o = x;
+                    }
+                    String backdrop = o == null ? "" : o.optString("backdrop_path", "");
+                    if (backdrop.isEmpty() || "null".equals(backdrop)) {
+                        AppLog.w("tamilrock: TMDB has no “" + post.name + "” (" + post.year + ")" + (o == null ? "" : " with a picture"));
+                        continue;
+                    }
+                    p = pick(o, "movie", "", backdrop);
+                    cache.edit().putInt(ck, p.id).apply();
+                    if (known.containsKey(key(p))) p = known.get(key(p));   // the one on the card: it is filled in place
+                } catch (org.json.JSONException e) {
+                    throw new IOException(e);
+                }
+            }
+            Releases.Post first = posts.get(key(p));
+            if (first == null) {
+                posts.put(key(p), first = post);
+                list.add(p);
+            } else {   // the same film under its name in another language: one card, newest post's age
+                for (String l : post.languages) if (!first.languages.contains(l)) first.languages.add(l);
+                for (String res : post.resolutions) if (!first.resolutions.contains(res)) first.resolutions.add(res);
+            }
+            p.window = TMV;
+            p.torrent = String.join(", ", first.languages) + "|" + first.source + "|" + String.join(", ", first.resolutions);
+            p.postedAt = first.hours < 0 ? 0 : now - (long) (first.hours * 3_600_000);
+            p.feedLine = null;
+        }
+        int fresh = list.size();
+        // The feed holds about five days and has no second page: what it showed before stays in the row, after the newer ones.
+        if (old != null) for (Pick p : old) if (list.size() < ROW_MAX && !posts.containsKey(key(p))) list.add(p);
+        AppLog.w("tamilrock: " + fresh + " films in the feed, " + (list.size() - fresh) + " kept from before");
+        return list;
     }
 
     String savedWhen() {
@@ -1807,12 +1910,13 @@ final class Recs {
         if (myListInBackoff(id)) return false;
         List<Pick> list;
         try {
-            list = tab.library ? fetchLibrary(id) : fetchWatchlist(id);
+            list = tab.library ? fetchLibrary(id) : tab.torrents ? fetchTorrents(id) : fetchWatchlist(id);
         } catch (IOException | RuntimeException e) {
             boolean again = myListFailedAt.put(id, android.os.SystemClock.elapsedRealtime()) != null;
             listAts.remove(id);
             if (tab.library) libraryState = e instanceof Jellyfin.Failure ? ((Jellyfin.Failure) e).state : Jellyfin.ERROR;
-            if (tab.library && again) return false;   // the computer is still off: said once
+            if (tab.torrents) notifyListeners();   // the row says why it is empty
+            if ((tab.library || tab.torrents) && again) return false;   // the computer is still off: said once
             AppLog.w("recommendations: " + id + ": " + e);
             return false;
         }
@@ -2100,7 +2204,8 @@ final class Recs {
         if (!p.length.isEmpty()) parts.add(p.length);
         long now = System.currentTimeMillis();
         if (p.kind.equals("movie")) releaseDates(p, o);
-        if (p.releasedAt > now || p.inCinemas > now) {   // not out yet (the Others tab's Upcoming side): its dates instead of a service
+        boolean coming = p.releasedAt > now || p.inCinemas > now;
+        if (coming) {   // not out yet (the Others tab's Upcoming side): its dates instead of a service
             if (p.inCinemas > now) parts.add(Ui.trf("In cinemas {date}", "date", shortDate(p.inCinemas)));
             if (p.streamingAt > now) parts.add(Ui.trf("Streaming {date}", "date", shortDate(p.streamingAt)));
             if (p.inCinemas <= now && p.streamingAt <= now) parts.add(Ui.trf("Coming {date}", "date", shortDate(p.releasedAt)));
@@ -2111,6 +2216,10 @@ final class Recs {
         JSONObject br = wp == null ? null : wp.optJSONObject("results") == null ? null : wp.optJSONObject("results").optJSONObject(Prefs.region());
         p.alts.clear();
         p.elsewhere = p.rentOn = null;
+        if (coming) {   // TMDB hands a sequel to come the first film's services (7G Rainbow Colony 2: Sun Nxt)
+            br = null;
+            p.app = p.pkg = p.link = null;
+        }
         for (String offer : new String[] {"flatrate", "free", "ads", "rent", "buy"}) {
             JSONArray flat = br == null ? null : br.optJSONArray(offer);
             boolean streaming = !offer.equals("rent") && !offer.equals("buy");
@@ -2877,7 +2986,7 @@ final class Recs {
         if (key == null) throw new IOException("no TMDB key");
         boolean bearer = key.startsWith("eyJ");   // read access token (v4) or API key (v3)
         String url = API + path + (bearer ? "" : (path.contains("?") ? "&" : "?") + "api_key=" + URLEncoder.encode(key, "UTF-8"));
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = searchRequest((HttpURLConnection) new URL(url).openConnection());
         c.setConnectTimeout(8000);
         c.setReadTimeout(8000);
         c.setRequestProperty("Accept", "application/json");
@@ -2887,6 +2996,7 @@ final class Recs {
             if (code != 200) throw new HttpError(code);
             return new JSONObject(read(c.getInputStream()));
         } finally {
+            searchRequests.remove(c);
             c.disconnect();
         }
     }
@@ -3068,14 +3178,61 @@ final class Recs {
 
     private static final int SEARCH_MAX = 15, THUMBS = 40;   // a series' page shows 6 episodes and two rows of posters at once
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
-    private final ExecutorService searchIo = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
+    private final ExecutorService searchIo = Ui.background(1), searchFill = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
     private final int SEARCH_PAGES = Kids.on() ? 2 : 8;   // in a kids' profile each title of them is asked its rating
     private final List<Pick> results = new ArrayList<>();   // guarded by itself
     private final Map<String, Thumb> thumbs = new LinkedHashMap<String, Thumb>(32, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Thumb> eldest) { return size() > THUMBS; }
     };
     private final Set<String> thumbPending = new HashSet<>();   // guarded by thumbs
-    private volatile int searchSeq;
+    private static volatile int searchSeq;
+    /** The search a thread is working for (none: the rest of the app), and that search's open requests: the next search closes them. */
+    private static final ThreadLocal<Integer> searchOf = new ThreadLocal<>();
+    private static final Set<HttpURLConnection> searchRequests = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
+    private final ExecutorService searchCancel = Ui.background(1);   // closing a socket is network work: not on the UI thread
+    private volatile int thumbGen;   // a poster still waiting its turn when the results change is not downloaded
+
+    /** A request of a search's thread: refused once another search began, and closed by it while it waits for the answer. */
+    private static HttpURLConnection searchRequest(HttpURLConnection c) throws IOException {
+        Integer of = searchOf.get();
+        if (of == null) return c;
+        searchRequests.add(c);
+        if (of != searchSeq) {   // after the add: the search that began meanwhile may have closed the others already
+            searchRequests.remove(c);
+            throw new IOException("search cancelled");
+        }
+        return c;
+    }
+
+    /** `work` as the search `seq`'s: not started once another began. */
+    private static <T> java.util.concurrent.Callable<T> forSearch(final int seq, final java.util.concurrent.Callable<T> work) {
+        return () -> {
+            searchOf.set(seq);
+            try {
+                if (seq != searchSeq) throw new IOException("search cancelled");
+                return work.call();
+            } finally {
+                searchOf.remove();
+            }
+        };
+    }
+
+    /** The search before this one: its waiting requests are closed, and what it had not started doesn't start. */
+    private void cancelSearch() {
+        synchronized (searchQuiet) { searchQuiet.notifyAll(); }
+        searchCancel.execute(() -> {
+            for (HttpURLConnection c : searchRequests) {
+                if (searchRequests.remove(c)) c.disconnect();
+            }
+        });
+    }
+
+    /** The Search page closed: nothing more is asked for it. */
+    void stopSearch() {
+        ++searchSeq;
+        searching = false;
+        cancelSearch();
+    }
     private volatile boolean searching;
     private volatile String searchQuery = "", searchError = "", resultsQuery = "", searchMeant = "";
     private volatile boolean searchWide;
@@ -3084,9 +3241,9 @@ final class Recs {
     private final Map<String, JSONObject> searchAnswers = new LinkedHashMap<String, JSONObject>(32, 0.75f, true) {   // guarded by itself
         @Override protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) { return size() > 60; }
     };
-    private final Map<String, Pick> searchDetailed = new LinkedHashMap<String, Pick>(32, 0.75f, true) {   // only on searchIo
+    private final Map<String, Pick> searchDetailed = Collections.synchronizedMap(new LinkedHashMap<String, Pick>(32, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Pick> eldest) { return size() > 60; }
-    };
+    });
     /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
     volatile String searchKind = "", searchLang = "", searchGenres = "";   // genres: several, comma separated (Genres.ALL)
 
@@ -3104,7 +3261,8 @@ final class Recs {
     void search(String query, boolean typing) {
         final String q = query.trim();
         final int seq = ++searchSeq;
-        synchronized (searchQuiet) { searchQuiet.notifyAll(); }   // the search before this one stops waiting for a pause
+        final long asked = System.currentTimeMillis();
+        cancelSearch();   // the search before this one stops waiting for a pause, and for its answers
         searchQuery = q;
         searchError = "";
         searchMeant = "";
@@ -3118,15 +3276,20 @@ final class Recs {
         }
         searching = true;
         searchIo.execute(() -> {
+            searchOf.set(seq);
             try {
                 look(q, seq, typing, searchKind, searchLang, searchGenres);
             } catch (Exception e) {
-                if (seq == searchSeq) searchError = e.getMessage() == null ? e.toString() : e.getMessage();
-                AppLog.w("search: " + e.getMessage());
+                if (seq == searchSeq) {
+                    searchError = e.getMessage() == null ? e.toString() : e.getMessage();
+                    AppLog.w("search: " + e.getMessage());
+                }
             } finally {
+                searchOf.remove();
                 if (seq == searchSeq) {
                     searching = false;
                     notifyListeners();
+                    AppLog.w("search results after " + (System.currentTimeMillis() - asked) + " ms");
                 }
             }
         });
@@ -3142,9 +3305,9 @@ final class Recs {
         int deep = q.length() < 3 ? Math.min(2, SEARCH_PAGES) : SEARCH_PAGES;
         List<Future<JSONObject>> pages = new ArrayList<>();
         List<String> pageKinds = new ArrayList<>(Arrays.asList(kinds));
-        for (String kind : kinds) pages.add(askPage(q, kind, 1));
-        Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(() -> byPerson(q));
-        Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(() -> byKeyword(q, kinds, onlyLang, onlyGenres));
+        for (String kind : kinds) pages.add(askPage(q, kind, 1, seq));
+        Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(forSearch(seq, () -> byPerson(q)));
+        Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(forSearch(seq, () -> byKeyword(q, kinds, onlyLang, onlyGenres)));
         Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
         Map<String, Pick> found = new LinkedHashMap<>();
         Exception failed = null;
@@ -3154,7 +3317,7 @@ final class Recs {
                 JSONObject o = pages.get(n).get();
                 take(o.getJSONArray("results"), pageKinds.get(n), q, null, onlyKind, onlyLang, onlyGenres, yours, found);
                 for (int page = 2; n < kinds.length && page <= Math.min(deep, o.optInt("total_pages", 1)); page++) {
-                    pages.add(askPage(q, kinds[n], page));
+                    pages.add(askPage(q, kinds[n], page, seq));
                     pageKinds.add(kinds[n]);
                 }
             } catch (Exception e) {   // a page lost: the others still count
@@ -3198,7 +3361,7 @@ final class Recs {
         for (Pick p : found.values()) fits |= p.named;
         if (!fits && !looser.equals(q.toLowerCase(Locale.ROOT))) {   // nothing is named so: the plainer spelling (Ayyan → Ayan)
             List<Future<JSONObject>> again = new ArrayList<>();
-            for (String kind : kinds) again.add(askPage(looser, kind, 1));
+            for (String kind : kinds) again.add(askPage(looser, kind, 1, seq));
             for (int n = 0; n < again.size(); n++) {
                 try {
                     take(again.get(n).get().getJSONArray("results"), kinds[n], looser, null, onlyKind, onlyLang, onlyGenres, yours, found);
@@ -3233,16 +3396,44 @@ final class Recs {
             look(q, seq, typing, "", "", "");
             return;
         }
-        List<Pick> list = best(found);
-        for (int i = 0; i < list.size(); i++) {   // a result of the words before these keeps its details
+        final List<Pick> list = best(found);
+        keepDetails(list);
+        publish(list, q);
+        final boolean wait = !paused;
+        final int all = found.size();
+        final long began = System.currentTimeMillis();
+        // On their own thread: a filter changed meanwhile shows its results at once, not after the request in flight here.
+        searchFill.execute(() -> {
+            searchOf.set(seq);
+            try {
+                fill(list, q, seq, wait, all, began);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                searchOf.remove();
+            }
+        });
+    }
+
+    /** A result of the words before these keeps its details; true when one did. */
+    private boolean keepDetails(List<Pick> list) {
+        boolean kept = false;
+        for (int i = 0; i < list.size(); i++) {
             Pick p = list.get(i), had = searchDetailed.get(key(p));
-            if (had == null) continue;
+            if (had == null || had == p) continue;
             had.rank = p.rank;
             had.named = p.named;
             list.set(i, had);
+            kept = true;
         }
-        publish(list, q);
-        if (!paused && !quiet(seq)) return;
+        return kept;
+    }
+
+    /** Each result's details and link, one at a time; the search that follows stops it after the one in flight. */
+    private void fill(List<Pick> list, String q, int seq, boolean wait, int all, long began) throws InterruptedException {
+        if (wait && !quiet(seq)) return;
+        if (seq != searchSeq) return;
+        if (keepDetails(list)) publish(list, q);   // the one the search before this was still asking for
         int asked = 0;
         for (Pick p : list) {
             if (seq != searchSeq) return;
@@ -3250,21 +3441,23 @@ final class Recs {
             if (searchDetailed.containsKey(key(p))) continue;
             try {
                 fetchDetails(p);
+                if (seq != searchSeq) return;   // closed mid-way, maybe: its details are not kept, and its link is not asked
                 // The first few results TMDB has no service for ask JustWatch too (0.8 s each: not all fifteen).
                 if (p.pkg != null || (noService(p) && asked++ < 5)) findLink(p);
                 searchDetailed.put(key(p), p);
             } catch (Exception e) {
+                if (seq != searchSeq) return;
                 AppLog.w("search details “" + p.title + "”: " + e.getMessage());
             }
             if (seq != searchSeq) return;
             notifyListeners();   // its details are in; the order stays (Stremio plays what no app has)
         }
-        AppLog.w("search “" + q + "”: " + list.size() + " of " + found.size() + " shown" + (searchMeant.isEmpty() ? "" : ", meant “" + searchMeant + "”"));
+        AppLog.w("search “" + q + "”: " + list.size() + " of " + all + " shown" + (searchMeant.isEmpty() ? "" : ", meant “" + searchMeant + "”") + ", details " + (System.currentTimeMillis() - began) + " ms");
     }
 
-    private Future<JSONObject> askPage(String q, String kind, int page) throws IOException {
+    private Future<JSONObject> askPage(String q, String kind, int page, int seq) throws IOException {
         final String path = "/search/" + kind + "?query=" + URLEncoder.encode(q, "UTF-8") + "&language=" + lang() + "&include_adult=false&page=" + page;
-        return searchPages.submit(() -> searchGet(path));
+        return searchPages.submit(forSearch(seq, () -> searchGet(path)));
     }
 
     /** A search's answer (TMDB's by its path, another service's by its address), asked once while the Search page is used. */
@@ -3445,6 +3638,7 @@ final class Recs {
     }
 
     private void publish(List<Pick> list, String q) {
+        thumbGen++;
         synchronized (results) {
             results.clear();
             results.addAll(list);
@@ -4006,7 +4200,7 @@ final class Recs {
 
     /** A web page as a browser gets it. */
     private static String page(String url) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection c = searchRequest((HttpURLConnection) new URL(url).openConnection());
         c.setConnectTimeout(8000);
         c.setReadTimeout(15000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
@@ -4015,6 +4209,7 @@ final class Recs {
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
             return read(c.getInputStream());
         } finally {
+            searchRequests.remove(c);
             c.disconnect();
         }
     }
@@ -4188,8 +4383,14 @@ final class Recs {
             if (t != null) return t;
             if (failedLately("t:" + key, IMAGE_WAIT) || !thumbPending.add(key)) return null;
         }
+        final int gen = thumbGen;
         thumbIo.execute(() -> {
             try {
+                if (gen != thumbGen) {   // other results came while it waited its turn: a card still on the page asks again
+                    synchronized (thumbs) { thumbPending.remove(key); }
+                    notifyListeners();
+                    return;
+                }
                 // TMDB's small copy, brought down to the card's own size (a poster: 268 × 402; wide: 384 × 216; two thirds of that on a 720p UI).
                 Bitmap b;
                 if (Jellyfin.isImage(path)) {
@@ -4234,7 +4435,7 @@ final class Recs {
                             .put("score", p.score).put("trailer", p.trailer == null ? "" : p.trailer).put("imdb", p.imdbId == null ? "" : p.imdbId).put("alts", alts(p))
                             .put("ratings", scoresText(p)).put("overview", p.overview).put("director", p.director)
                             .put("cast", p.cast).put("genres", p.genres).put("cert", p.certification).put("year", p.year).put("length", p.length).put("win", p.window)
-                            .put("other", p.other).put("where", p.elsewhere == null ? "" : p.elsewhere).put("rent", p.rentOn == null ? "" : p.rentOn).put("cin", p.inCinemas).put("dig", p.streamingAt).put("src", p.src).put("why", p.why));
+                            .put("other", p.other).put("where", p.elsewhere == null ? "" : p.elsewhere).put("rent", p.rentOn == null ? "" : p.rentOn).put("cin", p.inCinemas).put("dig", p.streamingAt).put("src", p.src).put("why", p.why).put("tor", p.torrent).put("posted", p.postedAt));
                 }
                 all.put(entry.getKey(), a);
             }
@@ -4298,6 +4499,10 @@ final class Recs {
                 if (alt != null && alt.length() == 2) p.alts.add(new String[] {alt.optString(0), alt.optString(1)});
             }
             p.releasedAt = o.optLong("released", 0);
+            if (p.releasedAt > System.currentTimeMillis()) {   // saved before a title to come stopped taking a service
+                p.app = p.pkg = p.link = null;
+                p.alts.clear();
+            }
             p.overview = o.optString("overview");
             p.director = o.optString("director");
             p.cast = o.optString("cast");
@@ -4312,6 +4517,8 @@ final class Recs {
             p.inCinemas = o.optLong("cin", 0);
             p.streamingAt = o.optLong("dig", 0);
             p.src = o.optString("src");
+            p.torrent = o.optString("tor");
+            p.postedAt = o.optLong("posted", 0);
             p.why = p.reason = o.optString("why");
             String[] f = o.optString("ratings").split(",");
             if (f.length == 5) {

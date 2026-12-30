@@ -47,6 +47,11 @@ final class Releases {
     }
 
     static List<Row> parse(String json, int max) {
+        return parse(json, max, false);
+    }
+
+    /** `all`: also what Radarr wouldn't download (the feed: a film that isn't in its library). */
+    static List<Row> parse(String json, int max, boolean all) {
         if (json == null) throw new IllegalArgumentException("no text");
         Reader reader = new Reader(json);
         reader.skipSpace();
@@ -58,7 +63,7 @@ final class Releases {
             if (!(o instanceof Map)) continue;
             Map<?, ?> m = (Map<?, ?>) o;
             String guid = str(m.get("guid"));
-            if (guid == null || guid.isEmpty() || Boolean.FALSE.equals(m.get("downloadAllowed"))) continue;
+            if (guid == null || guid.isEmpty() || (!all && Boolean.FALSE.equals(m.get("downloadAllowed")))) continue;
             Row r = new Row();
             r.guid = guid;
             r.indexerId = (int) num(m.get("indexerId"), 0);
@@ -168,6 +173,69 @@ final class Releases {
         return best;
     }
 
+    /** One film in an indexer's feed: its posts (one per language and copy) read together. */
+    static final class Post {
+        String name = "", source = "";   // source: its best copy ("WEB-DL", "CAM"), "" when no name says
+        int year;
+        double hours = -1;   // since its newest post; -1 unknown
+        List<String> languages = new ArrayList<>(), resolutions = new ArrayList<>();
+    }
+
+    /** The films in the feeds of the indexers named like `site`, newest first. A release named without "(year)" is left out. */
+    static List<Post> latest(List<Row> rows, String site) {
+        Map<String, Post> films = new LinkedHashMap<>();
+        String s = site.toLowerCase(Locale.ROOT);
+        for (Row r : rows) {
+            if (!r.indexer.toLowerCase(Locale.ROOT).contains(s)) continue;
+            int open = -1, year = 0;   // "Name (2026) Tamil HQ PreDVD - 1080p…"
+            while (year == 0 && (open = r.title.indexOf(" (", open + 1)) > 0) {
+                if (r.title.length() <= open + 6 || r.title.charAt(open + 6) != ')') continue;
+                try {
+                    year = Integer.parseInt(r.title.substring(open + 2, open + 6));
+                } catch (NumberFormatException notAYear) {
+                }
+            }
+            if (year == 0) continue;
+            String name = r.title.substring(0, open).trim(), key = name.toLowerCase(Locale.ROOT) + year;
+            Post p = films.get(key);
+            if (p == null) {
+                p = new Post();
+                p.name = name;
+                p.year = year;
+                films.put(key, p);
+            }
+            if (r.hours >= 0 && (p.hours < 0 || r.hours < p.hours)) p.hours = r.hours;
+            for (String chip : r.chips) {
+                if (isResolution(chip) && !p.resolutions.contains(chip)) p.resolutions.add(chip);
+                if (sourceRank(chip) < sourceRank(p.source)) p.source = chip;
+            }
+            for (String l : r.languages) if (!l.equals("Multi") && !p.languages.contains(l)) p.languages.add(l);
+        }
+        List<Post> out = new ArrayList<>(films.values());
+        for (Post p : out) {
+            Collections.sort(p.resolutions, new Comparator<String>() {
+                @Override public int compare(String a, String b) { return resolutionRank(a) - resolutionRank(b); }
+            });
+        }
+        Collections.sort(out, new Comparator<Post>() {   // stable: the feed's order on a tie
+            @Override public int compare(Post a, Post b) {
+                return Double.compare(a.hours >= 0 ? a.hours : Double.MAX_VALUE, b.hours >= 0 ? b.hours : Double.MAX_VALUE);
+            }
+        });
+        return out;
+    }
+
+    /** SOURCE lists the best copy first; a chip that is no source comes after them all. */
+    private static int sourceRank(String chip) {
+        for (int i = 0; i < SOURCE.length; i++) if (SOURCE[i][0].equals(chip)) return i;
+        return SOURCE.length;
+    }
+
+    private static int resolutionRank(String chip) {
+        for (int i = 0; i < RESOLUTION.length; i++) if (RESOLUTION[i][0].equals(chip)) return i;
+        return RESOLUTION.length;
+    }
+
     /** Not one of the name's other chips: a language, whether from the name or from Radarr. */
     private static boolean isLanguage(String chip) {
         for (String[][] table : new String[][][] {RESOLUTION, SOURCE, VISION, HDR, CODEC}) {
@@ -185,7 +253,7 @@ final class Releases {
     // Each row: the chip, then the words that mean it (whole words, lower case, punctuation read as spaces).
     private static final String[][] RESOLUTION = {{"4K", "2160p", "4k", "uhd"}, {"1080p", "1080p", "1080i"}, {"720p", "720p"}, {"480p", "480p", "576p"}};
     private static final String[][] SOURCE = {{"Remux", "remux"}, {"BluRay", "bluray", "blu ray", "bdrip", "brrip"}, {"WEBRip", "webrip", "web rip"},
-        {"WEB-DL", "web dl", "webdl", "web"}, {"HDTV", "hdtv"}, {"DVD", "dvdrip", "dvd"},
+        {"WEB-DL", "web dl", "webdl", "web"}, {"HDRip", "hdrip", "hd rip"}, {"HDTV", "hdtv"}, {"DVD", "dvdrip", "dvd"},
         {"CAM", "hdcam", "camrip", "cam", "hdts", "telesync", "hdtc", "predvd", "pre dvd"}};
     private static final String[][] VISION = {{"Dolby Vision", "dv", "dovi", "dolby vision"}};
     private static final String[][] HDR = {{"HDR", "hdr", "hdr10", "hdr10plus"}};

@@ -273,8 +273,16 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final boolean[] nameCast = new boolean[NAMES_MAX];
     private final Spring[] nameFocus = new Spring[NAMES_MAX];
     private int nameCount, infoName = -1;   // -1: the focus isn't on a name
-    private Recs.Pick searchFrom;           // the page a name's search was started from: Back in Search returns to it
-    private boolean searchFromInRow;
+    /** Where a name's search was started: the page, the pages behind it, the name, and what Search had typed (null: it wasn't open). */
+    private static final class NameBack {
+        final Recs.Pick pick;
+        final boolean inRow;
+        final List<InfoBack> pages;
+        final int name;
+        final String query;
+        NameBack(Recs.Pick pick, boolean inRow, List<InfoBack> pages, int name, String query) { this.pick = pick; this.inRow = inRow; this.pages = pages; this.name = name; this.query = query; }
+    }
+    private final List<NameBack> nameBack = new ArrayList<>();   // Back in Search returns to the last one, on its name
     private float infoMoreY;   // where "More" sits, after the folded synopsis's last line
     private final Spring infoMore = new Spring(0.26f, 0.85f, 0);
     private boolean infoOpen;
@@ -744,6 +752,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         new Thread(firstShelf, "first-shelf").start();
         new Thread(() -> voiceAvailable = android.speech.SpeechRecognizer.isRecognitionAvailable(a), "voice-check").start();   // a PackageManager query: not on a key press
         activity = a;
+        FLAG.execute(() -> RemoteKeys.searchFlag(a).delete());   // one left by a crash would keep the Assistant button from Google
         data = HomeData.get(a);
         recs = Recs.get(a);
         click = new Click(a);
@@ -910,6 +919,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         e.putString("app", zone == Z_SHELF && shelfIndex < shelf.size() ? String.valueOf(shelf.get(shelfIndex).key) : "");
         e.putInt("top", zone == Z_TOP ? topIndex : -1);
         e.putInt("watch", zone == Z_WATCH ? watchIndex : -1);
+        keepPlace();
+        for (java.util.Map.Entry<String, String[]> at : tabPlace.entrySet()) e.putString(PLACE + at.getKey(), at.getValue()[0] + "\n" + at.getValue()[1]);
         e.apply();
     }
 
@@ -919,6 +930,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         restorePending = false;
         String tabId = ui.getString("tab", "");
         for (int i = 0; i < nTabs(); i++) if (tabList.get(i).id.equals(tabId)) selectTab(i);
+        for (java.util.Map.Entry<String, ?> at : ui.getAll().entrySet()) {   // after selectTab, which noted the first tab's row at its start
+            String[] place = at.getKey().startsWith(PLACE) ? String.valueOf(at.getValue()).split("\n") : null;
+            if (place != null && place.length == 2) tabPlace.put(at.getKey().substring(PLACE.length()), place);
+        }
+        restorePlace();
         int z = ui.getInt("zone", Z_SHELF);
         if (z == Z_CARDS && picksOn()) {
             String key = ui.getString("card", "");
@@ -1095,6 +1111,45 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             p.langMetaAt = Ui.generation;
         }
         return p.langMeta;
+    }
+
+    private static final int COPY_CINEMA = 0xFFF0BD62, COPY_GOOD = 0xFF8FE0B4;
+
+    /** The line under a card. A film of the TamilRock list says its copy: "Tamil, Telugu · CAM · 1080p, 720p · 2 days ago". */
+    private static String metaOf(Recs.Pick p) {
+        if (p.torrent.isEmpty()) return p.meta == null ? "" : p.meta;
+        long minute = System.currentTimeMillis() / 60_000;
+        if (p.feedLine == null || p.feedLineAt != minute || p.feedLineGen != Ui.generation) {
+            String[] parts = p.torrent.split("\\|", -1);
+            StringBuilder s = new StringBuilder();
+            for (String part : parts) if (!part.isEmpty()) s.append(s.length() == 0 ? "" : " · ").append(part);
+            if (p.postedAt > 0) s.append(s.length() == 0 ? "" : " · ").append(agoText(Math.max(0, minute * 60_000 - p.postedAt)));
+            p.feedLine = s.toString();
+            p.feedSource = parts.length > 1 ? parts[1] : "";
+            p.feedLineAt = minute;
+            p.feedLineGen = Ui.generation;
+        }
+        return p.feedLine;
+    }
+
+    /** That line with the copy's name in its colour: a cinema print amber, a WEB-DL or BluRay green. */
+    private static void drawMeta(Canvas c, Recs.Pick p, String text, float x, float y, Paint paint) {
+        String source = p.torrent.isEmpty() ? "" : p.feedSource;
+        int at = source == null || source.isEmpty() ? -1 : text.indexOf(source);
+        int tint = at < 0 ? 0 : source.equals("CAM") ? COPY_CINEMA : source.equals("HDRip") || source.equals("HDTV") || source.equals("DVD") ? 0 : COPY_GOOD;
+        if (tint == 0) {
+            c.drawText(text, x, y, paint);
+            return;
+        }
+        int end = at + source.length(), color = paint.getColor();
+        c.drawText(text, 0, at, x, y, paint);
+        x += paint.measureText(text, 0, at);
+        paint.setColor(tint);
+        paint.setAlpha(color >>> 24);
+        c.drawText(text, at, end, x, y, paint);
+        x += paint.measureText(text, at, end);
+        paint.setColor(color);
+        c.drawText(text, end, text.length(), x, y, paint);
     }
 
     /** A tab is named after the list it shows: with the filter panel closed, nothing else says "Top rated". */
@@ -1363,6 +1418,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     @Override public void doFrame(long frameTimeNanos) {
         if (!running) return;
+        syncSearchFlag();
         float dt = lastNanos == 0 ? 1 / 60f : Math.min(0.05f, (frameTimeNanos - lastNanos) / 1e9f);
         // What the last frame redrew is known now (its layers drew after its callback): told to the meter with its time.
         if (drewAt != 0) meter.drew(drewAt, drewLayers);
@@ -3089,9 +3145,25 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     // MARK: - Keys: only the arrows, OK and Back (system keys pass through to the system)
 
+    private final Thread uiThread = Thread.currentThread();
+    private final java.util.concurrent.ScheduledExecutorService keyWatch = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+    /** A key that takes over 300 ms: where it is waiting goes to the log while it waits (and again every 600 ms). */
+    private final Runnable keyStuck = () -> {
+        StringBuilder s = new StringBuilder("key waiting at");
+        StackTraceElement[] at = uiThread.getStackTrace();
+        for (int i = 0; i < at.length && i < 18; i++) s.append("\n    ").append(at[i]);
+        AppLog.w(s.toString());
+    };
+
     boolean onKey(KeyEvent e) {
         long started = System.nanoTime();
-        boolean handled = key(e);
+        java.util.concurrent.Future<?> watch = keyWatch.scheduleWithFixedDelay(keyStuck, 300, 600, java.util.concurrent.TimeUnit.MILLISECONDS);
+        boolean handled;
+        try {
+            handled = key(e);
+        } finally {
+            watch.cancel(false);
+        }
         long ms = (System.nanoTime() - started) / 1_000_000;
         if (ms > SLOW_KEY_MS) AppLog.w("slow key " + KeyEvent.keyCodeToString(e.getKeyCode()) + (e.getAction() == KeyEvent.ACTION_DOWN ? " down" : " up") + ": " + ms + " ms");
         return handled;
@@ -3109,12 +3181,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (infoOpen) return infoKey(e, down);
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_SEARCH || code == KeyEvent.KEYCODE_ASSIST || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
-            // The remote's Assistant button: Google's own results live in the stock home screen, which is off in Free
-            // My TV mode, so the button searches here, by voice.
-            if (!picksOn()) return false;
-            if (down && e.getRepeatCount() == 0) {
-                if (searchOpen) startVoice(); else openSearch(true);
-            }
+            // The remote's Assistant button, where it reaches the app as a key (where it doesn't: RemoteKeys.onWindow).
+            // Only on the Search page (the user's ask): anywhere else the button is Google's.
+            if (!picksOn() || !searchOpen) return false;
+            if (down && e.getRepeatCount() == 0) startVoice();
             return true;
         }
         if (searchOpen) return searchKey(e, down);
@@ -3986,6 +4056,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "when:": case "side:": return Ui.tr("All");
             case "when:out": return Ui.tr("New releases");
             case "when:soon": return Ui.tr("Upcoming");
+            case "when:tmv": return "TamilRock";
             case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
             case "side:" + Recs.LIBRARY: return Ui.tr("My library");
             case "kind:": return Ui.tr("Movies · Series");
@@ -6159,15 +6230,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** OK on a name: Search with the name typed (it finds people by name; its Movies/Series and language filters apply). */
     private void searchPerson(String name) {
-        Recs.Pick from = infoPick;
-        boolean fromRow = infoInRow, wasSearching = searchOpen;
+        NameBack from = new NameBack(infoPick, infoInRow, new ArrayList<>(infoBack), infoName, searchOpen ? field.getText().toString() : null);
         click.open();
         closeInfo();
-        if (!wasSearching) {   // Back in Search comes back to this page
-            openSearch(false);
-            searchFrom = from;
-            searchFromInRow = fromRow;
-        }
+        if (!searchOpen) openSearch(false);
+        nameBack.add(from);   // Back in Search comes back to this page
+        if (nameBack.size() > INFO_BACK_MAX) nameBack.remove(0);
         recs.rememberSearch(name);
         searchFor(name);
         layoutSearchPills();
@@ -7765,7 +7833,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         sZone = S_FIELD;
         sIndex = 0;
         sScroll.snap(0);
-        if (field.getText().toString().trim().isEmpty()) recs.search("");   // the popular titles, as the tabs have them now
+        recs.search(field.getText().toString());   // no words: the popular titles, as the tabs have them now; words: closing stopped their details
         updateResults();
         retargetSearch(true);
         retarget(false);
@@ -7776,11 +7844,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (voice) handler.postDelayed(() -> { if (searchOpen && !listening && sZone == S_FIELD) startVoice(); }, VOICE_AFTER_MS);   // Back meanwhile: nothing starts
     }
 
+    /** Back in a name's search: the page the name was on (with the pages behind it), over Search as it was before, or closed if it wasn't open. */
+    private void searchGoBack() {
+        NameBack b = nameBack.remove(nameBack.size() - 1);
+        if (b.query == null) {
+            closeSearch();
+        } else {
+            searchFor(b.query);
+            layoutSearchPills();
+        }
+        openInfo(b.pick, b.inRow);
+        infoBack.addAll(b.pages);
+        if (b.name >= 0 && b.name < nameCount) focusName(b.name);
+    }
+
     private void closeSearch() {
-        searchFrom = null;
+        nameBack.clear();
+        if (listening) stopListening();
         hideKeyboard();
         searchOpen = false;
         jumpToResults = false;
+        handler.removeCallbacks(runSearch);
+        recs.stopSearch();
         sheet.target = 0;
         retarget(false);
         spoken.focusMoved();
@@ -7899,10 +7984,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     if (e.getRepeatCount() == 0) backDown = true;
                 } else {
                     if (backDown && !e.isCanceled()) {
-                        Recs.Pick back = searchFrom;
-                        closeSearch();
+                        if (nameBack.isEmpty()) closeSearch(); else searchGoBack();   // the search came from a name on a page
                         click.move();
-                        if (back != null) openInfo(back, searchFromInRow);   // the search came from a name on this page
                     }
                     backDown = false;
                 }
@@ -7913,6 +7996,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void moveSearch(int dx, int dy) {
+        if (listening) stopListening();   // moving on: the microphone is let go at once (the user's ask)
         int n = results.size();
         int zone = sZone, index = sIndex;
         if (sZone == S_RESULTS) {
@@ -8018,6 +8102,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** OK on the page: the field opens the keyboard, the mic listens, a result opens the title's page. */
     private void searchActivate() {
+        if (listening && sZone != S_MIC) stopListening();   // OK on something else: no late words over what it opens
         if (sZone == S_FIELD) {
             showKeyboard();
             return;
@@ -8255,6 +8340,37 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         heard(words.get(0).trim());
+    }
+
+    // The remote's Assistant button opens Google's voice screen without a key (RemoteKeys.onWindow). RemoteKeyService
+    // (another process) brings us back over it only while RemoteKeys.searchFlag exists: the Search page in view with
+    // nothing of ours over it. Google's screen only pauses us (it is see-through), so the file outlives a pause, not a stop.
+    private static final ExecutorService FLAG = Ui.background(1);   // the file is never touched on the UI thread
+    private boolean searchFlagOn, inView;
+
+    /** HomeActivity: started or stopped (another app covers the home screen whole). */
+    void inView(boolean on) {
+        inView = on;
+        syncSearchFlag();
+    }
+
+    /** HomeActivity: the Assistant button was pressed on the Search page. Listens once Google's screen has let the microphone go. */
+    void voiceKey() {
+        handler.postDelayed(() -> { if (running && searchOpen && !infoOpen && !menuOpen && !listening) startVoice(); }, VOICE_AFTER_MS);
+    }
+
+    private void syncSearchFlag() {
+        boolean on = inView && searchOpen && !infoOpen && !menuOpen;
+        if (on == searchFlagOn) return;
+        searchFlagOn = on;
+        final java.io.File f = RemoteKeys.searchFlag(getContext());
+        FLAG.execute(() -> {
+            try {
+                if (on) f.createNewFile(); else f.delete();
+            } catch (java.io.IOException e) {
+                AppLog.w("search flag: " + e);
+            }
+        });
     }
 
     private void stopListening() {
@@ -8876,7 +8992,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static String pickText(Recs.Pick p) {
         if (p == null) return "";
         StringBuilder s = new StringBuilder(p.title == null ? "" : p.title);
-        if (p.meta != null && !p.meta.isEmpty()) s.append(", ").append(p.meta);
+        if (!metaOf(p).isEmpty()) s.append(", ").append(metaOf(p));
         String app = Recs.serviceName(p);
         if (app != null && !app.isEmpty()) s.append(". App: ").append(app);
         return s.toString();
@@ -9029,7 +9145,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String[] options(String a) {
         switch (a) {
             case "mode": return new String[] {"mode:trend", "mode:rated"};
-            case "when": return new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON};
+            case "when": return Recs.radarrSetUp() ? new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON, "when:" + Recs.TMV}
+                    : new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON};
             case "side": return new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.LIBRARY};
             case "window": return Recs.rated(recs.trendingWindow()) ? Recs.RATED : Recs.TREND;
             case "kind": return new String[] {"kind:", "kind:movie", "kind:tv"};
@@ -9082,9 +9199,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (t.trending) java.util.Collections.addAll(filters, "mode", "window");
         if (t.other) filters.add("when");
         if (t.watchlist && JellyfinUser.on()) filters.add("side");
-        filters.add("kind");
+        boolean feed = recs.torrentsOn(t);   // films only, and no genre before TMDB's details
+        if (!feed) filters.add("kind");
         if (Tabs.choices(t).size() > 1) filters.add("lang");
-        if (!recs.genreChoices(t).isEmpty()) filters.add("genre");
+        if (!feed && !recs.genreChoices(t).isEmpty()) filters.add("genre");
         if (filtered(t)) filters.add(CLEAR_FILTERS);
         filters.add(FRESH);
         filterIndex = Math.max(0, filters.contains(at) ? filters.indexOf(at) : Math.min(filterIndex, filters.size() - 1));
@@ -9391,6 +9509,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         emptyList = "";
         if (current.watchlist && cards.isEmpty()) {
             emptyList = listNote(current);
+        } else if (cards.isEmpty() && recs.torrentsOn(current)) {
+            int state = recs.torrentsState();
+            emptyList = state == Radarr.UNREACHABLE || state == Radarr.UNAUTHORIZED ? dlFailText(state, "")
+                    : state != Radarr.OK ? Ui.tr("Radarr sent an answer I couldn't read.")
+                    : !recs.tabLanguages(current).isEmpty() && !recs.reloading(current) ? Ui.tr("Nothing here with these filters") : "";
         } else if (cards.isEmpty() && filtered(current) && !recs.loadingMore(current)) {
             emptyList = Ui.tr("Nothing here with these filters");
         }
@@ -9472,16 +9595,47 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private void selectTab(int index) {
         if (index == tab || index >= nTabs()) return;
+        keepPlace();
         tab = index;
         cardHeld = false;
         reloadingTab = null;
         Tabs.Tab t = tabList.get(index);
-        if (t.watchlist) reloadTab(30_000);
+        if (t.watchlist || recs.torrentsOn(t)) reloadTab(30_000);
         layoutLight();   // the selected name is in bold
         retarget(true);
         updateCards();
+        restorePlace();
         heroDirty = true;
     }
+
+    /** Where the open tab's row is left: coming back to the tab (or the TV starting again) continues there. */
+    private void keepPlace() {
+        if (tab < nTabs() && cardStart < cards.size() && cardIndex < cards.size()) {
+            tabPlace.put(tabList.get(tab).id, new String[] {Recs.key(cards.get(cardStart)), Recs.key(cards.get(cardIndex))});
+        }
+    }
+
+    private void restorePlace() {
+        String[] place = nTabs() == 0 ? null : tabPlace.get(tabList.get(Math.min(tab, nTabs() - 1)).id);
+        int n = cards.size(), first = -1, focus = -1;
+        for (int i = 0; place != null && i < n; i++) {
+            String key = Recs.key(cards.get(i));
+            if (key.equals(place[0])) first = i;
+            if (key.equals(place[1])) focus = i;
+        }
+        if (first > 0 || focus > 0) {   // its cards are still in the row (other picks since: from the first one)
+            cardStart = Math.max(0, Math.min(n - VISIBLE, Math.max(first, 0)));
+            cardIndex = focus >= cardStart && focus < cardStart + visible() ? focus : cardStart;
+            featured = slotOf(cardIndex);
+            cardHeld = true;   // Down from the tabs lands on it, and more cards arriving leave the row there
+            retarget(true);
+            rowMoved();
+            heroDirty = true;
+        }
+    }
+
+    private static final String PLACE = "place-";   // in the saved state: one per tab
+    private final java.util.Map<String, String[]> tabPlace = new java.util.HashMap<>();   // by tab id: the keys of the window's first card and of the focused one
 
     /** The open tab's cards fetched again (unless fetched less than `olderThan` ms ago); they shimmer until they come. */
     private void reloadTab(long olderThan) {
@@ -10093,10 +10247,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             c.drawText(TextUtils.ellipsize(p.title, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 46 * k, lCardTitle);
             lCardTitle.setAlpha(titleA);
             // Genre · runtime · service: always under the large card, and under a small one while it is focused.
-            if (p.meta != null && !p.meta.isEmpty() && (isWide || f > 0.01f)) {
+            String meta = metaOf(p);
+            if (!meta.isEmpty() && (isWide || f > 0.01f)) {
                 fitPaint.set(lCardMeta);
                 lCardMeta.setAlpha(Math.round(metaA * textA * (isWide ? 1 : f)));
-                c.drawText(TextUtils.ellipsize(isWide && tabMixed ? metaWithLanguage(p) : p.meta, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 80 * k, lCardMeta);
+                drawMeta(c, p, TextUtils.ellipsize(isWide && tabMixed && p.torrent.isEmpty() ? metaWithLanguage(p) : meta, fitPaint, bw, TextUtils.TruncateAt.END).toString(), base.left, base.bottom + 80 * k, lCardMeta);
             }
             lCardMeta.setAlpha(metaA);   // why this pick (p.reason) is on the Info page: three lines under a card was too much
         }

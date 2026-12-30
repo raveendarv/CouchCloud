@@ -70,6 +70,16 @@ public class HomeActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        if (home != null) home.inView(true);
+    }
+
+    @Override protected void onStop() {
+        if (home != null) home.inView(false);
+        super.onStop();
+    }
+
     /**
      * Home button pressed: an open page (the Info page a title was played from, Search, All Apps) closes; the tab and
      * the focused card stay as they are. Back from an app, instead, returns to the page it was opened from.
@@ -78,7 +88,9 @@ public class HomeActivity extends Activity {
         super.onNewIntent(intent);
         // On the home screen itself: Android pauses it just before (running is already false), but the window keeps
         // the focus; coming from another app, it doesn't have it yet.
-        if (home != null) home.reset(home.isRunning() || home.hasWindowFocus());
+        if (home == null) return;
+        if (RemoteKeys.VOICE.equals(intent.getAction())) home.voiceKey();   // the Assistant button on the Search page: not Home
+        else home.reset(home.isRunning() || home.hasWindowFocus());
     }
 
     @Override protected void onDestroy() {

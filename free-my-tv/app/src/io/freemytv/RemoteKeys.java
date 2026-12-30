@@ -41,6 +41,28 @@ final class RemoteKeys {
     /** Brands whose Netflix button is STEM_1, a global key (MediaTek): only that button is ours. */
     static final boolean STEM_NETFLIX = VESTEL || FORMOVIE;
 
+    /** Opens the home screen on its Search page's microphone (the Assistant button pressed there). */
+    static final String VOICE = "io.freemytv.VOICE";
+    private static final String ASSISTANT = "com.google.android.katniss";
+
+    /** Exists while the Search page is in view with nothing of ours over it (HomeView keeps it; read here, in the key process). */
+    static java.io.File searchFlag(Context c) {
+        return new java.io.File(c.getFilesDir(), "search-open");
+    }
+
+    /**
+     * The remote's Assistant button sends no key on Google TV (seen on a TCL, Android 14: Google's remote service starts
+     * the Assistant's voice screen itself), so there is nothing to take. Its screen opening over our Search page is the
+     * press: the home screen comes back in front of it and listens with the page's own microphone. Anywhere else the
+     * Assistant is left alone.
+     */
+    static void onWindow(Context c, CharSequence pkg, CharSequence cls) {
+        if (pkg == null || cls == null || !ASSISTANT.contentEquals(pkg) || !cls.toString().contains("VoicePlate")) return;
+        boolean ours = searchFlag(c).exists();
+        AppLog.w("assistant's voice screen" + (ours ? " over Search: our microphone instead" : ""));
+        if (ours) c.startActivity(new Intent(c, HomeActivity.class).setAction(VOICE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     static boolean supported() {
         return TCL || STEM_NETFLIX || KTC || SONY || XIAOMI;
     }

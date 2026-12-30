@@ -179,6 +179,18 @@ public class ReleasesTest {
         eq("é", Releases.parse("[{\"guid\":\"\\u00e9\"}]", 60).get(0).guid, "\\u00e9 reads as é");
         eq("a\"b\\c/d\b\f\n\r\te", Releases.parse("[{\"guid\":\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\te\"}]", 60).get(0).guid, "every escape");
 
+        // The feed: a film's posts read as one, newest film first; other indexers and names without a year are left out.
+        List<Releases.Post> feed = Releases.latest(Releases.parse("["
+            + "{\"guid\":\"1\",\"downloadAllowed\":false,\"indexer\":\"1TamilMV (Prowlarr)\",\"ageHours\":96.3,\"title\":\"Aazhi (2026) Tamil HQ HDRip - 720p - x264 - AAC - 1.2GB - ESub.mkv\"},"
+            + "{\"guid\":\"2\",\"indexer\":\"1TamilMV (Prowlarr)\",\"ageHours\":96.2,\"title\":\"Aazhi (2026) Tamil TRUE WEB-DL - 1080p - AVC - AAC - 2.2GB - ESub.mkv\"},"
+            + "{\"guid\":\"3\",\"indexer\":\"1TamilMV (Prowlarr)\",\"ageHours\":42,\"title\":\"King (Part 2) (2026) Telugu HQ PreDVD - 720p - x264 - 1.4GB.mkv\"},"
+            + "{\"guid\":\"4\",\"indexer\":\"1TamilMV (Prowlarr)\",\"ageHours\":43,\"title\":\"King (Part 2) (2026) Tamil HQ PreDVD - 1080p - x264 - 2.8GB.mkv\"},"
+            + "{\"guid\":\"5\",\"indexer\":\"YTS (Prowlarr)\",\"ageHours\":1,\"title\":\"Other (2026) 1080p\"},"
+            + "{\"guid\":\"6\",\"indexer\":\"1TamilMV (Prowlarr)\",\"ageHours\":1,\"title\":\"No year here 1080p\"}]", 1000, true), "tamilmv");
+        eq(2, feed.size(), "feed: two films");
+        eq("King (Part 2)|2026|CAM|[Telugu, Tamil]|[1080p, 720p]|42.0", feed.get(0).name + "|" + feed.get(0).year + "|" + feed.get(0).source + "|" + feed.get(0).languages + "|" + feed.get(0).resolutions + "|" + feed.get(0).hours, "feed: newest film, its posts together");
+        eq("Aazhi|WEB-DL|96.2", feed.get(1).name + "|" + feed.get(1).source + "|" + feed.get(1).hours, "feed: the best copy and the newest post");
+
         if (failures > 0) {
             System.out.println(failures + " failed");
             System.exit(1);
