@@ -4660,7 +4660,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             infoActions.add(p.app);
             infoItems.add(HomeApps.service(getContext(), p.app, p.pkg));
             for (String[] alt : p.alts) {
-                if (infoActions.size() >= INFO_MAX - (downloadOn(p) || epOn ? 7 : 5)) break;   // room for Stremio, Jellyfin, Download (or a series' two episode pills), the trailer and three verdicts
+                if (infoActions.size() >= INFO_MAX - (downloadOn(p) || epOn ? 8 : 6)) break;   // room for Stremio, Jellyfin, Download (or a series' two episode pills), the trailer and four verdicts (the heart too)
                 infoActions.add(alt[0]);
                 infoItems.add(HomeApps.service(getContext(), alt[0], alt[1]));
             }
@@ -4701,6 +4701,11 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (infoActions.contains(JELLYFIN)) dlAt = infoActions.size();
             infoActions.add(dlAt, DOWNLOAD);
             infoItems.add(dlAt, null);
+        }
+        // The arrays hold INFO_MAX entries: one button more than the count above knows of costs the last ones, not a crash.
+        while (infoActions.size() > INFO_MAX) {
+            infoActions.remove(infoActions.size() - 1);
+            infoItems.remove(infoItems.size() - 1);
         }
         infoExpanded = infoOnMore = false;
         infoName = -1;
