@@ -259,6 +259,18 @@ final class Releases {
         return out;
     }
 
+    /**
+     * What list_movies.json is asked: the films as YTS added them, or (`popular`) the most downloaded of one year. YTS
+     * takes a year only as a search word, and a year's first weeks have no downloads yet: through February it is the last.
+     */
+    static String ytsQuery(boolean popular, long now) {
+        if (!popular) return "sort_by=date_added";
+        java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        c.setTimeInMillis(now);
+        c.add(java.util.Calendar.MONTH, -2);
+        return "sort_by=download_count&query_term=" + c.get(java.util.Calendar.YEAR);
+    }
+
     static final String CAM = "CAM", HD = "HD", BLURAY = "BluRay";
 
     /**

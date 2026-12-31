@@ -4156,6 +4156,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "sort:" + Recs.SORT_MINE: return Ui.tr("My rating");
             case "sort:" + Recs.SORT_NEW: return Ui.tr("Newest release");
             case "sort:" + Recs.SORT_RATED: return Ui.tr("IMDb rating");
+            case "sort:" + Recs.YTS_LATEST: return Ui.tr("Latest movies");
+            case "sort:" + Recs.YTS_POP: return Ui.tr("sort|Popular");
             case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
             case "side:" + Recs.LIBRARY: return Ui.tr("My library");
             case "kind:": return Ui.tr("Movies · Series");
@@ -9258,9 +9260,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private int filterCount(Tabs.Tab t) {
         // Only what narrows the list shown: the TamilRock side has no kind or genre row, so those chosen on another side don't count there.
         int languages = recs.tabLanguages(t).isEmpty() ? 0 : 1;
-        if (recs.torrentsOn(t)) return languages + (recs.torrentCopies().isEmpty() ? 0 : 1);
+        if (recs.torrentsOn(t)) return languages + (recs.torrentCopies().isEmpty() ? 0 : 1) + (ytsOn(t) && !recs.ytsSort().isEmpty() ? 1 : 0);
         if (recs.favoritesOn(t)) languages += (recs.favShow().isEmpty() ? 0 : 1) + (recs.favSort().isEmpty() ? 0 : 1);
         return languages + (recs.tabKind(t).isEmpty() ? 0 : 1) + (recs.tabGenres(t).isEmpty() ? 0 : 1);
+    }
+
+    /** New & upcoming's YTS side: it has a Sort row of its own. */
+    private boolean ytsOn(Tabs.Tab t) {
+        return recs.torrentsOn(t) && Recs.YTS.equals(recs.otherWhen());
     }
 
     private boolean filtered(Tabs.Tab t) {
@@ -9283,7 +9290,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "when": return Recs.radarrSetUp() ? new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON, "when:" + Recs.TMV, "when:" + Recs.YTS}
                     : new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON};
             case "show": return new String[] {"show:", "show:" + Recs.SHOW_HEARTS, "show:" + Recs.SHOW_TOP, "show:" + Recs.SHOW_ALL};
-            case "sort": return new String[] {"sort:", "sort:" + Recs.SORT_MINE, "sort:" + Recs.SORT_NEW, "sort:" + Recs.SORT_RATED};
+            case "sort": return ytsOn(openTab()) ? new String[] {"sort:", "sort:" + Recs.YTS_LATEST, "sort:" + Recs.YTS_POP}
+                    : new String[] {"sort:", "sort:" + Recs.SORT_MINE, "sort:" + Recs.SORT_NEW, "sort:" + Recs.SORT_RATED};
             case "side": return JellyfinUser.on() ? new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.FAV, "side:" + Recs.LIBRARY}
                     : new String[] {"side:", "side:" + Recs.FAV};   // without a library the watchlist is the list itself
             case "window": return Recs.rated(recs.trendingWindow()) ? Recs.RATED : Recs.TREND;
@@ -9299,7 +9307,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "when": return "when:" + recs.otherWhen();
             case "side": return "side:" + recs.listSide();
             case "show": return "show:" + recs.favShow();
-            case "sort": return "sort:" + recs.favSort();
+            case "sort": return "sort:" + (ytsOn(openTab()) ? recs.ytsSort() : recs.favSort());
             case "window": return recs.trendingWindow();
             default: return "kind:" + recs.tabKind(openTab());
         }
@@ -9311,6 +9319,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         else if (o.startsWith("when:")) recs.setOtherWhen(value);
         else if (o.startsWith("side:")) recs.setListSide(value);
         else if (o.startsWith("show:")) recs.setFavShow(value);
+        else if (o.startsWith("sort:") && ytsOn(openTab())) recs.setYtsSort(value);
         else if (o.startsWith("sort:")) recs.setFavSort(value);
         else if (o.startsWith("kind:")) recs.setTabKind(openTab(), value);
         else recs.setTrendingWindow(o);
@@ -9374,6 +9383,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (t.watchlist) filters.add("side");
         boolean feed = recs.torrentsOn(t);   // films only, and no genre before TMDB's details
         if (recs.favoritesOn(t)) java.util.Collections.addAll(filters, "show", "sort");
+        if (ytsOn(t)) filters.add("sort");
         if (!feed) filters.add("kind");
         if (Tabs.choices(t).size() > 1) filters.add("lang");
         if (!feed && !recs.genreChoices(t).isEmpty()) filters.add("genre");
@@ -9575,6 +9585,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 recs.setFavSort("");
             }
             if (recs.torrentsOn(t)) {
+                if (ytsOn(t)) recs.setYtsSort("");
                 recs.setTorrentCopies("");
             } else {
                 recs.setTabKind(t, "");
@@ -9730,7 +9741,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             emptyList = yts && recs.ytsFailed() ? Ui.trf("{name} didn't answer. Try again in a moment.", "name", "YTS")
                     : state == Radarr.UNREACHABLE || state == Radarr.UNAUTHORIZED ? dlFailText(state, "")
                     : state != Radarr.OK ? Ui.tr("Radarr sent an answer I couldn't read.")
-                    : !(recs.tabLanguages(current) + recs.torrentCopies()).isEmpty() && !recs.reloading(current) && !recs.loadingMore(current) ? Ui.tr("Nothing here with these filters") : "";
+                    : filtered(current) && !recs.reloading(current) && !recs.loadingMore(current) ? Ui.tr("Nothing here with these filters") : "";
         } else if (cards.isEmpty() && filtered(current) && !recs.loadingMore(current)) {
             emptyList = Ui.tr("Nothing here with these filters");
         }

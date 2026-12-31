@@ -630,7 +630,9 @@ final class Recs {
             List<String> only = new ArrayList<>();
             for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
             List<String> copies = Arrays.asList(torrentCopies().split(","));
+            long since = YTS.equals(otherWhen()) && YTS_LATEST.equals(ytsSort()) ? System.currentTimeMillis() - YTS_NEW_FOR : 0;
             if (feed != null) for (Pick p : feed) {
+                if (p.releasedAt < since) continue;
                 if (!copies.contains("") && !copies.contains(p.copy())) continue;
                 List<String> dubs = Arrays.asList(p.torrent.split("\\|")[0].split(", "));
                 boolean speaks = only.isEmpty() || only.contains(p.lang);
@@ -663,7 +665,7 @@ final class Recs {
     /** A row belongs to its tab and the choices made on it: another window, language, kind, genre or side is another row. */
     String rowKey(Tabs.Tab tab) {
         return tab.id + "|" + (tab.trending ? trendingWindow() : "") + "|" + tabLanguages(tab) + "|" + tabKind(tab)
-                + "|" + (tab.other ? otherWhen() : tab.watchlist ? listSide() + (favoritesOn(tab) ? favShow() + favSort() : "") : "") + "|" + tabGenres(tab);
+                + "|" + (tab.other ? otherWhen() + (YTS.equals(otherWhen()) ? ytsSort() : "") : tab.watchlist ? listSide() + (favoritesOn(tab) ? favShow() + favSort() : "") : "") + "|" + tabGenres(tab);
     }
 
     private void saveRow(String rk, List<Pick> row) {
@@ -1795,6 +1797,41 @@ final class Recs {
     private static final String TMV_SITE = "tamilmv";
     /** Its "YTS" side: the films YTS added last, from its own list. Downloading one is Radarr's work, as for any film. */
     static final String YTS = "yts";
+    /** Its order: "" as YTS added them, YTS_LATEST only the films out in the last 12 months, YTS_POP the year's most downloaded. Kept across restarts. */
+    static final String YTS_LATEST = "latest", YTS_POP = "pop";
+    private static final long YTS_NEW_FOR = 365 * 86_400_000L;
+    /** YTS's two lists, false: as it added them, true: its most downloaded. `lists` has the one shown. */
+    private final Map<Boolean, List<Pick>> ytsLists = new ConcurrentHashMap<>();
+
+    String ytsSort() {
+        String sort = cache.getString("ytsSort", "");
+        return sort.equals(YTS_LATEST) || sort.equals(YTS_POP) ? sort : "";
+    }
+
+    void setYtsSort(String sort) {
+        boolean was = YTS_POP.equals(ytsSort()), pop = YTS_POP.equals(sort);
+        List<Pick> shown = lists.get(YTS);
+        if (was != pop && shown != null) ytsLists.put(was, shown);
+        cache.edit().putString("ytsSort", sort).apply();
+        if (was != pop) {
+            List<Pick> other = ytsLists.get(pop);
+            if (other == null) lists.remove(YTS);
+            else lists.put(YTS, other);
+            listAts.remove(YTS);   // asked now
+        }
+        chosen();
+    }
+
+    private List<Pick> ytsList(boolean pop) {
+        List<Pick> l = ytsLists.get(pop);
+        return l != null || pop != YTS_POP.equals(ytsSort()) ? l : lists.get(YTS);
+    }
+
+    private void ytsPut(boolean pop, List<Pick> list) {
+        ytsLists.put(pop, list);
+        if (pop == YTS_POP.equals(ytsSort())) lists.put(YTS, list);
+    }
+
     /** The answer to the last fetch of that feed (Radarr.OK…). */
     private volatile int torrentsState = Radarr.OK;
     private volatile boolean ytsFailed;
@@ -1991,11 +2028,11 @@ final class Recs {
     private static final int YTS_PAGE = 50;   // the most it gives at once
     private static final int YTS_SCAN = 20, YTS_DEEP = 200;   // pages read at once for a filter, and the furthest page (10,000 films back)
 
-    /** A page of YTS's list, newest first. Its addresses change: the next one when one doesn't answer. */
-    private static List<Releases.Post> ytsFilms(int page) throws IOException {
+    /** A page of YTS's list, newest first, or of its most downloaded (`pop`). Its addresses change: the next one when one doesn't answer. */
+    private static List<Releases.Post> ytsFilms(int page, boolean pop) throws IOException {
         IOException last = null;
         for (String host : YTS_HOSTS) {
-            HttpURLConnection c = (HttpURLConnection) new URL(host + "/api/v2/list_movies.json?sort_by=date_added&limit=" + YTS_PAGE + "&page=" + page).openConnection();
+            HttpURLConnection c = (HttpURLConnection) new URL(host + "/api/v2/list_movies.json?" + Releases.ytsQuery(pop, System.currentTimeMillis()) + "&limit=" + YTS_PAGE + "&page=" + page).openConnection();
             c.setConnectTimeout(8000);
             c.setReadTimeout(15000);
             c.setRequestProperty("Accept", "application/json");
@@ -2059,8 +2096,9 @@ final class Recs {
     /** YTS's newest page, then what the row held before (its later pages, and films that left the first). */
     private List<Pick> fetchYts(String id) throws IOException {
         List<Releases.Post> films;
+        boolean pop = YTS_POP.equals(ytsSort());
         try {
-            films = ytsFilms(1);
+            films = ytsFilms(1, pop);
             ytsFailed = false;
         } catch (IOException e) {
             ytsFailed = true;
@@ -2068,7 +2106,7 @@ final class Recs {
         }
         synchronized (tmvLock) {
             Map<String, Pick> known = new HashMap<>();
-            List<Pick> old = lists.get(id);
+            List<Pick> old = ytsList(pop);
             if (old != null) for (Pick p : old) known.put(key(p), p);
             List<Pick> list = ytsPicks(films, known);
             int fresh = list.size();
@@ -2076,11 +2114,12 @@ final class Recs {
             for (Pick p : list) have.add(key(p));
             // shortcut: past POOL_MAX the oldest go, a filter's finds first; give each filter its own list if that shows.
             if (old != null) for (Pick p : old) if (list.size() < POOL_MAX && have.add(key(p))) list.add(p);
-            newestFirst(list);
-            lists.put(id, list);   // here, not after the lock: the row's end must add to this one
-            AppLog.w("yts: " + fresh + " films on its first page, " + (list.size() - fresh) + " kept from before");
-            return list;
+            if (!pop) newestFirst(list);   // the most downloaded stay in YTS's order
+            ytsPut(pop, list);   // here, not after the lock: the row's end must add to this one
+            AppLog.w("yts: " + fresh + " films on its first" + (pop ? " most downloaded" : "") + " page, " + (list.size() - fresh) + " kept from before");
+            if (pop == YTS_POP.equals(ytsSort())) return list;
         }
+        return fetchYts(id);   // the other order was chosen meanwhile
     }
 
     /**
@@ -2098,19 +2137,21 @@ final class Recs {
         final List<String> only = new ArrayList<>(), copies = new ArrayList<>();
         for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
         for (String copy : torrentCopies().split(",")) if (!copy.isEmpty()) copies.add(copy);
-        final boolean filtered = !only.isEmpty() || !copies.isEmpty();
-        final String pk = "ytsPage:" + String.join(",", only) + "|" + String.join(",", copies);
+        final boolean pop = YTS_POP.equals(ytsSort()), latest = YTS_LATEST.equals(ytsSort());
+        final boolean filtered = !only.isEmpty() || !copies.isEmpty() || latest;
+        final int year = Calendar.getInstance().get(Calendar.YEAR);
+        final String pk = "ytsPage:" + (pop ? "pop" + year + ":" : latest ? "latest:" : "") + String.join(",", only) + "|" + String.join(",", copies);
         rowIo.execute(() -> {
             try {
                 int added = 0, page = cache.getInt(pk, 1), from = page;
                 boolean end = false;
                 for (int tries = 0; !end && added < (filtered ? CARDS : 1) && tries < (filtered ? YTS_SCAN : 4); tries++) {   // unfiltered: after a restart the first pages are the row's own
-                    List<Releases.Post> films = ytsFilms(page + 1);
+                    List<Releases.Post> films = ytsFilms(page + 1, pop);
                     end = films.isEmpty() || page + 1 >= YTS_DEEP;
-                    films.removeIf(f -> (!only.isEmpty() && Collections.disjoint(only, f.languages)) || (!copies.isEmpty() && !copies.contains(Releases.grade(f.source))));
+                    films.removeIf(f -> (latest && f.year < year - 1) || (!only.isEmpty() && Collections.disjoint(only, f.languages)) || (!copies.isEmpty() && !copies.contains(Releases.grade(f.source))));
                     int before = added;
                     synchronized (tmvLock) {
-                        List<Pick> list = new ArrayList<>(lists.get(YTS));
+                        List<Pick> list = new ArrayList<>(ytsList(pop));
                         Map<String, Pick> known = new HashMap<>();
                         for (Pick p : list) known.put(key(p), p);
                         for (Pick p : ytsPicks(films, known)) {
@@ -2118,8 +2159,8 @@ final class Recs {
                             list.add(p);
                             added++;
                         }
-                        newestFirst(list);
-                        lists.put(YTS, list);
+                        if (!pop) newestFirst(list);
+                        ytsPut(pop, list);
                     }
                     cache.edit().putInt(pk, ++page).apply();
                     if (added > before) notifyListeners();   // the cards as they are found
