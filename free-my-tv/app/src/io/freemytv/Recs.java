@@ -63,6 +63,20 @@ final class Recs {
             return parts.length > 1 ? Releases.grade(parts[1]) : "";
         }
 
+        /**
+         * The quality filter's choices (`copies`) fit this film. They are of two kinds, where the copy is from (CAM, HD,
+         * BluRay) and its size ("4K"): one of each kind chosen must be the film's, so BluRay with 4K is a 4K disc copy.
+         */
+        boolean hasCopy(List<String> copies) {
+            String[] parts = torrent.split("\\|", -1);
+            List<String> sizes = new ArrayList<>(Arrays.asList(Releases.YTS_SIZES)), from = new ArrayList<>(copies);
+            sizes.retainAll(copies);
+            from.removeAll(sizes);
+            from.remove("");
+            return (from.isEmpty() || from.contains(copy()))
+                    && (sizes.isEmpty() || (parts.length > 2 && !Collections.disjoint(sizes, Arrays.asList(parts[2].split(", ")))));
+        }
+
         String feedLine, feedSource;   // the home card's line made of those, and the copy's name in it (not saved)
         long feedLineAt;
         int feedLineGen;
@@ -633,7 +647,7 @@ final class Recs {
             long since = YTS.equals(otherWhen()) && YTS_LATEST.equals(ytsSort()) ? System.currentTimeMillis() - YTS_NEW_FOR : 0;
             if (feed != null) for (Pick p : feed) {
                 if (p.releasedAt < since) continue;
-                if (!copies.contains("") && !copies.contains(p.copy())) continue;
+                if (!p.hasCopy(copies)) continue;
                 List<String> dubs = Arrays.asList(p.torrent.split("\\|")[0].split(", "));
                 boolean speaks = only.isEmpty() || only.contains(p.lang);
                 for (String code : only) speaks |= dubs.contains(Languages.name(code));
@@ -1797,24 +1811,35 @@ final class Recs {
     private static final String TMV_SITE = "tamilmv";
     /** Its "YTS" side: the films YTS added last, from its own list. Downloading one is Radarr's work, as for any film. */
     static final String YTS = "yts";
-    /** Its order: "" as YTS added them, YTS_LATEST only the films out in the last 12 months, YTS_POP the year's most downloaded. Kept across restarts. */
-    static final String YTS_LATEST = "latest", YTS_POP = "pop";
+    /**
+     * Its order: "" as YTS added them, YTS_LATEST only the films out in the last 12 months, YTS_POP the year's most downloaded,
+     * YTS_TREND those of them YTS added in the last 30 days. Kept across restarts.
+     */
+    static final String YTS_LATEST = "latest", YTS_POP = "pop", YTS_TREND = "trend";
+    private static final int YTS_TREND_PAGES = 6;   // the year's 300 most downloaded: about 30 of them are a month old or less
     private static final long YTS_NEW_FOR = 365 * 86_400_000L;
-    /** YTS's two lists, false: as it added them, true: its most downloaded. `lists` has the one shown. */
-    private final Map<Boolean, List<Pick>> ytsLists = new ConcurrentHashMap<>();
+    /** YTS's lists by ytsKind(). `lists` has the one shown. */
+    private final Map<String, List<Pick>> ytsLists = new ConcurrentHashMap<>();
 
     String ytsSort() {
         String sort = cache.getString("ytsSort", "");
-        return sort.equals(YTS_LATEST) || sort.equals(YTS_POP) ? sort : "";
+        return sort.equals(YTS_LATEST) || sort.equals(YTS_POP) || sort.equals(YTS_TREND) ? sort : "";
+    }
+
+    /** Which of YTS's lists the order shows: "" as it added them (Latest is that one, narrowed), YTS_POP, YTS_TREND. */
+    private String ytsKind() {
+        String sort = ytsSort();
+        return sort.equals(YTS_LATEST) ? "" : sort;
     }
 
     void setYtsSort(String sort) {
-        boolean was = YTS_POP.equals(ytsSort()), pop = YTS_POP.equals(sort);
+        String was = ytsKind();
         List<Pick> shown = lists.get(YTS);
-        if (was != pop && shown != null) ytsLists.put(was, shown);
         cache.edit().putString("ytsSort", sort).apply();
-        if (was != pop) {
-            List<Pick> other = ytsLists.get(pop);
+        String kind = ytsKind();
+        if (!was.equals(kind)) {
+            if (shown != null) ytsLists.put(was, shown);
+            List<Pick> other = ytsLists.get(kind);
             if (other == null) lists.remove(YTS);
             else lists.put(YTS, other);
             listAts.remove(YTS);   // asked now
@@ -1822,14 +1847,14 @@ final class Recs {
         chosen();
     }
 
-    private List<Pick> ytsList(boolean pop) {
-        List<Pick> l = ytsLists.get(pop);
-        return l != null || pop != YTS_POP.equals(ytsSort()) ? l : lists.get(YTS);
+    private List<Pick> ytsList(String kind) {
+        List<Pick> l = ytsLists.get(kind);
+        return l != null || !kind.equals(ytsKind()) ? l : lists.get(YTS);
     }
 
-    private void ytsPut(boolean pop, List<Pick> list) {
-        ytsLists.put(pop, list);
-        if (pop == YTS_POP.equals(ytsSort())) lists.put(YTS, list);
+    private void ytsPut(String kind, List<Pick> list) {
+        ytsLists.put(kind, list);
+        if (kind.equals(ytsKind())) lists.put(YTS, list);
     }
 
     /** The answer to the last fetch of that feed (Radarr.OK…). */
@@ -1841,11 +1866,16 @@ final class Recs {
     /** YTS didn't answer the last time its list was asked. */
     boolean ytsFailed() { return ytsFailed; }
 
-    /** The copies the list shown has now: what its quality filter offers. */
+    /**
+     * What the quality filter offers. YTS: its three sizes, which it can be asked for (every film there is an HD or a disc
+     * copy, and a first page seldom has a 4K one). TamilRockz: the copies and 4K, those the list shown has now.
+     */
     List<String> copyChoices() {
-        List<String> out = new ArrayList<>(Arrays.asList(Releases.CAM, Releases.HD, Releases.BLURAY));
         List<Pick> feed = lists.get(otherWhen());
-        out.removeIf(copy -> feed == null || feed.stream().noneMatch(p -> copy.equals(p.copy())));
+        if (feed == null || feed.isEmpty()) return new ArrayList<>();
+        if (YTS.equals(otherWhen())) return new ArrayList<>(Arrays.asList(Releases.YTS_SIZES));
+        List<String> out = new ArrayList<>(Arrays.asList(Releases.CAM, Releases.HD, Releases.BLURAY, Releases.UHD));
+        out.removeIf(copy -> feed.stream().noneMatch(p -> p.hasCopy(Collections.singletonList(copy))));
         return out;
     }
 
@@ -2029,10 +2059,10 @@ final class Recs {
     private static final int YTS_SCAN = 20, YTS_DEEP = 200;   // pages read at once for a filter, and the furthest page (10,000 films back)
 
     /** A page of YTS's list, newest first, or of its most downloaded (`pop`). Its addresses change: the next one when one doesn't answer. */
-    private static List<Releases.Post> ytsFilms(int page, boolean pop) throws IOException {
+    private static List<Releases.Post> ytsFilms(int page, boolean pop, String size) throws IOException {
         IOException last = null;
         for (String host : YTS_HOSTS) {
-            HttpURLConnection c = (HttpURLConnection) new URL(host + "/api/v2/list_movies.json?" + Releases.ytsQuery(pop, System.currentTimeMillis()) + "&limit=" + YTS_PAGE + "&page=" + page).openConnection();
+            HttpURLConnection c = (HttpURLConnection) new URL(host + "/api/v2/list_movies.json?" + Releases.ytsQuery(pop, size, System.currentTimeMillis()) + "&limit=" + YTS_PAGE + "&page=" + page).openConnection();
             c.setConnectTimeout(8000);
             c.setReadTimeout(15000);
             c.setRequestProperty("Accept", "application/json");
@@ -2096,9 +2126,12 @@ final class Recs {
     /** YTS's newest page, then what the row held before (its later pages, and films that left the first). */
     private List<Pick> fetchYts(String id) throws IOException {
         List<Releases.Post> films;
-        boolean pop = YTS_POP.equals(ytsSort());
+        String kind = ytsKind();
+        boolean pop = !kind.isEmpty(), trend = kind.equals(YTS_TREND);
         try {
-            films = ytsFilms(1, pop);
+            films = ytsFilms(1, pop, "");
+            for (int page = 2; trend && page <= YTS_TREND_PAGES; page++) films.addAll(ytsFilms(page, true, ""));
+            if (trend) Releases.ytsTrending(films);
             ytsFailed = false;
         } catch (IOException e) {
             ytsFailed = true;
@@ -2106,18 +2139,18 @@ final class Recs {
         }
         synchronized (tmvLock) {
             Map<String, Pick> known = new HashMap<>();
-            List<Pick> old = ytsList(pop);
+            List<Pick> old = ytsList(kind);
             if (old != null) for (Pick p : old) known.put(key(p), p);
             List<Pick> list = ytsPicks(films, known);
             int fresh = list.size();
             Set<String> have = new HashSet<>();
             for (Pick p : list) have.add(key(p));
             // shortcut: past POOL_MAX the oldest go, a filter's finds first; give each filter its own list if that shows.
-            if (old != null) for (Pick p : old) if (list.size() < POOL_MAX && have.add(key(p))) list.add(p);
+            if (old != null && !trend) for (Pick p : old) if (list.size() < POOL_MAX && have.add(key(p))) list.add(p);   // Trending is read whole each time: a film a month old leaves
             if (!pop) newestFirst(list);   // the most downloaded stay in YTS's order
-            ytsPut(pop, list);   // here, not after the lock: the row's end must add to this one
-            AppLog.w("yts: " + fresh + " films on its first" + (pop ? " most downloaded" : "") + " page, " + (list.size() - fresh) + " kept from before");
-            if (pop == YTS_POP.equals(ytsSort())) return list;
+            ytsPut(kind, list);   // here, not after the lock: the row's end must add to this one
+            AppLog.w("yts: " + fresh + " films " + (trend ? "trending" : "on its first" + (pop ? " most downloaded" : "") + " page") + ", " + (list.size() - fresh) + " kept from before");
+            if (kind.equals(ytsKind())) return list;
         }
         return fetchYts(id);   // the other order was chosen meanwhile
     }
@@ -2130,6 +2163,8 @@ final class Recs {
     private void moreYts(Tabs.Tab tab, String rk) {
         List<Pick> l = lists.get(YTS);
         if (l == null || l.isEmpty() || l.size() >= POOL_MAX || fitting(tab).size() >= ROW_MAX) return;
+        final String kind = ytsKind();
+        if (kind.equals(YTS_TREND)) return;   // its list is whole
         Long at = dry.get(rk);
         long now = System.currentTimeMillis();
         if (at != null && now - at < DRY_WAIT && now >= at) return;
@@ -2137,7 +2172,7 @@ final class Recs {
         final List<String> only = new ArrayList<>(), copies = new ArrayList<>();
         for (String code : tabLanguages(tab).split(",")) if (!code.isEmpty()) only.add(code);
         for (String copy : torrentCopies().split(",")) if (!copy.isEmpty()) copies.add(copy);
-        final boolean pop = YTS_POP.equals(ytsSort()), latest = YTS_LATEST.equals(ytsSort());
+        final boolean pop = !kind.isEmpty(), latest = YTS_LATEST.equals(ytsSort());
         final boolean filtered = !only.isEmpty() || !copies.isEmpty() || latest;
         final int year = Calendar.getInstance().get(Calendar.YEAR);
         final String pk = "ytsPage:" + (pop ? "pop" + year + ":" : latest ? "latest:" : "") + String.join(",", only) + "|" + String.join(",", copies);
@@ -2146,12 +2181,12 @@ final class Recs {
                 int added = 0, page = cache.getInt(pk, 1), from = page;
                 boolean end = false;
                 for (int tries = 0; !end && added < (filtered ? CARDS : 1) && tries < (filtered ? YTS_SCAN : 4); tries++) {   // unfiltered: after a restart the first pages are the row's own
-                    List<Releases.Post> films = ytsFilms(page + 1, pop);
+                    List<Releases.Post> films = ytsFilms(page + 1, pop, copies.size() == 1 ? copies.get(0) : "");   // one size: YTS can be asked for it
                     end = films.isEmpty() || page + 1 >= YTS_DEEP;
-                    films.removeIf(f -> (latest && f.year < year - 1) || (!only.isEmpty() && Collections.disjoint(only, f.languages)) || (!copies.isEmpty() && !copies.contains(Releases.grade(f.source))));
+                    films.removeIf(f -> (latest && f.year < year - 1) || (!only.isEmpty() && Collections.disjoint(only, f.languages)) || (!copies.isEmpty() && Collections.disjoint(copies, f.resolutions)));
                     int before = added;
                     synchronized (tmvLock) {
-                        List<Pick> list = new ArrayList<>(ytsList(pop));
+                        List<Pick> list = new ArrayList<>(ytsList(kind));
                         Map<String, Pick> known = new HashMap<>();
                         for (Pick p : list) known.put(key(p), p);
                         for (Pick p : ytsPicks(films, known)) {
@@ -2160,7 +2195,7 @@ final class Recs {
                             added++;
                         }
                         if (!pop) newestFirst(list);
-                        ytsPut(pop, list);
+                        ytsPut(kind, list);
                     }
                     cache.edit().putInt(pk, ++page).apply();
                     if (added > before) notifyListeners();   // the cards as they are found
@@ -3786,7 +3821,14 @@ final class Recs {
         if (person != null) {   // an actor's or a director's name: their best known titles
             try {
                 JSONObject who = person.get();
-                if (who != null) take(who.getJSONArray("results"), null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
+                if (who != null) {
+                    JSONArray theirs = who.getJSONArray("results");
+                    int named = 0;
+                    for (Pick p : found.values()) if (p.named) named++;
+                    // the room the titles named so leave: a full name fits no title, and gets the page
+                    for (int room = Math.max(PERSON_TITLES, SEARCH_MAX - named); theirs.length() > room; ) theirs.remove(theirs.length() - 1);
+                    take(theirs, null, q, who.getString("name"), onlyKind, onlyLang, onlyGenres, yours, found);
+                }
             } catch (Exception e) {
                 AppLog.w("search by person “" + q + "”: " + e.getMessage());
             }
@@ -4014,10 +4056,10 @@ final class Recs {
         }
     }
 
-    private static final int PERSON_TITLES = 6;
+    private static final int PERSON_TITLES = 6;   // a person's titles shown at least, however many titles are named as the words
 
     /**
-     * The best known person TMDB finds whose name fits the words, as {name, results: their 6 most voted titles}
+     * The best known person TMDB finds whose name fits the words, as {name, results: their most voted titles, a page of them at most}
      * (a director's films, an actor's leading roles), or null. From 4 letters on: "vik" is somebody's whole first name.
      */
     private JSONObject byPerson(String q) throws IOException, org.json.JSONException {
@@ -4041,7 +4083,7 @@ final class Recs {
         }
         list.sort((x, y) -> Integer.compare(y.optInt("vote_count"), x.optInt("vote_count")));
         JSONArray top = new JSONArray();
-        for (int i = 0; i < list.size() && i < PERSON_TITLES; i++) top.put(list.get(i));
+        for (int i = 0; i < list.size() && i < SEARCH_MAX; i++) top.put(list.get(i));
         return new JSONObject().put("name", who.optString("name")).put("results", top);
     }
 
@@ -4818,6 +4860,20 @@ final class Recs {
             }
             final Pick ready = out;
             main.post(() -> done.accept(ready));
+        });
+    }
+
+    /**
+     * The Info page of a title no row asked JustWatch for (a card past a row's first six, detailed by its list: Resident
+     * Evil from the library showed only TMDB's rating): the saved ratings and links, asked for when there are none or
+     * they are old, and the listeners hear.
+     */
+    void ratings(Pick p) {
+        if (!p.detailed) return;
+        detailIo.execute(() -> {
+            String had = scoresText(p);
+            findLink(p);
+            if (!had.equals(scoresText(p))) notifyListeners();
         });
     }
 

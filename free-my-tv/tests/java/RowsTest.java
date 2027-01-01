@@ -21,6 +21,9 @@ public final class RowsTest {
         eq(Arrays.asList("c", "b", "a"), Rows.filterListLanguage(newestFirst, "en,ta", title -> title.equals("b") ? "en" : "ta"), "two languages together");
         eq("28|35", Genres.query("action,comedy", "movie"), "any of the genres, by TMDB's numbers");
         eq("10759", Genres.query("action,horror", "tv"), "a series has no Horror on TMDB");
+        eq("18|36", Genres.query("drama,history", "movie"), "History is a film genre");
+        eq(false, Genres.offered("tv").contains("history"), "and not a series one");
+        eq("10768", Genres.query("war", "tv"), "a series has War & Politics for War");
         eq(false, Genres.offered("tv").contains("horror"), "so it isn't offered for series");
         eq(true, Genres.fits("", "tv", new java.util.ArrayList<>()), "no genre chosen: any title");
         eq(true, Genres.fits("horror,crime", "tv", Arrays.asList("l:ta", "g:80")), "one of them is enough");

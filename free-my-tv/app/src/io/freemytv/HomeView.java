@@ -1254,6 +1254,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         updateResults();
         if (infoOpen && infoPick != null && infoPhoto == null && !infoPhotoComing && infoPhotoWaitSince != 0 && recs.readyImage(infoPick) != null) loadInfoPhoto(infoPick);   // the download finished
         if (infoOpen && infoPick != null) {   // its collection and more like it came in (an anime's franchise: a second time)
+            if (infoPills[2] != null && ((infoPick.imdb > 0) == infoPills[1].isEmpty() || (infoPick.tomato > 0) == infoPills[2].isEmpty())) layoutInfo();   // JustWatch's ratings came in
             Recs.InfoRows r = recs.related(infoPick);
             if (r != null && r != infoRel) {
                 infoRel = r;
@@ -1446,7 +1447,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         qPanel.set(Q_LEFT * k, 0, 2040 * k, 1080 * k);
         fPanel.set(F_LEFT * k, 0, 2040 * k, 1080 * k);   // past the right edge: only its left corners are round
         for (String symbol : new String[] {"pause", "play", "bolt", "delete", "close", "swap"}) Symbols.warm(getContext(), symbol, 26 * k);
-        for (String symbol : new String[] {"language", "genre", "quality", "filter_off", "shuffle", "videocam", "disc", "heart", "sort"}) Symbols.warm(getContext(), symbol, 24 * k);
+        for (String symbol : new String[] {"language", "genre", "quality", "filter_off", "shuffle", "videocam", "disc", "heart", "sort", "hq", "full_hd", "4k"}) Symbols.warm(getContext(), symbol, 24 * k);
         for (String symbol : new String[] {"pause", "warning", "download"}) Symbols.warm(getContext(), symbol, 15 * k);
         layoutQueue();
         infoTitle = infoOverview = null;
@@ -3837,17 +3838,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         return at;
     }
 
-    /** The entry of `row` nearest (horizontally) to the focused one, or -1 when the menu has no such row. */
-    private int nearestInRow(int row) {
-        int best = -1;
-        float cx = menuRects[menuIndex].centerX();
-        for (int i = 0; i < menuActions.size(); i++) {
-            if (menuRow(i) != row) continue;
-            if (best < 0 || Math.abs(menuRects[i].centerX() - cx) < Math.abs(menuRects[best].centerX() - cx)) best = i;
-        }
-        return best;
-    }
-
     private void moveMenuFocus(int next) {
         menuIndex = next;
         aim(menuFocus, menuIndex, false);
@@ -3879,7 +3869,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         wake();
     }
 
-    /** Keys while the menu is open: ← → along the row, OK chooses, Back (or up, down) closes. */
+    /** Keys while the menu is open: ← → along the row (↑ ↓ in a drop-down), OK chooses, Back (or up, down off a row) closes. */
     private boolean menuKey(KeyEvent e, boolean down) {
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
@@ -3907,11 +3897,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_DOWN:
                 if (down && e.getRepeatCount() == 0) {
                     boolean downward = e.getKeyCode() == KeyEvent.KEYCODE_DPAD_DOWN;
-                    int next = panelMenu() ? nearestInRow(menuRow(menuIndex) + (downward ? 1 : -1)) : -1;   // the drop-down's next row
-                    if (next >= 0) {
-                        moveMenuFocus(next);
-                    } else if (panelMenu() && downward) {
-                        click.move();   // below the last row: nowhere to go (Up or Back leave)
+                    if (panelMenu()) {   // the drop-down's next row, wrapping: above the first comes the last (Back leaves)
+                        moveMenuFocus(wrap(menuIndex, downward ? 1 : -1, menuActions.size()));
                     } else {
                         closeMenu();
                         click.move();
@@ -4157,6 +4144,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "sort:" + Recs.SORT_NEW: return Ui.tr("Newest release");
             case "sort:" + Recs.SORT_RATED: return Ui.tr("IMDb rating");
             case "sort:" + Recs.YTS_LATEST: return Ui.tr("Latest movies");
+            case "sort:" + Recs.YTS_TREND: return Ui.tr("Trending");
             case "sort:" + Recs.YTS_POP: return Ui.tr("sort|Popular");
             case "side:" + Recs.WATCH: return Ui.tr("Watchlist");
             case "side:" + Recs.LIBRARY: return Ui.tr("My library");
@@ -4193,6 +4181,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "romance": return Ui.tr("genre|Romance");
             case "family": return Ui.tr("genre|Family");
             case "drama": return Ui.tr("genre|Drama");
+            case "history": return Ui.tr("genre|History");
+            case "war": return Ui.tr("genre|War");
             default: return Ui.tr("All genres");
         }
     }
@@ -4720,6 +4710,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         loadInfoPhoto(p);
         infoRel = recs.related(p);
+        recs.ratings(p);
         layoutInfo();
         relRow = -1;   // its own rows: at the top of the page, the hint once they are in
         relOpening = null;
@@ -9290,7 +9281,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "when": return Recs.radarrSetUp() ? new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON, "when:" + Recs.TMV, "when:" + Recs.YTS}
                     : new String[] {"when:", "when:" + Recs.OUT, "when:" + Recs.SOON};
             case "show": return new String[] {"show:", "show:" + Recs.SHOW_HEARTS, "show:" + Recs.SHOW_TOP, "show:" + Recs.SHOW_ALL};
-            case "sort": return ytsOn(openTab()) ? new String[] {"sort:", "sort:" + Recs.YTS_LATEST, "sort:" + Recs.YTS_POP}
+            case "sort": return ytsOn(openTab()) ? new String[] {"sort:", "sort:" + Recs.YTS_LATEST, "sort:" + Recs.YTS_TREND, "sort:" + Recs.YTS_POP}
                     : new String[] {"sort:", "sort:" + Recs.SORT_MINE, "sort:" + Recs.SORT_NEW, "sort:" + Recs.SORT_RATED};
             case "side": return JellyfinUser.on() ? new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.FAV, "side:" + Recs.LIBRARY}
                     : new String[] {"side:", "side:" + Recs.FAV};   // without a library the watchlist is the list itself
@@ -9330,7 +9321,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         switch (a) {
             case "lang": return "language";
             case "genre": return "genre";
-            case "copy": return "quality";
+            case "copy": return "hq";
             case "show": return "heart";
             case "sort": return "sort";
             case CLEAR_FILTERS: return "filter_off";
@@ -9352,6 +9343,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "copy:" + Releases.CAM: return "videocam";
             case "copy:" + Releases.HD: return "quality";
             case "copy:" + Releases.BLURAY: return "disc";
+            case "copy:720p": return "quality";
+            case "copy:1080p": return "full_hd";
+            case "copy:" + Releases.UHD: return "4k";
             default: return null;
         }
     }
@@ -9595,20 +9589,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         String[] o = options(a);
-        if (o != null && filterIcon(a) != null) {   // Show, Sort: OK is the next choice, as Right is
-            click.move();
-            setOption(o[wrap(Math.max(0, Arrays.asList(o).indexOf(optionOn(a))), 1, o.length)]);
-            filtersChanged();
-            announceForAccessibility(filterText(filterIndex));
-            return;
-        }
-        if (!several(a)) {
+        boolean one = o != null && filterIcon(a) != null;   // Show, Sort: OK opens their choices as a list too (Left and Right step through them)
+        if (!several(a) && !one) {
             closeFilters(false);
             return;
         }
         menuActions.clear();
-        menuActions.add(a + ":");
-        for (String one : a.equals("lang") ? Tabs.choices(t) : a.equals("copy") ? recs.copyChoices() : recs.genreChoices(t)) menuActions.add(a + ":" + one);
+        if (one) java.util.Collections.addAll(menuActions, o);
+        else {
+            menuActions.add(a + ":");
+            for (String each : a.equals("lang") ? Tabs.choices(t) : a.equals("copy") ? recs.copyChoices() : recs.genreChoices(t)) menuActions.add(a + ":" + each);
+        }
         menuFilter = a;
         menuPills = FILTER;
         filterRow(filterIndex, fRow);
@@ -9619,6 +9610,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     /** What is checked in the open list, comma separated. */
     private String filterChosen() {
+        if (!several(menuFilter)) return optionOn(menuFilter);
         return menuFilter + ":" + severalOn(menuFilter).replace(",", "," + menuFilter + ":");
     }
 
@@ -9626,6 +9618,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void chooseFilter(String a) {
         Tabs.Tab t = openTab();
         click.open();
+        if (!several(menuFilter)) {   // Show, Sort: one choice, and the list closes on it
+            setOption(a);
+            closeMenu();
+            filtersChanged();
+            announceForAccessibility(filterText(filterIndex));
+            return;
+        }
         boolean language = menuFilter.equals("lang");
         String one = a.substring(a.indexOf(':') + 1);
         boolean copy = menuFilter.equals("copy");

@@ -199,13 +199,19 @@ public class ReleasesTest {
             + "{\"imdb_code\":\"\",\"title\":\"No id\",\"year\":2026},"
             + "{\"imdb_code\":\"tt0058216\",\"title\":\"Hysteria\",\"year\":1965,\"torrents\":[{\"quality\":\"1080p\",\"type\":\"bluray\"}]}]}}", 2 * 3_600_000L);
         eq(2, yts.size(), "yts: two films");
-        eq("sort_by=date_added", Releases.ytsQuery(false, 0), "yts: as it added them");
-        eq("sort_by=download_count&query_term=2026", Releases.ytsQuery(true, 1798675200000L), "yts: the year's most downloaded (31 Dec 2026)");
-        eq("sort_by=download_count&query_term=2026", Releases.ytsQuery(true, 1801353600000L), "yts: January still asks the last year (31 Jan 2027)");
-        eq("sort_by=download_count&query_term=2027", Releases.ytsQuery(true, 1804032000000L), "yts: March asks its own (3 Mar 2027)");
+        eq("sort_by=date_added", Releases.ytsQuery(false, "", 0), "yts: as it added them");
+        eq("sort_by=download_count&query_term=2026", Releases.ytsQuery(true, "", 1798675200000L), "yts: the year's most downloaded (31 Dec 2026)");
+        eq("sort_by=download_count&query_term=2026", Releases.ytsQuery(true, "", 1801353600000L), "yts: January still asks the last year (31 Jan 2027)");
+        eq("sort_by=download_count&query_term=2027", Releases.ytsQuery(true, "", 1804032000000L), "yts: March asks its own (3 Mar 2027)");
+        eq("sort_by=date_added&quality=2160p", Releases.ytsQuery(false, "4K", 0), "yts: only its 4K films");
+        eq("sort_by=download_count&query_term=2026&quality=1080p", Releases.ytsQuery(true, "1080p", 1798675200000L), "yts: the most downloaded with a 1080p copy");
         eq("tt38773219|Ebenezer|2026|[en]|WEB-DL|[4K, 1080p, 720p]|1.0", yts.get(0).imdb + "|" + yts.get(0).name + "|" + yts.get(0).year + "|" + yts.get(0).languages + "|" + yts.get(0).source + "|" + yts.get(0).resolutions + "|" + yts.get(0).hours, "yts: a film, its copies together");
         eq("Hysteria|BluRay|BluRay|-1.0", yts.get(1).name + "|" + yts.get(1).source + "|" + Releases.grade(yts.get(1).source) + "|" + yts.get(1).hours, "yts: a disc copy, no date");
         eq(0, Releases.yts("{\"status\":\"ok\",\"data\":{\"movie_count\":3,\"page_number\":9}}", 0).size(), "yts: past the last page");
+        List<Releases.Post> trend = Releases.yts("{\"data\":{\"movies\":[{\"imdb_code\":\"tt1\",\"title\":\"Old\",\"date_uploaded_unix\":3600},"
+            + "{\"imdb_code\":\"tt2\",\"title\":\"New\",\"date_uploaded_unix\":864000},{\"imdb_code\":\"tt3\",\"title\":\"No date\"}]}}", 31 * 86_400_000L);
+        Releases.ytsTrending(trend);
+        eq("New", trend.size() == 1 ? trend.get(0).name : "" + trend.size(), "yts: trending keeps only what it added in the last 30 days");
         boolean refused = false;
         try {
             Releases.yts("<html>blocked</html>", 0);

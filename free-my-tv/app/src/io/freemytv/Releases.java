@@ -262,16 +262,25 @@ final class Releases {
     /**
      * What list_movies.json is asked: the films as YTS added them, or (`popular`) the most downloaded of one year. YTS
      * takes a year only as a search word, and a year's first weeks have no downloads yet: through February it is the last.
+     * `size`: only its films with a copy that size (one of YTS_SIZES; 4K is one in 50 of what it adds), "" for all.
      */
-    static String ytsQuery(boolean popular, long now) {
-        if (!popular) return "sort_by=date_added";
+    static String ytsQuery(boolean popular, String size, long now) {
+        String quality = size.isEmpty() ? "" : "&quality=" + (size.equals(UHD) ? "2160p" : size);
+        if (!popular) return "sort_by=date_added" + quality;
         java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
         c.setTimeInMillis(now);
         c.add(java.util.Calendar.MONTH, -2);
-        return "sort_by=download_count&query_term=" + c.get(java.util.Calendar.YEAR);
+        return "sort_by=download_count&query_term=" + c.get(java.util.Calendar.YEAR) + quality;
+    }
+
+    /** Trending: of YTS's most downloaded, only the films it added in the last 30 days (one without a date is left out). */
+    static void ytsTrending(List<Post> films) {
+        films.removeIf(f -> f.hours < 0 || f.hours > 30 * 24);
     }
 
     static final String CAM = "CAM", HD = "HD", BLURAY = "BluRay";
+    static final String UHD = "4K";   // RESOLUTION's chip: the quality filter offers it beside the three grades
+    static final String[] YTS_SIZES = {"720p", "1080p", UHD};   // the YTS list's quality filter
 
     /**
      * A copy's source in three grades: CAM (filmed in a cinema), BluRay (from the disc, a Remux too), HD (everything

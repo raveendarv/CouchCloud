@@ -39,6 +39,8 @@ MAP = {
     # the filter panel's rows, and the copies in the TamilRock list's quality filter
     "language": ("language", 0), "genre": ("theater_comedy", 1), "quality": ("hd", 1), "filter_off": ("filter_alt_off", 1),
     "videocam": ("videocam", 1), "disc": ("album", 1),
+    # the YTS list's quality filter: 720p is "quality" (HD), then 1080p and 4K
+    "full_hd": ("full_hd", 1), "4k": ("4k", 1), "hq": ("high_quality", 1),   # hq: the Quality row itself
     # Favorites: the Info page's heart (outlined until it is on), the filter panel's Show and Sort rows
     "heart": ("favorite", 1), "heart_outline": ("favorite", 0), "sort": ("sort", 0),
 }
