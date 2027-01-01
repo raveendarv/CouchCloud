@@ -1207,9 +1207,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         c.drawText(text, end, text.length(), x, y, paint);
     }
 
-    /** A tab is named after the list it shows: with the filter panel closed, nothing else says "Top rated". */
+    /** A tab is named after the list it shows: with the filter panel closed, nothing else says "Top rated", or "South Indian". */
     private String tabName(Tabs.Tab t) {
-        if (t.trending && Recs.rated(recs.trendingWindow())) return menuLabel("mode:rated");
+        if (t.trending) {
+            String[] on = recs.tabLanguages(t).split(",");
+            return (Recs.rated(recs.trendingWindow()) ? menuLabel("mode:rated") : t.name())
+                    + (on[0].isEmpty() ? "" : " · " + menuLabel("lang:" + on[0]) + (on.length > 1 ? " +" + (on.length - 1) : ""));
+        }
         if (t.other && !recs.otherWhen().isEmpty()) return menuLabel("when:" + recs.otherWhen());
         if (t.watchlist && !recs.listSide().isEmpty()) return menuLabel("side:" + recs.listSide());
         return t.name();
@@ -4113,6 +4117,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static String menuLabel(String action) {
         if (action.startsWith("genre:")) return genreLabel(action.substring("genre:".length()));
         if (action.startsWith("copy:")) return action.length() > "copy:".length() ? action.substring("copy:".length()) : Ui.tr("All qualities");
+        if (action.equals("lang:" + Languages.INTL)) return Ui.tr("International");
+        if (action.equals("lang:" + Languages.INDIA)) return Ui.tr("Indian");
+        if (action.equals("lang:" + Languages.SOUTH)) return Ui.tr("South Indian");
         if (action.startsWith("lang:") && action.length() > "lang:".length()) return Ui.contentLanguage(action.substring("lang:".length()));
         if (Languages.known(action)) return Ui.contentLanguage(action);   // Search's
         switch (action) {
@@ -9285,7 +9292,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     : new String[] {"sort:", "sort:" + Recs.SORT_MINE, "sort:" + Recs.SORT_NEW, "sort:" + Recs.SORT_RATED};
             case "side": return JellyfinUser.on() ? new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.FAV, "side:" + Recs.LIBRARY}
                     : new String[] {"side:", "side:" + Recs.FAV};   // without a library the watchlist is the list itself
-            case "window": return Recs.rated(recs.trendingWindow()) ? Recs.RATED : Recs.TREND;
+            case "window": return recs.windows();
             case "kind": return new String[] {"kind:", "kind:movie", "kind:tv"};
             default: return null;
         }

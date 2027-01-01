@@ -36,6 +36,14 @@ public final class RowsTest {
         eq("", Rows.toggled("ta,te", "en", offered), "every one is all");
         eq(true, Rows.speaks("", "hi"), "no choice: any language");
         eq(false, Rows.speaks("ta,te", "hi"), "not among the chosen");
+        eq(true, Rows.speaks(Languages.SOUTH, "kn"), "a group takes its languages");
+        eq(false, Rows.speaks(Languages.SOUTH, "hi"), "and no other");
+        eq(true, Rows.speaks(Languages.INTL + ",ta", "ko"), "International: every language that isn't India's");
+        eq(false, Rows.speaks(Languages.INTL, "hi"), "not India's");
+        eq(true, Rows.speaks(Languages.INTL + ",ta", "ta"), "beside a language");
+        eq(Arrays.asList("ta", "te", "ml", "kn", "hi"), Languages.asked(Languages.SOUTH + ",ta,hi"), "a group's languages once, then the others");
+        eq(0, Languages.asked(Languages.INTL).size(), "International alone asks TMDB for no language");
+        eq(0, Languages.asked("").size(), "no choice: none to ask for");
         eq(Arrays.asList("c", "b", "a"), Rows.filterListLanguage(newestFirst, "", title -> title.equals("b") ? "en" : "ta"), "all languages restore the whole row");
         eq(26f, Rows.tabPad(1000, 6, 1500, 26, 4, 10), "plenty of room");
         eq(15f, Rows.tabPad(1300, 6, 1500, 26, 4, 10), "shrink padding to fit");

@@ -99,7 +99,7 @@ final class Recs {
             return l == null || l.isEmpty() ? null : l;
         }
         volatile boolean detailed;
-        String lang = "";       // TMDB original_language ("ta", "hi"...), for the Pan-India quota
+        String lang = "";       // TMDB original_language ("ta", "hi"...)
         // For the Scorer (from the details: genres, cast, crew, keywords), and its verdict.
         List<String> features = new ArrayList<>();
         String firstGenre = "", leadActor = "", reason = "";
@@ -354,9 +354,9 @@ final class Recs {
         String now = chosen == null ? "" : String.join(",", chosen);
         if (now.equals(cache.getString("languages", ""))) return;
         SharedPreferences.Editor e = cache.edit().putString("languages", now);
-        for (String k : cache.getAll().keySet()) if (k.startsWith("row:other|") || k.startsWith("row:pan|")) e.remove(k);
+        for (String k : cache.getAll().keySet()) if (k.startsWith("row:other|")) e.remove(k);
         e.apply();
-        synchronized (rowLock) { rows.keySet().removeIf(k -> k.startsWith("other|") || k.startsWith("pan|")); }
+        synchronized (rowLock) { rows.keySet().removeIf(k -> k.startsWith("other|")); }
     }
 
     private volatile String fetchedLanguage = "";   // language used for the saved titles, genres and texts
@@ -439,13 +439,6 @@ final class Recs {
                 listAts.remove("other");
                 String when = savedWhen();
                 cache.edit().putInt("otherFormat", 4).putString("otherWhen", when.equals(OUT) || when.equals(SOON) ? when : "").apply();
-                dropped = true;
-            }
-            if (cache.getInt("panFormat", 0) != 3) {   // Pan-India gained Malayalam (2), then series (3): fetched again
-                lists.remove("pan");
-                listAts.remove("pan");
-                lists.remove("ml");
-                cache.edit().putInt("panFormat", 3).apply();
                 dropped = true;
             }
             period = cache.getInt("period", -1);
@@ -664,7 +657,7 @@ final class Recs {
             String k = key(p);
             if (rated.contains(k) || profileSeen.contains(k)) continue;
             if (window != null && !inWindow(p.window, window)) continue;
-            if ((tab.other || tab.pan) && !Arrays.asList(tab.languages).contains(p.lang)) continue;   // a language no longer watched
+            if (tab.other && !Arrays.asList(tab.languages).contains(p.lang)) continue;   // a language no longer watched
             if (tab.other && !when.isEmpty() && !when.equals(p.window)) continue;
             if (!Rows.speaks(languages, p.lang)) continue;
             if (!kind.isEmpty() && !p.kind.equals(kind)) continue;
@@ -714,7 +707,7 @@ final class Recs {
     /**
      * A new row's first CARDS: what is just out and was never shown leads, then the new and popular ones, in the
      * profile's order. Without a profile, never two of a franchise ("Law & Order" and "Law & Order: Special…") and on
-     * Pan-India never more than CARDS - 2 of one language when the list has others. Under rowLock.
+     * Trending narrowed to some languages never more than CARDS - 2 of one when the list has others. Under rowLock.
      */
     private List<Pick> first(Tabs.Tab tab, List<Pick> pool) {
         long now = System.currentTimeMillis();
@@ -729,7 +722,7 @@ final class Recs {
         }
         fresh.addAll(popular);
         fresh.addAll(others);   // only when the new and popular ones don't fill the set
-        int perLanguage = plain && tab.pan && langs.size() > 1 ? CARDS - 2 : Integer.MAX_VALUE;
+        int perLanguage = plain && tab.trending && !tabLanguages(tab).isEmpty() && langs.size() > 1 ? CARDS - 2 : Integer.MAX_VALUE;
         List<Pick> out = new ArrayList<>();
         for (Pick p : fresh) {
             if (out.size() >= CARDS) break;
@@ -1000,18 +993,39 @@ final class Recs {
         String common = "&language=" + lang() + "&include_adult=false" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "");
         String kindOnly = tabKind(tab), genres = tabGenres(tab);
         if (tab.trending) {   // the next page of the window on screen
-            String window = trendingWindow(), dk = "trending:" + window + ":" + genres;
-            int page = depths.getOrDefault(dk, genres.isEmpty() ? 1 : 0) + 1;   // the list itself was read without a genre
-            if (page > 500) return false;
-            for (String kind : new String[] {"movie", "tv"}) {
-                if (!kindOnly.isEmpty() && !kindOnly.equals(kind)) continue;
-                String path = trendingPath(window, kind), with = withGenres(genres, kind);
-                if (with == null) continue;
-                JSONArray a = get(path + (path.startsWith("/discover/") ? with : "") + "&page=" + page).getJSONArray("results");
-                for (int i = 0; i < a.length(); i++) add(found, a.getJSONObject(i), kind, a.getJSONObject(i).optString("original_language", ""), false, skip);
+            String window = trendingWindow(), dk = "trending:" + window + ":" + genres, only = tabLanguages(tab);
+            // International is TMDB's own lists, narrowed in the row: it can't be asked for "every language but India's".
+            if (only.isEmpty() || Arrays.asList(only.split(",")).contains(Languages.INTL)) {
+                int page = depths.getOrDefault(dk, genres.isEmpty() ? 1 : 0) + 1;   // the list itself was read without a genre
+                if (page > 500) return false;
+                for (String kind : new String[] {"movie", "tv"}) {
+                    if (!kindOnly.isEmpty() && !kindOnly.equals(kind)) continue;
+                    String path = trendingPath(window, kind, null), with = withGenres(genres, kind);
+                    if (with == null) continue;
+                    JSONArray a = get(path + (path.startsWith("/discover/") ? with : "") + "&page=" + page).getJSONArray("results");
+                    for (int i = 0; i < a.length(); i++) add(found, a.getJSONObject(i), kind, a.getJSONObject(i).optString("original_language", ""), false, skip);
+                }
+                depths.put(dk, page);
             }
-            depths.put(dk, page);
-            return addToPool(tab, found, window) > 0;
+            // The languages chosen: a page of each, taken in turn (one list of them all would be Hindi's).
+            List<List<Pick>> each = new ArrayList<>();
+            for (String language : Languages.asked(only)) {
+                int page = depths.getOrDefault(dk + ":" + language, 0) + 1;
+                for (String kind : new String[] {"movie", "tv"}) {
+                    String with = withGenres(genres, kind);
+                    if (with == null || page > 500 || (!kindOnly.isEmpty() && !kindOnly.equals(kind))) continue;
+                    boolean strict = strict(language, kind) && !rated(window);
+                    List<Pick> l = new ArrayList<>();
+                    JSONArray a = get(trendingPath(window, kind, language) + with + "&page=" + page).getJSONArray("results");
+                    for (int i = 0; i < a.length(); i++) add(l, a.getJSONObject(i), kind, language, strict, skip);
+                    each.add(l);
+                }
+                depths.put(dk + ":" + language, page);
+            }
+            roundRobin(found, new HashSet<String>(), each, Integer.MAX_VALUE);
+            int n = addToPool(tab, found, window);
+            if (!only.isEmpty()) AppLog.w("trending: " + window + " in " + only + " brought " + n + " more titles");
+            return n > 0;
         }
         if (tab.other) {   // the next stretch of days, further back or further ahead, up to a year
             String when = otherWhen(), only = tabLanguages(tab);
@@ -1047,11 +1061,11 @@ final class Recs {
         for (String language : languages) {
             boolean english = language.equals("en");
             for (String kind : kinds) {
-                boolean movie = kind.equals("movie"), strict = tab.pan && movie && !language.equals("ml");
+                boolean movie = kind.equals("movie");
                 String base = "/discover/" + kind + "?with_original_language=" + language + common + withGenres(genres, kind),
                         dk = "deep:" + tab.id + ":" + language + ":" + kind + (genres.isEmpty() ? "" : ":" + genres);
-                int minVotes = strict ? Config.PAN_MIN_VOTES : movie ? 10 : SERIES_MIN_VOTES;
-                if (need[0]) found.addAll(page(base + "&sort_by=popularity.desc&vote_count.gte=" + minVotes, dk + ":p", genres.isEmpty() ? 1 : 0, kind, language, strict, skip, Rows.POPULAR));   // from page 2: the list itself stops at the first page that fills it
+                int minVotes = movie ? 10 : SERIES_MIN_VOTES;
+                if (need[0]) found.addAll(page(base + "&sort_by=popularity.desc&vote_count.gte=" + minVotes, dk + ":p", genres.isEmpty() ? 1 : 0, kind, language, false, skip, Rows.POPULAR));   // from page 2: the list itself stops at the first page that fills it
                 // The best rated of all time: with enough votes for the average to mean something in that language
                 int topVotes = english ? (movie ? 1000 : 300) : (movie ? 50 : 10);
                 if (need[1]) found.addAll(page(base + "&sort_by=vote_average.desc&vote_count.gte=" + topVotes, dk + ":t", 0, kind, language, false, skip, Rows.TOP));
@@ -1565,8 +1579,7 @@ final class Recs {
     /**
      * One tab's list: for each of its languages and kinds, what is popular now and what is new (movies from the past
      * year, series with an episode in the past 3 months), on any service (the card says where it streams; Stremio finds
-     * a stream for what the TV's apps lack), merged round-robin over the languages and kinds so each gets its share, up to 24. Pan-India languages also need pan_min_votes and
-     * pan_min_popularity (config.properties). /trending can't filter by language, so popularity on /discover stands
+     * a stream for what the TV's apps lack), merged round-robin over the languages and kinds so each gets its share, up to 24. /trending can't filter by language, so popularity on /discover stands
      * in for "trending"; the details (and the app each title is on) come later, as for upstream's new releases.
      */
     private void fetchList(Tabs.Tab tab, int p, long ageOffset) throws Exception {
@@ -1582,20 +1595,16 @@ final class Recs {
         List<List<Pick>> popular = new ArrayList<>(), fresh = new ArrayList<>();
         Set<String> skip = seenKeys();
         for (String language : tab.languages) {
-            // The Pan-India thresholds are for Telugu, Hindi and Kannada (TMDB's crowds there); Malayalam, which had its
-            // own tab before joining, keeps the plain ones (20 votes left it with next to nothing).
-            // They are for movies: next to no Indian series has that many votes.
             for (String kind : tab.kinds()) {
-                boolean strict = tab.pan && kind.equals("movie") && !language.equals("ml");
                 // Series get far fewer TMDB votes than movies (JioHotstar's Tamil shows sit at 2 to 7): a lower bar for them.
-                int minVotes = strict ? Config.PAN_MIN_VOTES : kind.equals("tv") ? SERIES_MIN_VOTES : 10;
+                int minVotes = kind.equals("tv") ? SERIES_MIN_VOTES : 10;
                 String base = "/discover/" + kind + "?with_original_language=" + language + "&vote_count.gte=" + minVotes + common;
                 String window = kind.equals("movie")
                         ? "&primary_release_date.gte=" + day(-365) + "&primary_release_date.lte=" + day(0)
                         : "&air_date.gte=" + day(-90) + "&air_date.lte=" + day(0);
                 List<Pick> hot = new ArrayList<>(), recent = new ArrayList<>();
-                pages(hot, base, kind, language, strict, skip);
-                pages(recent, base + window, kind, language, strict, skip);
+                pages(hot, base, kind, language, false, skip);
+                pages(recent, base + window, kind, language, false, skip);
                 popular.add(hot);
                 fresh.add(recent);
             }
@@ -1603,9 +1612,8 @@ final class Recs {
         // New first (what to see this month), then the popular ones, round-robin over languages and kinds, up to 24.
         List<Pick> list = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        int max = tab.pan ? 36 * tab.languages.length : LIST_SIZE;   // Pan-India filtered to one language and kind still has 18
-        roundRobin(list, seen, fresh, max);
-        roundRobin(list, seen, popular, max);
+        roundRobin(list, seen, fresh, LIST_SIZE);
+        roundRobin(list, seen, popular, LIST_SIZE);
         if (list.isEmpty()) throw new IOException("TMDB returned no recommendations for " + tab.label);
         // A title the old list had keeps its details (and its card can be opened at once; the 6-hour refresh fetched them all again).
         List<Pick> old = lists.get(tab.id);
@@ -1691,12 +1699,36 @@ final class Recs {
     }
 
     private static String languagesKey(Tabs.Tab tab) {
-        return tab.pan ? "panLanguage" : tab.other ? "otherLanguage" : "listLanguage";
+        return tab.trending ? "trendingLanguage" : tab.other ? "otherLanguage" : "listLanguage";
     }
 
-    /** TMDB's trending titles today and this week: the Trending tab shows one window at a time (OK on the switch). */
+    /**
+     * TMDB's trending titles today and this week: the Trending tab shows one window at a time (OK on the switch).
+     * With languages chosen there is no today or this week (TMDB's trending lists take no language): this month.
+     */
     String trendingWindow() {
-        return cache.getString("trendingWindow", "day");
+        String window = cache.getString("trendingWindow", "day");
+        return (window.equals("day") || window.equals("week")) && byLanguage() ? "month" : window;
+    }
+
+    /** The Trending tab's filter names languages to ask TMDB for (International alone is TMDB's own lists, narrowed). */
+    private boolean byLanguage() {
+        Tabs.Tab trending = Tabs.byId("trending");
+        return trending != null && !Languages.asked(tabLanguages(trending)).isEmpty();
+    }
+
+    /** The windows there are to choose beside the one on screen. */
+    String[] windows() {
+        return rated(trendingWindow()) ? RATED : byLanguage() ? new String[] {"month", "all"} : TREND;
+    }
+
+    /**
+     * Telugu, Hindi and Kannada movies in a list by popularity need pan_min_votes and pan_min_popularity
+     * (config.properties; TMDB's crowds there). Malayalam and Tamil keep the plain floors (20 votes left Malayalam
+     * with next to nothing), and so do series: next to no Indian series has that many votes.
+     */
+    private static boolean strict(String language, String kind) {
+        return kind.equals("movie") && Arrays.asList("te", "hi", "kn").contains(language);
     }
 
     void setTrendingWindow(String window) {
@@ -1736,7 +1768,7 @@ final class Recs {
         for (String window : WINDOWS) {
             List<List<Pick>> perKind = new ArrayList<>();
             for (String kind : new String[] {"movie", "tv"}) {
-                String path = trendingPath(window, kind);
+                String path = trendingPath(window, kind, null);
                 List<Pick> l = new ArrayList<>();
                 JSONArray a = get(path).getJSONArray("results");
                 for (int i = 0; i < a.length(); i++) add(l, a.getJSONObject(i), kind, a.getJSONObject(i).optString("original_language", ""), false, skip);
@@ -1755,19 +1787,25 @@ final class Recs {
         fetchedLanguage = Ui.language;
     }
 
-    /** One of the Trending tab's lists on TMDB (a page number can follow). */
-    private static String trendingPath(String window, String kind) {
-        boolean movie = kind.equals("movie");
-        String common = "&language=" + lang() + "&include_adult=false" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "");
+    /**
+     * One of the Trending tab's lists on TMDB (a page number can follow); `language`: only that one's titles, or null.
+     * Outside English a title gets a fraction of the votes: each list's floor is lower there.
+     */
+    private static String trendingPath(String window, String kind, String language) {
+        boolean movie = kind.equals("movie"), small = language != null && !language.equals("en");
+        String common = "&language=" + lang() + "&include_adult=false" + (Config.HIDE_ANIMATION ? "&without_genres=" + ANIMATION : "")
+                + (language == null ? "" : "&with_original_language=" + language);
+        String popular = "/discover/" + kind + "?sort_by=popularity.desc&vote_count.gte=", rated = "/discover/" + kind + "?sort_by=vote_average.desc&vote_count.gte=";
         switch (window) {
             case "day": case "week": return "/trending/" + kind + "/" + window + "?language=" + lang();
-            case "month": return "/discover/" + kind + "?sort_by=popularity.desc&vote_count.gte=10" + common + between(movie, -30);
-            case "all": return "/" + kind + "/popular?language=" + lang();
+            case "month": return popular + (small ? movie ? 5 : SERIES_MIN_VOTES : 10) + common + between(movie, -30);
+            case "all": return language == null ? "/" + kind + "/popular?language=" + lang()
+                    : popular + (strict(language, kind) ? Config.PAN_MIN_VOTES : movie ? 10 : SERIES_MIN_VOTES) + common;
             // Top rated: TMDB's vote average over titles with enough votes (its /top_rated list, and low floors, are
             // taken over by brand-new releases with a few hundred fans' tens).
-            case "r-month": return "/discover/" + kind + "?sort_by=vote_average.desc&vote_count.gte=" + (movie ? 200 : 50) + common + between(movie, -30);
-            case "r-year": return "/discover/" + kind + "?sort_by=vote_average.desc&vote_count.gte=" + (movie ? 1000 : 300) + common + between(movie, -365);
-            default: return "/discover/" + kind + "?sort_by=vote_average.desc&vote_count.gte=" + (movie ? 5000 : 2000) + common;
+            case "r-month": return rated + (small ? movie ? 10 : SERIES_MIN_VOTES : movie ? 200 : 50) + common + between(movie, -30);
+            case "r-year": return rated + (small ? movie ? 20 : 5 : movie ? 1000 : 300) + common + between(movie, -365);
+            default: return rated + (small ? movie ? 50 : 10 : movie ? 5000 : 2000) + common;
         }
     }
 

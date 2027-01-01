@@ -19,8 +19,10 @@ final class Languages {
             {"no", "Norwegian"}, {"fi", "Finnish"}, {"pl", "Polish"}, {"cs", "Czech"}, {"ro", "Romanian"}, {"el", "Greek"},
             {"tr", "Turkish"}, {"ru", "Russian"}, {"uk", "Ukrainian"}, {"ar", "Arabic"}, {"he", "Hebrew"}, {"fa", "Persian"}, {"ur", "Urdu"},
     };
-    /** The Pan-India tab's. */
-    static final List<String> PAN = Arrays.asList("ml", "te", "hi", "kn");
+    /** A filter's choices that stand for several languages: every one that isn't India's, India's, the South's. */
+    static final String INTL = "g-intl", INDIA = "g-india", SOUTH = "g-south";
+    private static final List<String> SOUTHERN = Arrays.asList("ta", "te", "ml", "kn"),
+            INDIAN = Arrays.asList("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu");
     /** At most this many: each tab is a list to fetch and pictures to keep, and a hold menu shows them all. */
     static final int MAX = 8, MAX_LOW_RAM = 4;
 
@@ -30,6 +32,23 @@ final class Languages {
     static String name(String code) {
         for (String[] l : ALL) if (l[0].equals(code)) return l[1];
         return code;
+    }
+
+    /** Does a filter's choice (a language, or a group of them) take a title in `language`? */
+    static boolean fits(String choice, String language) {
+        return choice.equals(INTL) ? !INDIAN.contains(language) : choice.equals(INDIA) ? INDIAN.contains(language)
+                : choice.equals(SOUTH) ? SOUTHERN.contains(language) : choice.equals(language);
+    }
+
+    /** The languages to ask TMDB for, one by one, for a filter's choices (comma separated): a group's are its own; none for INTL. */
+    static List<String> asked(String choices) {
+        List<String> out = new ArrayList<>();
+        for (String c : choices.split(",")) {
+            for (String l : c.equals(INDIA) ? INDIAN : c.equals(SOUTH) ? SOUTHERN : c.isEmpty() || c.equals(INTL) ? new ArrayList<String>() : Arrays.asList(c)) {
+                if (!out.contains(l)) out.add(l);
+            }
+        }
+        return out;
     }
 
     static boolean known(String code) { return !name(code).equals(code); }
@@ -68,7 +87,7 @@ final class Languages {
 
     /**
      * The tabs (ids, comma separated) after the languages went from `before` to `now`: a language that goes takes its
-     * tab along; a new one's tab comes after the other languages' (none for one Pan-India shows already); the languages' tabs follow the
+     * tab along; a new one's tab comes after the other languages'; the languages' tabs follow the
      * new order only if the order was what changed. The other tabs keep their places.
      */
     static String tabs(String csv, List<String> before, List<String> now) {
@@ -81,7 +100,7 @@ final class Languages {
         for (String l : now) order.add(tab(l));
         if (!kept.equals(keptNow)) Rows.reorder(ids, order);
         for (String l : now) {
-            if (before.contains(l) || ids.contains(tab(l)) || (PAN.contains(l) && ids.contains("pan"))) continue;
+            if (before.contains(l) || ids.contains(tab(l))) continue;
             int at = ids.isEmpty() || !ids.get(0).equals("trending") ? 0 : 1;
             for (int i = 0; i < ids.size(); i++) if (order.contains(ids.get(i))) at = i + 1;
             ids.add(at, tab(l));

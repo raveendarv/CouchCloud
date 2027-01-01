@@ -48,7 +48,7 @@ LON="$(number longitude -74.0060)"
 ASSIST=false; [ "$(prop disable_assistant false)" = "true" ] && ASSIST=true
 CRYPTO=false; [ "$(prop show_crypto true)" = "true" ] && CRYPTO=true
 # Empty = from the TV's time zone and language (Prefs); the tabs get one per language watched (Languages).
-REGION=US; CURRENCY=USD; TABS=trending,ta,en-movie,pan,other,mylist
+REGION=US; CURRENCY=USD; TABS=trending,ta,en-movie,other,mylist
 $GENERIC && { CRYPTO=false; REGION=; CURRENCY=; TABS=trending,other,mylist; }
 ANIMATION=false; [ "$(prop hide_animation false)" = "true" ] && ANIMATION=true
 

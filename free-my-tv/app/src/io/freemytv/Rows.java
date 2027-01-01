@@ -56,9 +56,11 @@ final class Rows {
         return filtered;
     }
 
-    /** Is `language` among the ones chosen (`languages`: TMDB codes, comma separated; empty means all of them)? */
+    /** Is `language` among the ones chosen (`languages`: TMDB codes and Languages' groups, comma separated; empty means all of them)? */
     static boolean speaks(String languages, String language) {
-        return languages.isEmpty() || Arrays.asList(languages.split(",")).contains(language);
+        if (languages.isEmpty()) return true;
+        for (String choice : languages.split(",")) if (Languages.fits(choice, language)) return true;
+        return false;
     }
 
     /** `languages` with `language` put in or taken out, in the order of `offered`; every one of them, or none, is "" (all). */

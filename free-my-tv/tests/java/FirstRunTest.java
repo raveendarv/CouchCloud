@@ -59,7 +59,7 @@ public final class FirstRunTest {
         List<String> none = new ArrayList<>(), six = l("ta,en,ml,te,hi,kn");
         eq("ta", Languages.tab("ta"), "Tamil's tab keeps its id");
         eq("en-movie", Languages.tab("en"), "English's too");
-        eq("lang-ml", Languages.tab("ml"), "never \"ml\": that id became Pan-India");
+        eq("lang-ml", Languages.tab("ml"), "never \"ml\": an older tab's id");
         eq(l("pt,en"), Languages.guess("pt", "pt"), "the TV's language and English");
         eq(l("en"), Languages.guess("en", "en"), "English once");
         eq(l("de,no,en"), Languages.guess("de", "nb"), "TMDB's code for Norwegian");
@@ -69,11 +69,10 @@ public final class FirstRunTest {
 
         eq("trending,pt,mylist", Languages.tabs("trending,pt,mylist", six, six), "nothing changed");
         eq("trending,lang-hi,en-movie,other,mylist", Languages.tabs("trending,other,mylist", none, l("hi,en")), "a new TV");
-        String was = "trending,ta,en-movie,pan,other,mylist";
-        eq("trending,ta,en-movie,lang-ko,pan,other,mylist", Languages.tabs(was, six, l("ta,en,ml,te,hi,kn,ko")), "one more: only its tab is new");
-        eq("trending,en-movie,pan,other,mylist", Languages.tabs(was, six, l("en,ml,te,hi,kn")), "one less");
-        eq(was, Languages.tabs(was, l("ta,en,te,kn"), l("ta,en,te,kn,hi")), "Pan-India shows it already");
-        eq("trending,ta,en-movie,lang-hi,other", Languages.tabs("trending,ta,en-movie,other", l("ta,en"), l("ta,en,hi")), "no Pan-India tab: its own");
+        String was = "trending,ta,en-movie,other,mylist";
+        eq("trending,ta,en-movie,lang-ko,other,mylist", Languages.tabs(was, six, l("ta,en,ml,te,hi,kn,ko")), "one more: only its tab is new");
+        eq("trending,en-movie,other,mylist", Languages.tabs(was, six, l("en,ml,te,hi,kn")), "one less");
+        eq("trending,ta,en-movie,lang-hi,other", Languages.tabs("trending,ta,en-movie,other", l("ta,en"), l("ta,en,hi")), "a new language: its own tab");
         eq("other,en-movie,trending,ta", Languages.tabs("other,ta,trending,en-movie", l("ta,en"), l("en,ta")), "another order: the others stay");
         eq("other,en-movie,ta", Languages.tabs("other,en-movie,ta", six, l("ta,en,ml,te,hi")), "an order of your own survives another change");
         eq("mylist", Languages.tabs("mylist", six, l("en,ta,ml,te,hi,kn")), "tabs you turned off stay off");

@@ -6,15 +6,15 @@ import java.util.List;
 /**
  * The home screen's tabs: each is a family of TMDB queries (original languages, movies and/or series). Which ones show,
  * and in what order, comes from Home Settings on the TV (Prefs "tabs": ids, comma separated) over config.properties
- * "tabs". The ids are what Recs keys its lists by and what the recommendation profile keys its pools by. Tamil, English
- * and Pan-India until someone chooses their languages in Home Settings (Prefs.contentLanguages): then one tab per language.
+ * "tabs". The ids are what Recs keys its lists by and what the recommendation profile keys its pools by. Tamil and English
+ * until someone chooses their languages in Home Settings (Prefs.contentLanguages): then one tab per language. The other
+ * languages are a filter of Trending (Pan-India, a tab once, is its "Indian").
  */
 final class Tabs {
     static final class Tab {
         final String id, label, kind;   // kind: null = movies and series, "movie", "tv"
         final String[] languages;       // TMDB original_language codes
-        final boolean pan;              // several languages with a quota, above the pan_india thresholds
-        final boolean trending;         // TMDB's trending or top rated titles (the filter panel picks the list and its window), any language
+        final boolean trending;         // TMDB's trending or top rated titles (the filter panel picks the list, its window and its languages)
         final boolean other;            // movies and series just out and coming, per language (Recs.fetchOther)
         final boolean watchlist;
         final boolean library;          // your own Jellyfin's newest (MY_LIBRARY)
@@ -22,11 +22,10 @@ final class Tabs {
         final boolean favorites;        // what you hearted or rated as watched (FAVORITES)
         final boolean language;         // one language's movies and series
 
-        Tab(String id, String label, String kind, boolean pan, boolean trending, boolean other, boolean watchlist, String... languages) {
+        Tab(String id, String label, String kind, boolean trending, boolean other, boolean watchlist, String... languages) {
             this.id = id;
             this.label = label;
             this.kind = kind;
-            this.pan = pan;
             this.trending = trending;
             this.other = other;
             this.watchlist = watchlist;
@@ -34,11 +33,11 @@ final class Tabs {
             this.torrents = id.equals("tmv") || id.equals("yts");
             this.favorites = id.equals("fav");
             this.languages = languages;
-            this.language = !pan && !other && languages.length == 1;
+            this.language = !other && languages.length == 1;
         }
 
         String name() { return watchlist ? JellyfinUser.on() ? Ui.tr("My list") : Ui.tr("Watchlist") : library ? Ui.tr("My library") : language ? Ui.contentLanguage(languages[0])
-                : pan ? Ui.tr("Pan-India") : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
+                : other ? Ui.tr("New & upcoming") : Ui.tr("Trending"); }   // literals: tools/translate.py finds them
 
         /** Your own titles: shown whole, in their order, never picked, ranked or left out. */
         boolean own() { return watchlist || library || torrents || favorites; }
@@ -48,15 +47,15 @@ final class Tabs {
         }
     }
 
-    private static final Tab TRENDING = new Tab("trending", "Trending", null, false, true, false, false),
-            MY_LIST = new Tab("mylist", "My list", null, false, false, false, true);
-    static final Tab MY_LIBRARY = new Tab("library", "My library", null, false, false, false, false);   // not a tab on screen: the list MY_LIST shows beside the watchlist
-    static final Tab TORRENTS = new Tab("tmv", "TamilRockz", null, false, false, false, false);   // not a tab on screen: the list New & upcoming shows as "TamilRockz"
-    static final Tab YTS = new Tab("yts", "YTS", null, false, false, false, false);   // not a tab on screen: the list New & upcoming shows as "YTS"
-    static final Tab FAVORITES = new Tab("fav", "Favorites", null, false, false, false, false);   // not a tab on screen: the list My list shows as "Favorites"
+    private static final Tab TRENDING = new Tab("trending", "Trending", null, true, false, false),
+            MY_LIST = new Tab("mylist", "My list", null, false, false, true);
+    static final Tab MY_LIBRARY = new Tab("library", "My library", null, false, false, false);   // not a tab on screen: the list MY_LIST shows beside the watchlist
+    static final Tab TORRENTS = new Tab("tmv", "TamilRockz", null, false, false, false);   // not a tab on screen: the list New & upcoming shows as "TamilRockz"
+    static final Tab YTS = new Tab("yts", "YTS", null, false, false, false);   // not a tab on screen: the list New & upcoming shows as "YTS"
+    static final Tab FAVORITES = new Tab("fav", "Favorites", null, false, false, false);   // not a tab on screen: the list My list shows as "Favorites"
     /** Trending, then by language (movies and series: Recs.tabKind), then what the TV's apps lack. */
     private static final Tab[] FIRST = {
-        TRENDING, language("ta"), language("en"), pan(Languages.PAN),
+        TRENDING, language("ta"), language("en"),
         other(java.util.Arrays.asList("en", "ta", "ml", "te", "hi", "kn")), MY_LIST,
     };
     /** The most tabs there can be: a language each, and the six others. */
@@ -68,15 +67,11 @@ final class Tabs {
     private Tabs() {}
 
     private static Tab language(String code) {
-        return new Tab(Languages.tab(code), Languages.name(code), null, false, false, false, false, code);
-    }
-
-    private static Tab pan(List<String> languages) {
-        return new Tab("pan", "Pan-India", null, true, false, false, false, languages.toArray(new String[0]));
+        return new Tab(Languages.tab(code), Languages.name(code), null, false, false, false, code);
     }
 
     private static Tab other(List<String> languages) {
-        return new Tab("other", "New & upcoming", null, false, false, true, false, languages.toArray(new String[0]));
+        return new Tab("other", "New & upcoming", null, false, true, false, languages.toArray(new String[0]));
     }
 
     /** Every tab there is, for the languages chosen. The same objects until the languages change. */
@@ -87,9 +82,6 @@ final class Tabs {
             List<Tab> out = new ArrayList<>();
             out.add(TRENDING);
             for (String l : languages) out.add(language(l));
-            List<String> pan = new ArrayList<>(Languages.PAN);
-            pan.retainAll(languages);
-            if (!pan.isEmpty()) out.add(pan(pan));
             out.add(other(languages));
             out.add(MY_LIST);
             chosen = out.toArray(new Tab[0]);
@@ -116,10 +108,17 @@ final class Tabs {
         return new ArrayList<>(out);
     }
 
-    /** The languages a tab's filter offers (My list: the ones of New & upcoming); none on a tab without that filter. */
+    /**
+     * The languages a tab's filter offers (My list: the ones of New & upcoming; Trending: Languages' groups, then those);
+     * none on a tab without that filter.
+     */
     static List<String> choices(Tab t) {
-        Tab from = t.watchlist ? byId("other") : t;
-        return from != null && (from.pan || from.other) ? java.util.Arrays.asList(from.languages) : new ArrayList<>();
+        Tab from = t.watchlist || t.trending ? byId("other") : t;
+        List<String> out = new ArrayList<>();
+        if (from == null || !from.other) return out;
+        if (t.trending) java.util.Collections.addAll(out, Languages.INTL, Languages.INDIA, Languages.SOUTH);
+        java.util.Collections.addAll(out, from.languages);
+        return out;
     }
 
     /** Those of `languages` (comma separated) the tab still offers: a filter may be saved before the languages were changed. */
@@ -137,12 +136,11 @@ final class Tabs {
         return null;
     }
 
-    /** The ids in `csv`, trimmed, known, without repeats (ids of tabs that are gone, "series" and "en-tv", are dropped). */
+    /** The ids in `csv`, trimmed, known, without repeats (ids of tabs that are gone, "series", "en-tv" and "pan", are dropped). */
     static List<String> ids(String csv) {
         List<String> out = new ArrayList<>();
         for (String s : csv.split(",")) {
             String id = s.trim().toLowerCase(java.util.Locale.ROOT);
-            if (id.equals("ml")) id = "pan";   // Malayalam joined the Pan-India tab (its language filter)
             if (byId(id) != null && !out.contains(id)) out.add(id);
         }
         return out;
