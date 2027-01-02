@@ -61,7 +61,7 @@ public class DownloadsTest {
         Releases.Row best = Releases.best(rows);
         String magnet = "magnet:?xt=urn:btih:ABC&dn=a\"b";
         eq(magnet, best == null ? null : best.guid, "best: the most seeders, even what Radarr rejects");
-        eq(magnet, Releases.view(rows, "", "", "", "", Releases.BEST).get(0).guid, "view: best first");
+        eq(magnet, Releases.view(rows, "", "", "", "", false, Releases.BEST).get(0).guid, "view: best first");
         List<Releases.Row> godzilla = Releases.parse("["
             + "{\"guid\":\"cam\",\"title\":\"Godzilla Minus One 2023 1080p HDCAM English\",\"seeders\":900,\"protocol\":\"torrent\",\"ageHours\":10},"
             + "{\"guid\":\"old\",\"title\":\"Godzilla Minus One 2023 1080p BluRay English\",\"seeders\":170,\"protocol\":\"torrent\",\"ageHours\":9000},"
@@ -70,19 +70,28 @@ public class DownloadsTest {
             + "{\"guid\":\"bare\",\"title\":\"Godzilla Minus One 2023 1080p BluRay\",\"seeders\":40,\"protocol\":\"torrent\"},"
             + "{\"guid\":\"ta\",\"title\":\"Godzilla Minus One 2023 720p WEBRip Tamil\",\"seeders\":20,\"protocol\":\"torrent\"}]", 60);
         eq("new", Releases.best(godzilla).guid, "best: no CAM; a tie goes to the newest");
-        eq("[new, cam, old]", guids(Releases.view(godzilla, "", "", "English", "Japanese", Releases.BEST)).toString(), "view: English and Multi, best first");
-        eq("[new, jp, bare]", guids(Releases.view(godzilla, "", "", "Japanese", "Japanese", Releases.SEEDERS)).toString(), "view: original: Radarr's languages, Multi, and names without a language");
-        eq("[cam, new, old, jp, bare, ta]", guids(Releases.view(godzilla, "", "", "", "", Releases.NEWEST)).toString(), "view: newest first, unknown ages last");
-        eq("[new, ta]", guids(Releases.view(godzilla, "", "", "Tamil", "Japanese", Releases.SEEDERS)).toString(), "view: Tamil and Multi only");
-        eq("[4K, BluRay, Japanese]", Releases.view(godzilla, "4K", "", "", "", Releases.SEEDERS).get(0).chips.toString(), "chips: Radarr's language");
-        eq(true, Releases.view(rows, "", "", "", "", Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
-        eq(rows.size(), Releases.view(rows, "", "", "", "", Releases.SEEDERS).size(), "view: all");
-        for (Releases.Row r : Releases.view(rows, "720p", "", "", "", Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
-        List<Releases.Row> yts = Releases.view(rows, "", "yts", "", "", Releases.BEST);
+        eq("[new, cam, old]", guids(Releases.view(godzilla, "", "", "English", "Japanese", false, Releases.BEST)).toString(), "view: English and Multi, best first");
+        eq("[new, jp, bare]", guids(Releases.view(godzilla, "", "", "Japanese", "Japanese", false, Releases.SEEDERS)).toString(), "view: original: Radarr's languages, Multi, and names without a language");
+        eq("[cam, new, old, jp, bare, ta]", guids(Releases.view(godzilla, "", "", "", "", false, Releases.NEWEST)).toString(), "view: newest first, unknown ages last");
+        eq("[new, ta]", guids(Releases.view(godzilla, "", "", "Tamil", "Japanese", false, Releases.SEEDERS)).toString(), "view: Tamil and Multi only");
+        eq("[4K, BluRay, Japanese]", Releases.view(godzilla, "4K", "", "", "", false, Releases.SEEDERS).get(0).chips.toString(), "chips: Radarr's language");
+        eq("[jp, ta]", guids(Releases.view(godzilla, "4K,720p", "", "", "", false, Releases.SEEDERS)).toString(), "view: two resolutions, either");
+        eq("[new, old]", guids(Releases.view(godzilla, "", "", "English", "Japanese", true, Releases.BEST)).toString(), "view: no cinema recordings");
+        eq("[new, jp, bare, ta]", guids(Releases.view(godzilla, "", "", "Japanese,Tamil", "Japanese", false, Releases.SEEDERS)).toString(), "view: two languages, either");
+        eq("[4K, 1080p, 720p]", Releases.offered(godzilla, 'r', "").toString(), "offered: the list's resolutions, the sharpest first");
+        eq("[English, Japanese, Tamil, Multi]", Releases.offered(godzilla, 'l', "Japanese").toString(), "offered: languages, the most offered first, Multi last");
+        eq(true, Releases.offered(rows, 's', "").contains("YTS"), "offered: the sites of the list");
+        eq("720p", Releases.live("480p,720p", Releases.offered(godzilla, 'r', "")), "live: only what the list has");
+        eq("", Releases.live("", Releases.offered(godzilla, 'r', "")), "live: nothing wished");
+        eq("[720p, CAM, H.264, English]", Releases.chips("Avengers Doomsday (2026) English HDCAMRip - 720p - x264 - 1.4GB.mkv").toString(), "chips: HDCAMRip is a cinema recording");
+        eq(true, Releases.view(rows, "", "", "", "", false, Releases.BEST).get(rows.size() - 1).rejected, "view: rejected last");
+        eq(rows.size(), Releases.view(rows, "", "", "", "", false, Releases.SEEDERS).size(), "view: all");
+        for (Releases.Row r : Releases.view(rows, "720p", "", "", "", false, Releases.SMALLEST)) eq("720p", r.resolution(), "view: only 720p");
+        List<Releases.Row> yts = Releases.view(rows, "", "yts", "", "", false, Releases.BEST);
         eq(1, yts.size(), "view: only YTS (any case)");
         eq("YTS", yts.get(0).indexer, "view: the YTS row");
-        eq(0, Releases.view(rows, "720p", "yts", "", "", Releases.BEST).size(), "view: site and resolution together");
-        List<Releases.Row> small = Releases.view(rows, "", "", "", "", Releases.SMALLEST);
+        eq(0, Releases.view(rows, "720p", "yts", "", "", false, Releases.BEST).size(), "view: site and resolution together");
+        List<Releases.Row> small = Releases.view(rows, "", "", "", "", false, Releases.SMALLEST);
         for (int i = 1; i < small.size(); i++) {
             if (small.get(i).bytes > 0 && small.get(i - 1).bytes > small.get(i).bytes) eq("ascending", "not", "view: smallest first");
         }

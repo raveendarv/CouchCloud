@@ -389,6 +389,7 @@ final class Recs {
     private Recs(Context c) {
         context = c;
         cache = c.getSharedPreferences(People.prefs("recs"), Context.MODE_PRIVATE);
+        searchKind = cache.getString("searchKind", "movie");
         int kids = Kids.on() ? People.me().stamp().hashCode() | 1 : 0;   // what is saved was chosen for this age and these apps
         if (cache.getInt("version", 0) != CACHE_VERSION || cache.getInt("kids", 0) != kids) cache.edit().clear().putInt("version", CACHE_VERSION).putInt("kids", kids).apply();
         try {
@@ -994,8 +995,33 @@ final class Recs {
         String kindOnly = tabKind(tab), genres = tabGenres(tab);
         if (tab.trending) {   // the next page of the window on screen
             String window = trendingWindow(), dk = "trending:" + window + ":" + genres, only = tabLanguages(tab);
+            // Today and this week take no language on TMDB: its lists are read on, and the chosen languages' titles kept
+            // (measured 2027-01-02: 25 pages of the day's films hold 10 Tamil, 9 Telugu, 11 Hindi; no Indian series at all).
+            boolean read = (window.equals("day") || window.equals("week")) && !Languages.asked(only).isEmpty();
+            if (read) {
+                int from = depths.getOrDefault(dk + ":" + only, 0);
+                if (from >= 500) return false;
+                List<Future<JSONObject>> pages = new ArrayList<>();   // side by side: one after another they took 5 s a go
+                List<String> kinds = new ArrayList<>();
+                for (int page = from + 1; page <= from + TREND_PAGES; page++) {   // page by page, so the list's order is kept
+                    for (String kind : new String[] {"movie", "tv"}) {
+                        if (!kindOnly.isEmpty() && !kindOnly.equals(kind)) continue;
+                        final String path = trendingPath(window, kind, null) + "&page=" + page;
+                        pages.add(searchPages.submit(() -> get(path)));
+                        kinds.add(kind);
+                    }
+                }
+                for (int n = 0; n < pages.size(); n++) {
+                    JSONArray a = pages.get(n).get().getJSONArray("results");
+                    for (int i = 0; i < a.length(); i++) {
+                        String language = a.getJSONObject(i).optString("original_language", "");
+                        if (Rows.speaks(only, language)) add(found, a.getJSONObject(i), kinds.get(n), language, false, skip);
+                    }
+                }
+                depths.put(dk + ":" + only, from + TREND_PAGES);
+            }
             // International is TMDB's own lists, narrowed in the row: it can't be asked for "every language but India's".
-            if (only.isEmpty() || Arrays.asList(only.split(",")).contains(Languages.INTL)) {
+            if (!read && (only.isEmpty() || Arrays.asList(only.split(",")).contains(Languages.INTL))) {
                 int page = depths.getOrDefault(dk, genres.isEmpty() ? 1 : 0) + 1;   // the list itself was read without a genre
                 if (page > 500) return false;
                 for (String kind : new String[] {"movie", "tv"}) {
@@ -1009,7 +1035,7 @@ final class Recs {
             }
             // The languages chosen: a page of each, taken in turn (one list of them all would be Hindi's).
             List<List<Pick>> each = new ArrayList<>();
-            for (String language : Languages.asked(only)) {
+            for (String language : read ? new ArrayList<String>() : Languages.asked(only)) {
                 int page = depths.getOrDefault(dk + ":" + language, 0) + 1;
                 for (String kind : new String[] {"movie", "tv"}) {
                     String with = withGenres(genres, kind);
@@ -1658,9 +1684,36 @@ final class Recs {
         });
     }
 
-    /** A tab's language filter: TMDB codes, comma separated ("ta,te"), or "" for all of them. Kept across restarts. */
+    /**
+     * A tab's language filter: TMDB codes, comma separated ("ta,te"), or "" for all of them. Kept across restarts.
+     * Trending with a region and none of its languages chosen: the region (one of Languages' groups).
+     */
     String tabLanguages(Tabs.Tab tab) {
-        return Tabs.filter(tab, cache.getString(languagesKey(tab), ""));
+        String on = chosenLanguages(tab);
+        return on.isEmpty() && tab.trending ? trendingRegion() : on;
+    }
+
+    /** The languages checked in the tab's list, of the ones it offers now (one saved before the region or the home's languages changed is left out). */
+    String chosenLanguages(Tabs.Tab tab) {
+        List<String> out = new ArrayList<>(languageChoices(tab));
+        out.retainAll(Arrays.asList(cache.getString(languagesKey(tab), "").split(",")));
+        return String.join(",", out);
+    }
+
+    /** The languages the tab's list offers: on Trending with a region chosen, that region's. */
+    List<String> languageChoices(Tabs.Tab tab) {
+        List<String> region = tab.trending ? Languages.of(trendingRegion()) : new ArrayList<String>();
+        return region.isEmpty() ? Tabs.choices(tab) : region;
+    }
+
+    /** Trending's region: Languages.INTL, INDIA, SOUTH, or "" for everywhere. The Languages list then narrows it. */
+    String trendingRegion() {
+        return cache.getString("trendingRegion", "");
+    }
+
+    void setTrendingRegion(String region) {
+        cache.edit().putString("trendingRegion", region).apply();
+        chosen();
     }
 
     void setTabLanguages(Tabs.Tab tab, String languages) {
@@ -1702,24 +1755,14 @@ final class Recs {
         return tab.trending ? "trendingLanguage" : tab.other ? "otherLanguage" : "listLanguage";
     }
 
-    /**
-     * TMDB's trending titles today and this week: the Trending tab shows one window at a time (OK on the switch).
-     * With languages chosen there is no today or this week (TMDB's trending lists take no language): this month.
-     */
+    /** The Trending tab shows one window at a time (OK on the switch). */
     String trendingWindow() {
-        String window = cache.getString("trendingWindow", "day");
-        return (window.equals("day") || window.equals("week")) && byLanguage() ? "month" : window;
-    }
-
-    /** The Trending tab's filter names languages to ask TMDB for (International alone is TMDB's own lists, narrowed). */
-    private boolean byLanguage() {
-        Tabs.Tab trending = Tabs.byId("trending");
-        return trending != null && !Languages.asked(tabLanguages(trending)).isEmpty();
+        return cache.getString("trendingWindow", "day");
     }
 
     /** The windows there are to choose beside the one on screen. */
     String[] windows() {
-        return rated(trendingWindow()) ? RATED : byLanguage() ? new String[] {"month", "all"} : TREND;
+        return rated(trendingWindow()) ? RATED : TREND;
     }
 
     /**
@@ -1742,7 +1785,7 @@ final class Recs {
      */
     static final String[] TREND = {"day", "week", "month", "all"}, RATED = {"r-month", "r-year", "r-all"};
     static final String[] WINDOWS = {"day", "week", "month", "all", "r-month", "r-year", "r-all"};
-    private static final int PER_WINDOW = 12;
+    private static final int PER_WINDOW = 12, TREND_PAGES = 20;   // a language's titles of today or the week: this many pages of TMDB's list at a go
 
     static boolean rated(String window) { return window.startsWith("r-"); }
 
@@ -1789,7 +1832,8 @@ final class Recs {
 
     /**
      * One of the Trending tab's lists on TMDB (a page number can follow); `language`: only that one's titles, or null.
-     * Outside English a title gets a fraction of the votes: each list's floor is lower there.
+     * Outside English a title gets a fraction of the votes: each list's floor is lower there (measured 2027-01-02: of
+     * the month's 32 Tamil films one has 5 votes, so the month's list asks for none: TMDB's popularity orders it).
      */
     private static String trendingPath(String window, String kind, String language) {
         boolean movie = kind.equals("movie"), small = language != null && !language.equals("en");
@@ -1798,13 +1842,13 @@ final class Recs {
         String popular = "/discover/" + kind + "?sort_by=popularity.desc&vote_count.gte=", rated = "/discover/" + kind + "?sort_by=vote_average.desc&vote_count.gte=";
         switch (window) {
             case "day": case "week": return "/trending/" + kind + "/" + window + "?language=" + lang();
-            case "month": return popular + (small ? movie ? 5 : SERIES_MIN_VOTES : 10) + common + between(movie, -30);
+            case "month": return popular + (small ? 0 : 10) + common + between(movie, -30);
             case "all": return language == null ? "/" + kind + "/popular?language=" + lang()
                     : popular + (strict(language, kind) ? Config.PAN_MIN_VOTES : movie ? 10 : SERIES_MIN_VOTES) + common;
             // Top rated: TMDB's vote average over titles with enough votes (its /top_rated list, and low floors, are
             // taken over by brand-new releases with a few hundred fans' tens).
-            case "r-month": return rated + (small ? movie ? 10 : SERIES_MIN_VOTES : movie ? 200 : 50) + common + between(movie, -30);
-            case "r-year": return rated + (small ? movie ? 20 : 5 : movie ? 1000 : 300) + common + between(movie, -365);
+            case "r-month": return rated + (small ? SERIES_MIN_VOTES : movie ? 200 : 50) + common + between(movie, -30);
+            case "r-year": return rated + (small ? movie ? 10 : 5 : movie ? 1000 : 300) + common + between(movie, -365);
             default: return rated + (small ? movie ? 50 : 10 : movie ? 5000 : 2000) + common;
         }
     }
@@ -3704,6 +3748,7 @@ final class Recs {
     }
 
     private static final int SEARCH_MAX = 15, THUMBS = 40;   // a series' page shows 6 episodes and two rows of posters at once
+    private static final int SEARCH_STEP = 18;   // the Search page shows three rows of six, and three more each time its last row is reached
     /** Their own threads: a search mustn't wait behind five tabs' details, and the pictures load alongside the details. */
     private final ExecutorService searchIo = Ui.background(1), searchFill = Ui.background(1), thumbIo = Ui.background(1), searchPages = Ui.background(8);
     private final int SEARCH_PAGES = Kids.on() ? 2 : 8;   // in a kids' profile each title of them is asked its rating
@@ -3772,7 +3817,95 @@ final class Recs {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Pick> eldest) { return size() > 60; }
     });
     /** The Search page's filters: "movie", "tv" or "" (both); a TMDB language code or "" (all). Kept while the app runs. */
-    volatile String searchKind = "", searchLang = "", searchGenres = "";   // genres: several, comma separated (Genres.ALL)
+    volatile String searchKind = "movie", searchLang = "", searchGenres = "";   // genres: several, comma separated (Genres.ALL)
+    /** Everything the search found, the best first: the page shows the first rows of it (searchMore adds rows). */
+    private volatile List<Pick> searchRanked = new ArrayList<>();
+    /** What searchMore asks TMDB's next pages with once `searchRanked` is all shown: {words, kind, language, genres}; null: nothing (no words, or still searching). */
+    private volatile String[] moreOf;
+    private volatile int morePage, moreTotal;
+    private volatile boolean moreDry;   // TMDB has no more of these words
+    private final java.util.concurrent.atomic.AtomicBoolean moreBusy = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** The download picker's choices ("res", "site", "lang", "cam", "sort"), kept from one film to the next. */
+    String downloadFilter(String key) {
+        return cache.getString("dl:" + key, "");
+    }
+
+    void setDownloadFilter(String key, String value) {
+        cache.edit().putString("dl:" + key, value).apply();
+    }
+
+    /** Movies (what the page starts with), Series or both: kept across restarts. */
+    void setSearchKind(String kind) {
+        searchKind = kind;
+        cache.edit().putString("searchKind", kind).apply();
+    }
+
+    /**
+     * The Search page's last row has the focus: three more rows of what was found (TMDB's first 8 pages, ranked here);
+     * then TMDB's next pages, in its order after those. The listeners hear. Nothing while a search runs.
+     */
+    void searchMore() {
+        final int seq = searchSeq;
+        if (searching || moreDry || !moreBusy.compareAndSet(false, true)) return;
+        searchIo.execute(() -> {
+            searchOf.set(seq);
+            try {
+                final List<Pick> ranked = new ArrayList<>(searchRanked), list, rest = new ArrayList<>();
+                final String[] of = moreOf;
+                synchronized (results) { list = new ArrayList<>(results); }   // the ones on the page, with their details
+                Set<String> keys = new HashSet<>();
+                for (Pick p : list) keys.add(key(p));
+                for (Pick p : ranked) if (!keys.contains(key(p))) rest.add(p);
+                for (Pick p : ranked) keys.add(key(p));
+                if (of != null && !Kids.on()) {   // a kids' profile asks each title's rating: what it has is all
+                    Set<String> yours = new HashSet<>(Tabs.languages());
+                    String[] kinds = of[1].isEmpty() ? new String[] {"movie", "tv"} : new String[] {of[1]};
+                    // A page can hold nothing the filters let through (Tamil: a title in a hundred): a few of them at a time.
+                    for (int tries = 0; tries < 6 && rest.size() < SEARCH_STEP && morePage < Math.min(moreTotal, 500) && seq == searchSeq; tries++) {
+                        List<Future<JSONObject>> pages = new ArrayList<>();
+                        for (String kind : kinds) pages.add(askPage(of[0], kind, morePage + 1, seq));
+                        Map<String, Pick> found = new LinkedHashMap<>();
+                        for (int n = 0; n < kinds.length; n++) take(pages.get(n).get().getJSONArray("results"), kinds[n], of[0], null, of[1], of[2], of[3], yours, found);
+                        morePage++;
+                        for (Pick p : found.values()) {
+                            if (!keys.add(key(p))) continue;
+                            rest.add(p);
+                            ranked.add(p);
+                        }
+                    }
+                }
+                if (seq != searchSeq) return;
+                if (rest.isEmpty()) {
+                    moreDry = true;
+                    return;
+                }
+                final List<Pick> added = new ArrayList<>(rest.subList(0, Math.min(rest.size(), SEARCH_STEP)));
+                keepDetails(added);   // one an earlier search asked about already
+                list.addAll(added);
+                searchRanked = ranked;
+                publish(list, resultsQuery);
+                AppLog.w("search: " + added.size() + " more results, " + list.size() + " of " + ranked.size() + " shown");
+                if (of == null) return;   // the popular titles: known in full already
+                final long began = System.currentTimeMillis();
+                searchFill.execute(() -> {
+                    searchOf.set(seq);
+                    try {
+                        fill(added, of[0], seq, false, ranked.size(), began);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        searchOf.remove();
+                    }
+                });
+            } catch (Exception e) {
+                if (seq == searchSeq) AppLog.w("more search results: " + e.getMessage());
+            } finally {
+                searchOf.remove();
+                moreBusy.set(false);
+            }
+        });
+    }
 
     /**
      * Looks the name up (movies and series, in the TV's language), shows what TMDB found at once, then fills in each
@@ -3794,6 +3927,8 @@ final class Recs {
         searchError = "";
         searchMeant = "";
         searchWide = false;
+        moreOf = null;
+        moreDry = false;
         if (q.isEmpty()) {   // nothing typed: what is popular among the tabs' titles, for the filters chosen
             searching = false;
             synchronized (searchAnswers) { searchAnswers.clear(); }   // the page was opened or cleared: the next words are asked afresh
@@ -3833,6 +3968,9 @@ final class Recs {
         List<Future<JSONObject>> pages = new ArrayList<>();
         List<String> pageKinds = new ArrayList<>(Arrays.asList(kinds));
         for (String kind : kinds) pages.add(askPage(q, kind, 1, seq));
+        String otherKind = onlyKind.isEmpty() ? null : onlyKind.equals("movie") ? "tv" : "movie";
+        Future<JSONObject> twin = otherKind == null ? null : askPage(q, otherKind, 1, seq);
+        int total = 1;
         Future<JSONObject> person = q.length() < 4 ? null : searchPages.submit(forSearch(seq, () -> byPerson(q)));
         Future<JSONObject> theme = q.length() < 4 ? null : searchPages.submit(forSearch(seq, () -> byKeyword(q, kinds, onlyLang, onlyGenres)));
         Set<String> yours = new HashSet<>(Tabs.languages());   // what this home watches
@@ -3843,6 +3981,7 @@ final class Recs {
             try {
                 JSONObject o = pages.get(n).get();
                 take(o.getJSONArray("results"), pageKinds.get(n), q, null, onlyKind, onlyLang, onlyGenres, yours, found);
+                if (n < kinds.length) total = Math.max(total, o.optInt("total_pages", 1));
                 for (int page = 2; n < kinds.length && page <= Math.min(deep, o.optInt("total_pages", 1)); page++) {
                     pages.add(askPage(q, kinds[n], page, seq));
                     pageKinds.add(kinds[n]);
@@ -3856,6 +3995,15 @@ final class Recs {
             }
         }
         if (seq != searchSeq) return;
+        if (twin != null) {   // Movies only, and a known series is named exactly so (Fargo, Dark): it shows too, or nothing says it is there
+            try {
+                Map<String, Pick> theirs = new LinkedHashMap<>();
+                take(twin.get().getJSONArray("results"), otherKind, q, null, "", onlyLang, onlyGenres, yours, theirs);
+                for (Pick p : theirs.values()) if (p.votes >= KNOWN_VOTES && Titles.fit(q, p.title) >= 2.5) found.put(key(p), p);
+            } catch (Exception e) {
+                AppLog.w("search “" + q + "” among the other kind: " + e.getMessage());
+            }
+        }
         if (person != null) {   // an actor's or a director's name: their best known titles
             try {
                 JSONObject who = person.get();
@@ -3932,6 +4080,9 @@ final class Recs {
         }
         final List<Pick> list = best(found);
         keepDetails(list);
+        moreOf = new String[] {q, onlyKind, onlyLang, onlyGenres};
+        morePage = deep;
+        moreTotal = total;
         publish(list, q);
         final boolean wait = !paused;
         final int all = found.size();
@@ -3967,7 +4118,9 @@ final class Recs {
     private void fill(List<Pick> list, String q, int seq, boolean wait, int all, long began) throws InterruptedException {
         if (wait && !quiet(seq)) return;
         if (seq != searchSeq) return;
-        if (keepDetails(list)) publish(list, q);   // the one the search before this was still asking for
+        boolean kept = keepDetails(list), whole;   // the one the search before this was still asking for
+        synchronized (results) { whole = results.size() <= list.size(); }   // not over the rows searchMore added meanwhile
+        if (kept && whole) publish(list, q);
         int asked = 0;
         for (Pick p : list) {
             if (seq != searchSeq) return;
@@ -4164,11 +4317,12 @@ final class Recs {
         return false;
     }
 
-    /** The best SEARCH_MAX of what was found, the best first (stable: TMDB's order among equals). */
-    private static List<Pick> best(Map<String, Pick> found) {
+    /** The first rows of what was found, the best first (stable: TMDB's order among equals); the rest waits in searchRanked. */
+    private List<Pick> best(Map<String, Pick> found) {
         List<Pick> list = new ArrayList<>(found.values());
         list.sort((x, y) -> Double.compare(y.rank, x.rank));
-        return list.size() > SEARCH_MAX ? new ArrayList<>(list.subList(0, SEARCH_MAX)) : list;
+        searchRanked = list;
+        return list.size() > SEARCH_STEP ? new ArrayList<>(list.subList(0, SEARCH_STEP)) : list;
     }
 
     private void publish(List<Pick> list, String q) {

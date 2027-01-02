@@ -126,17 +126,18 @@ final class Releases {
     static final int BEST = 0, SEEDERS = 1, SMALLEST = 2, NEWEST = 3;
 
     /**
-     * The rows to show: only `resolution`, only indexers whose name holds `site` and only `language` (each "" = all),
-     * in the order asked. "Multi" goes with every language, and a release that names none is in the film's `original`. BEST is best() first, then Radarr's own order with what it rejects last;
+     * The rows to show: only the `resolutions`, the indexers whose name holds one of the `sites` and the `languages` (each
+     * several, comma separated; "" = all), without cinema recordings when `noCam`, in the order asked.
+     * "Multi" goes with every language, and a release that names none is in the film's `original`. BEST is best() first, then Radarr's own order with what it rejects last;
      * SEEDERS is the order parse() gave; SMALLEST puts unknown sizes last, NEWEST unknown ages.
      */
-    static List<Row> view(List<Row> rows, String resolution, String site, String language, String original, int sort) {
+    static List<Row> view(List<Row> rows, String resolutions, String sites, String languages, String original, boolean noCam, int sort) {
         List<Row> out = new ArrayList<>();
-        String s = site.toLowerCase(Locale.ROOT);
+        String res = "," + resolutions + ",";
+        String[] s = sites.toLowerCase(Locale.ROOT).split(","), l = languages.split(",");
         for (Row r : rows) {
-            if ((resolution.isEmpty() || r.resolution().equals(resolution)) && r.indexer.toLowerCase(Locale.ROOT).contains(s)
-                    && (language.isEmpty() || r.languages.contains(language) || r.languages.contains("Multi")
-                        || (r.languages.isEmpty() && language.equals(original)))) out.add(r);
+            if ((resolutions.isEmpty() || res.contains("," + r.resolution() + ",")) && !(noCam && r.chips.contains(CAM))
+                    && holds(r.indexer.toLowerCase(Locale.ROOT), s) && speaks(r, l, original)) out.add(r);
         }
         if (sort == BEST) {
             final Row best = best(out);
@@ -160,6 +161,51 @@ final class Releases {
             });
         }
         return out;
+    }
+
+    private static boolean holds(String name, String[] parts) {
+        for (String part : parts) if (name.contains(part)) return true;   // "": every site
+        return false;
+    }
+
+    private static boolean speaks(Row r, String[] languages, String original) {
+        if (r.languages.contains("Multi")) return true;
+        for (String l : languages) if (l.isEmpty() || r.languages.contains(l) || (r.languages.isEmpty() && l.equals(original))) return true;
+        return false;
+    }
+
+    /**
+     * What a film's list has to choose from: its resolutions ('r', the sharpest first), its sites ('s') or its languages
+     * ('l': the most offered first, "Multi" last; a release that names none counts for the film's `original`).
+     */
+    static List<String> offered(List<Row> rows, char what, String original) {
+        List<String> out = new ArrayList<>();
+        final Map<String, Integer> n = new LinkedHashMap<>();
+        for (Row r : rows) {
+            List<String> values = what == 'r' ? Collections.singletonList(r.resolution()) : what == 's' ? Collections.singletonList(r.indexer)
+                    : r.languages.isEmpty() ? Collections.singletonList(original) : r.languages;
+            for (String v : values) {
+                if (v.isEmpty() || v.contains(",")) continue;   // a comma would split a saved choice
+                Integer had = n.get(v);
+                n.put(v, had == null ? 1 : had + 1);
+            }
+        }
+        out.addAll(n.keySet());
+        if (what != 's') Collections.sort(out, new Comparator<String>() {
+            @Override public int compare(String a, String b) {
+                if (what == 'r') return resolutionRank(a) - resolutionRank(b);
+                boolean ma = a.equals("Multi"), mb = b.equals("Multi");
+                return ma != mb ? (ma ? 1 : -1) : n.get(b) - n.get(a);
+            }
+        });
+        return out;
+    }
+
+    /** Of the `wished` (comma separated), those this list `offered`. */
+    static String live(String wished, List<String> offered) {
+        List<String> out = new ArrayList<>();
+        for (String w : wished.split(",")) if (offered.contains(w)) out.add(w);
+        return String.join(",", out);
     }
 
     /** The one to suggest: the healthy one with the most seeders, the newest of a tie; or null. */
@@ -319,7 +365,7 @@ final class Releases {
     private static final String[][] RESOLUTION = {{"4K", "2160p", "4k", "uhd"}, {"1080p", "1080p", "1080i"}, {"720p", "720p"}, {"480p", "480p", "576p"}};
     private static final String[][] SOURCE = {{"Remux", "remux"}, {"BluRay", "bluray", "blu ray", "bdrip", "brrip"}, {"WEBRip", "webrip", "web rip"},
         {"WEB-DL", "web dl", "webdl", "web"}, {"HDRip", "hdrip", "hd rip"}, {"HDTV", "hdtv"}, {"DVD", "dvdrip", "dvd"},
-        {"CAM", "hdcam", "camrip", "cam", "hdts", "telesync", "hdtc", "predvd", "pre dvd"}};
+        {"CAM", "hdcam", "hdcamrip", "camrip", "cam", "hdts", "telesync", "hdtc", "predvd", "pre dvd"}};
     private static final String[][] VISION = {{"Dolby Vision", "dv", "dovi", "dolby vision"}};
     private static final String[][] HDR = {{"HDR", "hdr", "hdr10", "hdr10plus"}};
     private static final String[][] CODEC = {{"HEVC", "x265", "h265", "h 265", "hevc"}, {"H.264", "x264", "h264", "h 264", "avc"}, {"AV1", "av1"}, {"XviD", "xvid", "divx"}};

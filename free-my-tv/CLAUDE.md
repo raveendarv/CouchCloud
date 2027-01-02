@@ -232,7 +232,7 @@ entries; its system pieces are in `PROTECTED`. USB debugging opens ADB on 5555 t
   What the person changes on the TV (`Prefs`: Home Settings, Shelf, Remote Buttons) wins over those first values.
 - The tabs: `Tabs.all()`, never a fixed list. Until someone chooses "Languages you watch" (`Prefs.contentLanguages()` is null)
   they are Tamil and English with the ids they always had; then one per language (`Languages.tab`). The other languages
-  are Trending's Languages filter (`Languages.INTL`, `INDIA`, `SOUTH` and single ones; Pan-India was a tab until 2027-01). Lists,
+  are Trending's region row (`Languages.INTL`, `INDIA`, `SOUTH`) and the Languages list under it (`Languages.of`; Pan-India was a tab until 2027-01). Lists,
   rows and filters are saved by tab id, so an id never changes meaning. The region is `Prefs.region()`, asked each time.
 - The first setup shows once, on a TV with no settings, no use and no TMDB key (`FirstRun`, `Prefs.setupPending`: asked
   before anything else writes a setting).

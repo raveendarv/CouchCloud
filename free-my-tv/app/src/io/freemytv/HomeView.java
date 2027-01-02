@@ -145,7 +145,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final String REMOVE_WATCH = "remove-watch";
     private static final int WATCH_MENU = 6;   // menuPills: a Continue Watching card's hold menu (one pill: remove)
     private static final int POWER_MENU = 7;   // menuPills: Turn off's choices, big round buttons in the middle of the screen
-    private static final int SEARCH_KIND = 8, SEARCH_LANG = 9, SEARCH_GENRE = 10;   // menuPills: the Search page's drop-downs, one pill per row under their pill
+    private static final int DL_LIST = 11;   // menuPills: the list under one of the download picker's chips (languages, sites, the order)
+    private static final int SEARCH_LANG = 9, SEARCH_GENRE = 10;   // menuPills: the Search page's drop-downs, one pill per row under their pill
     private static final float P_BUTTON = 132, P_GAP = 280;   // centers ~410 px apart: the longest hint fits between them
     private Watching.Entry menuEntry;
     // Search page (the remote's Assistant button, or the magnifier left of the tabs), on the sheet layer: a glass
@@ -374,9 +375,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static final ExecutorService DOWNLOADS = Ui.background(3);
     private static final int D_LOADING = 0, D_LIST = 1, D_EMPTY = 2, D_FAILED = 3, DOWNLOAD_ROWS = 11;
     private static final float D_TOP = 280, D_STEP = 146, D_ROW_H = 140, D_LEFT = 250, D_W = 1420, D_PAD = 28, D_TEXT_W = 1090;
-    private static final String[] D_RES = {"", "4K", "1080p", "720p"};   // the filter chips; after them the sites, then the three orders
-    private static final String[] D_SITE = {"yts", "tamilmv"};   // matched in the indexer's name; OK again shows every site
-    private static final int D_LANG = D_RES.length + D_SITE.length, D_SORT = D_LANG + 1;   // the language chip, then the order chip; OK steps each
+    // The chips over the list, only what this film's list has: "res:1080p" for each resolution, then these, then Clear (CLEAR_FILTERS).
+    private static final String D_CAM = "cam", D_LANG = "lang", D_SITE = "site", D_SORT = "sort";
+    private static final int D_CHIPS = 12;   // room for them: Releases knows four resolutions
     /** One release as drawn: its texts and where they sit, made once when the list arrives. */
     private static final class DlRow {
         Releases.Row row;
@@ -394,16 +395,21 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private boolean dlOpen, dlOkDown, dlAsked, dlSending, dlHasFile;
     private int dlSession, dlState, dlIndex, dlFailState;
     private int dlMovie, dlYear, dlSort, dlFilterIndex;   // the movie's TMDB id and year; the order; the focused filter chip
-    private String dlTitle, dlRes = "", dlSite = "", dlLang = "", dlBestText = "", dlButton = "";
+    private String dlTitle, dlRes = "", dlSite = "", dlLang = "", dlBestText = "", dlButton = "";   // dlRes, dlSite, dlLang: what was chosen, on any film (several, comma separated)
+    private String dlResOn = "", dlSiteOn = "", dlLangOn = "";   // of those, what this film's list has: the filter at work
+    private List<String> dlResAll = new ArrayList<>(), dlSiteAll = new ArrayList<>(), dlLangAll = new ArrayList<>();   // what this list offers
+    private boolean dlNoCam, dlHasCam;   // cinema recordings hidden; the list has some
+    private final List<String> dlChips = new ArrayList<>();
     private String dlOriginal = "";   // the film's original language as Radarr names it ("Japanese"), or "" when unknown
-    private String[] dlLangs = {""};   // the language chip's steps: all, the original, English, Tamil
     private boolean dlOnFilter;
     private Downloads.Item dlReplace;   // "Pick another release": the download the choice takes the place of
     private Releases.Row dlBest;
     private StaticLayout dlHelp;        // what to do next, under an empty or failed search
     private float dlSortX, dlBestW;
-    private final RectF[] dlFilterRects = new RectF[D_SORT + 1];
-    private final String[] dlFilterLabels = new String[D_SORT + 1];
+    private final RectF[] dlFilterRects = new RectF[D_CHIPS];
+    private final String[] dlFilterLabels = new String[D_CHIPS], dlFilterCounts = new String[D_CHIPS];   // a resolution's chip says how many releases it would show
+    private final float[] dlFilterCountX = new float[D_CHIPS];
+    private final boolean[] dlFilterLit = new boolean[D_CHIPS];
     private final Spring dlFilter = new Spring(0.22f, 0.9f, 0);   // 1: the focus is on the filter chips
     private TextPaint dSub;
     private Radarr.Cancel dlSearch;
@@ -3589,17 +3595,6 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         else startReorder();
     }
 
-    /** A pair of pills that are each on or off (Movies, Series): `value` names the one that is on, or is empty when both are. */
-    private static String both(String prefix, String value, String a, String b) {
-        return value.isEmpty() ? prefix + a + "," + prefix + b : prefix + value;
-    }
-
-    /** OK on one of a pair: it goes off when both are on, the other comes back on when it was off; one always stays (OK on the only one swaps them). */
-    private static String toggled(String value, String pressed, String a, String b) {
-        String other = pressed.equals(a) ? b : a;
-        return value.isEmpty() || value.equals(pressed) ? other : "";
-    }
-
     private static final String OTHER_PICKS = "other picks", TRAILER = "trailer", REMIND = "remind";   // the menu's entries that are not verdicts (REMIND: 👍 for an upcoming title)
     private static final String FAVORITE = "favorite";   // the Info page's heart: a TMDB favorite, on New & upcoming's Favorites side
     private Recs.Pick heartAfterRating;   // the heart was pressed on a title not rated yet: the rating pills are open, and the rating hearts it
@@ -3704,15 +3699,15 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private String chosen() {
         if (menuPills == POWER_MENU) return TvCare.SLEEP;   // where the focus starts (and what TalkBack reads first)
         if (menuPills == RATINGS) return menuPick == null ? "" : "rate:" + Account.watchedRating(getContext(), Recs.key(menuPick));
-        if (menuPills == SEARCH_KIND) return both("kind:", recs.searchKind, "movie", "tv");
         if (menuPills == SEARCH_LANG) return recs.searchLang;
         if (menuPills == SEARCH_GENRE) return "genre:" + recs.searchGenres.replace(",", ",genre:");
+        if (menuPills == DL_LIST) return dlChosen();
         return menuPills == FILTER ? filterChosen() : "";
     }
 
     /** A drop-down: a list in a panel under the filter, or the Search page's pill, that opened it. */
     private boolean panelMenu() {
-        return menuPills == FILTER || menuPills == SEARCH_KIND || menuPills == SEARCH_LANG || menuPills == SEARCH_GENRE;
+        return menuPills == FILTER || menuPills == SEARCH_LANG || menuPills == SEARCH_GENRE || menuPills == DL_LIST;
     }
 
     private void rate(Recs.Pick p, int value) {
@@ -3927,23 +3922,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             chooseFilter(a);
             return;
         }
+        if (menuPills == DL_LIST) {
+            dlChoose(a);
+            return;
+        }
         if (menuPills == SEARCH_GENRE) {   // each on or off, and it stays open for the next
             click.open();
             String one = a.substring("genre:".length());
             recs.searchGenres = one.isEmpty() ? "" : Rows.toggled(recs.searchGenres, one, Genres.offered(recs.searchKind));
-            searchFiltered();
-            layoutMenu();
-            aim(menuFocus, menuIndex, false);
-            invalidateOverlays();
-            announceForAccessibility(pillLabel(a, chosen()));
-            return;
-        }
-        if (menuPills == SEARCH_KIND) {   // the menu stays open for the other one
-            click.open();
-            recs.searchKind = toggled(recs.searchKind, a.substring("kind:".length()), "movie", "tv");
-            List<String> kept = new ArrayList<>();   // series have no Horror or Romance on TMDB: those go with Movies
-            for (String g : Genres.offered(recs.searchKind)) if (("," + recs.searchGenres + ",").contains("," + g + ",")) kept.add(g);
-            recs.searchGenres = TextUtils.join(",", kept);
             searchFiltered();
             layoutMenu();
             aim(menuFocus, menuIndex, false);
@@ -4117,10 +4103,13 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private static String menuLabel(String action) {
         if (action.startsWith("genre:")) return genreLabel(action.substring("genre:".length()));
         if (action.startsWith("copy:")) return action.length() > "copy:".length() ? action.substring("copy:".length()) : Ui.tr("All qualities");
-        if (action.equals("lang:" + Languages.INTL)) return Ui.tr("International");
-        if (action.equals("lang:" + Languages.INDIA)) return Ui.tr("Indian");
-        if (action.equals("lang:" + Languages.SOUTH)) return Ui.tr("South Indian");
+        if (action.endsWith(":" + Languages.INTL)) return Ui.tr("International");   // the region, and the tab's name after it ("lang:")
+        if (action.endsWith(":" + Languages.INDIA)) return Ui.tr("Indian");
+        if (action.endsWith(":" + Languages.SOUTH)) return Ui.tr("South Indian");
         if (action.startsWith("lang:") && action.length() > "lang:".length()) return Ui.contentLanguage(action.substring("lang:".length()));
+        if (action.startsWith("dll:") || action.startsWith("dls:")) {   // the download picker's lists: Radarr's names as they are
+            return action.length() > 4 ? action.substring(4) : action.startsWith("dll:") ? Ui.tr("All languages") : Ui.tr("All sites");
+        }
         if (Languages.known(action)) return Ui.contentLanguage(action);   // Search's
         switch (action) {
             case "": return Ui.tr("All languages");
@@ -4146,6 +4135,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "show:" + Recs.SHOW_HEARTS: return Ui.tr("Favorites only");
             case "show:" + Recs.SHOW_TOP: return Ui.tr("Top rated only");
             case "show:" + Recs.SHOW_ALL: return Ui.tr("Everything watched");
+            case "dlo:0": return Ui.tr("Best match");
+            case "dlo:1": return Ui.tr("Most seeders");
+            case "dlo:2": return Ui.tr("Smallest");
+            case "dlo:3": return Ui.tr("Newest");
             case "sort:": return Ui.tr("Recently added");
             case "sort:" + Recs.SORT_MINE: return Ui.tr("My rating");
             case "sort:" + Recs.SORT_NEW: return Ui.tr("Newest release");
@@ -4168,6 +4161,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case DOWNLOAD: return Ui.tr("Download");
             case REMIND: return Ui.tr("Remind me");
             case "lang:": return Ui.tr("All languages");
+            case "region:": return Ui.tr("All regions");
             case Feedback.UP: return Ui.tr("Add to watchlist");
             case Feedback.DOWN: return Ui.tr("Remove");
             case Feedback.HIDE: return Ui.tr("Hide this title");
@@ -4210,7 +4204,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             menuClip.addRoundRect(menuCard, hole, hole, Path.Direction.CW);
             c.clipOutPath(menuClip);
         }
-        if (menuPills != FILTER) c.drawColor(Ui.alpha(0xFF000000, (power ? 0.6f : 0.5f) * m));   // under a filter's list the cards change as you choose
+        if (menuPills != FILTER && menuPills != DL_LIST) c.drawColor(Ui.alpha(0xFF000000, (power ? 0.6f : 0.5f) * m));   // under a filter's list the cards change as you choose
         c.restore();
         int save = c.saveLayerAlpha(0, 0, w, h, Math.round(255 * m));
         float rise = (1 - m) * 20 * k;
@@ -6589,17 +6583,18 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private void openDownload(int tmdbId, String title, int year, Downloads.Item replace, String lang) {
         if (dlOpen) return;
         dlOriginal = lang == null || lang.isEmpty() ? "" : new Locale(lang).getDisplayLanguage(Locale.ENGLISH);   // "ja" → "Japanese", Radarr's names
-        List<String> steps = new ArrayList<>(Arrays.asList("", dlOriginal, "English", "Tamil"));
-        if (dlOriginal.isEmpty() || dlOriginal.equals("English") || dlOriginal.equals("Tamil")) steps.remove(1);   // no second chip for the same language
-        dlLangs = steps.toArray(new String[0]);
         dlMovie = tmdbId;
         dlTitle = title;
         dlYear = year;
         dlReplace = replace;
-        dlRes = dlSite = dlLang = "";
-        dlSort = Releases.BEST;
+        dlRes = recs.downloadFilter("res");   // as the last film's list was left
+        dlSite = recs.downloadFilter("site");
+        dlLang = recs.downloadFilter("lang");
+        dlNoCam = !recs.downloadFilter("cam").isEmpty();
+        dlSort = Math.max(0, "0123".indexOf(recs.downloadFilter("sort")));
         dlOnFilter = false;
         dlFilterIndex = 0;
+        dlChips.clear();   // the last film's
         dlFilter.snap(0);
         dlOpen = true;
         dl.target = 1;
@@ -6675,6 +6670,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     /** Back, Home or the Info page closing. `quiet`: the caller makes the sound. */
     private void closeDownload(boolean quiet) {
         dlOpen = false;
+        if (menuOpen && menuPills == DL_LIST) closeMenu();
         dlSession++;   // an answer still on its way is dropped
         if (dlSearch != null) {
             dlSearch.cancel();
@@ -6725,7 +6721,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (down && dlState == D_LIST && dlOnFilter && !dlSending) {
-                    int n = dlFilterRects.length, to = (dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : n - 1)) % n;   // wraps: left of All is the order
+                    int n = dlChips.size(), to = (dlFilterIndex + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : n - 1)) % n;   // wraps: left of the first is the last
                     if (to != dlFilterIndex) {
                         dlFilterIndex = to;
                         click.move();
@@ -6771,21 +6767,79 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         toastLayer.invalidate();
     }
 
-    /** OK on a filter chip: only that resolution or site, the next language, or the next order. The focus stays on the chips. */
+    /** OK on a chip: a resolution or Hide CAM on or off, Clear, or the list of languages, sites or orders under it. The focus stays on the chips. */
     private void dlApplyFilter() {
-        int site = dlFilterIndex - D_RES.length;
-        if (site < 0) dlRes = D_RES[dlFilterIndex];
-        else if (site < D_SITE.length) dlSite = dlSite.equals(D_SITE[site]) ? "" : D_SITE[site];
-        else if (dlFilterIndex == D_LANG) dlLang = dlLangs[(Arrays.asList(dlLangs).indexOf(dlLang) + 1) % dlLangs.length];
-        else dlSort = (dlSort + 1) % 4;   // Releases.BEST, SEEDERS, SMALLEST, NEWEST
+        String a = dlChips.get(dlFilterIndex);
+        if (a.equals(D_LANG) || a.equals(D_SITE) || a.equals(D_SORT)) {
+            menuPick = null;
+            menuPills = DL_LIST;
+            menuActions.clear();
+            if (a.equals(D_SORT)) {
+                for (int i = 0; i < 4; i++) menuActions.add("dlo:" + i);
+            } else {
+                String kind = a.equals(D_LANG) ? "dll:" : "dls:";
+                menuActions.add(kind);   // all of them
+                for (String each : a.equals(D_LANG) ? dlLangAll : dlSiteAll) if (menuActions.size() < MENU_MAX) menuActions.add(kind + each);
+            }
+            openMenu(null, dlFilterRects[dlFilterIndex]);
+            menuIndex = Math.max(0, menuActions.indexOf(chosen().split(",")[0]));
+            aim(menuFocus, menuIndex, true);
+            return;
+        }
+        if (a.equals(CLEAR_FILTERS)) {
+            dlRes = dlSite = dlLang = "";
+            dlNoCam = false;
+            dlSort = Releases.BEST;
+        } else if (a.equals(D_CAM)) {
+            dlNoCam = !dlNoCam;
+        } else {
+            dlRes = Rows.toggled(dlRes, a.substring("res:".length()), dlResAll);
+        }
+        click.open();
+        dlFiltered();
+    }
+
+    /** What the open list has checked, comma separated. */
+    private String dlChosen() {
+        String first = menuActions.get(0);
+        if (first.startsWith("dlo:")) return "dlo:" + dlSort;
+        String kind = first.substring(0, 4), on = kind.equals("dll:") ? dlLangOn : dlSiteOn;
+        return kind + on.replace(",", "," + kind);
+    }
+
+    /** OK in a chip's list: a language or a site on or off (the list stays open for the next), or the order (it closes). */
+    private void dlChoose(String a) {
+        click.open();
+        String one = a.substring(4);
+        if (a.startsWith("dlo:")) {
+            dlSort = Integer.parseInt(one);
+            closeMenu();
+        } else if (a.startsWith("dll:")) {
+            dlLang = one.isEmpty() ? "" : Rows.toggled(dlLangOn, one, dlLangAll);
+        } else {
+            dlSite = one.isEmpty() ? "" : Rows.toggled(dlSiteOn, one, dlSiteAll);
+        }
+        dlFiltered();
+        if (menuOpen) {
+            layoutMenu();
+            announceForAccessibility(pillLabel(a, chosen()));
+        }
+    }
+
+    /** After a choice on the chips: it is kept for the next film, and the list starts again from its first release. */
+    private void dlFiltered() {
+        recs.setDownloadFilter("res", dlRes);
+        recs.setDownloadFilter("site", dlSite);
+        recs.setDownloadFilter("lang", dlLang);
+        recs.setDownloadFilter("cam", dlNoCam ? "1" : "");
+        recs.setDownloadFilter("sort", String.valueOf(dlSort));
         dlIndex = 0;
         dlFocus.snap(0);
         dlScroll.snap(0);
         layoutDownload();
-        click.open();
-        announceForAccessibility(dlStatus);
+        if (!menuOpen) announceForAccessibility(dlStatus);
         wake();
-        toastLayer.invalidate();
+        invalidateOverlays();
     }
 
     /** The smallest scroll that keeps the focused row among the five whole ones. */
@@ -6911,13 +6965,27 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 dlStatus = dlAsked ? Ui.tr("Asking your indexers… this can take a minute") : Ui.tr("Checking Radarr…");
                 break;
             case D_LIST:
-                List<Releases.Row> shown = Releases.view(dlRows, dlRes, dlSite, dlLang, dlOriginal, dlSort);
+                dlResAll = Releases.offered(dlRows, 'r', "");
+                dlSiteAll = Releases.offered(dlRows, 's', "");
+                dlLangAll = Releases.offered(dlRows, 'l', dlOriginal);
+                dlHasCam = false;
+                for (Releases.Row r : dlRows) dlHasCam |= r.chips.contains(Releases.CAM);
+                // A choice kept from another film that this list doesn't have is not applied, and the line says so; one site or language alone has no chip
+                dlResOn = Releases.live(dlRes, dlResAll);
+                dlSiteOn = dlSiteAll.size() > 1 ? Releases.live(dlSite, dlSiteAll) : "";
+                dlLangOn = dlLangAll.size() > 1 ? Releases.live(dlLang, dlLangAll) : "";
+                List<String> missing = new ArrayList<>();
+                for (String wished : (dlRes + "," + dlSite + "," + dlLang).split(",")) {
+                    if (!wished.isEmpty() && !dlResAll.contains(wished) && !dlSiteAll.contains(wished) && !dlLangAll.contains(wished)) missing.add(wished);
+                }
+                List<Releases.Row> shown = Releases.view(dlRows, dlResOn, dlSiteOn, dlLangOn, dlOriginal, dlNoCam, dlSort);
                 dlBest = Releases.best(shown);
-                dlStatus = (library.isEmpty() ? "" : library + " · ") + Ui.plural("plural|one:{n} release|other:{n} releases", shown.size());
+                dlStatus = cut((library.isEmpty() ? "" : library + " · ") + Ui.plural("plural|one:{n} release|other:{n} releases", shown.size())
+                        + (missing.isEmpty() ? "" : " · " + Ui.trf("Not in this list: {names}", "names", TextUtils.join(", ", missing))), dMeta, 1380 * k);
                 for (Releases.Row r : shown) dlItems.add(dlItem(r));
                 layoutFilters();
                 if (shown.isEmpty()) {   // the filter left nothing: the focus can only be on the chips
-                    dlMessage = Ui.tr("No releases at this quality");
+                    dlMessage = Ui.tr("Nothing here with these filters");
                     dlOnFilter = true;
                     dlFilter.target = 1;
                 }
@@ -6939,21 +7007,50 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0, 1.25f).setIncludePad(false).build();
     }
 
-    /** The chips over the list: All, 4K, 1080p, 720p, the sites, the language, then the order after "Sort". */
+    /** The chips over the list: this list's resolutions with how many each shows, Hide CAM, the languages, the sites, the order after "Sort", Clear. */
     private void layoutFilters() {
         String[] orders = {Ui.tr("Best match"), Ui.tr("Most seeders"), Ui.tr("Smallest"), Ui.tr("Newest")};
-        String[] labels = {Ui.tr("All"), "4K", "1080p", "720p", "YTS", "1TamilMV", dlLang.isEmpty() ? Ui.tr("All languages") : dlLang.equals(dlOriginal) ? Ui.trf("Original · {language}", "language", dlLang) : dlLang, orders[dlSort]};
-        float x = (D_LEFT + 20) * k, top = 204 * k, ph = 52 * k;
-        for (int i = 0; i < labels.length; i++) {
-            if (i == D_RES.length || i == D_LANG) x += 16 * k;   // the sites, the language: groups of their own
-            if (i == D_SORT) {
-                dlSortX = x + 28 * k;
-                x = dlSortX + dMeta.measureText(Ui.tr("Sort")) + 18 * k;
+        String at = dlFilterIndex < dlChips.size() ? dlChips.get(dlFilterIndex) : "";
+        dlChips.clear();
+        for (String r : dlResAll) dlChips.add("res:" + r);
+        if (dlHasCam) dlChips.add(D_CAM);
+        if (dlLangAll.size() > 1) dlChips.add(D_LANG);
+        if (dlSiteAll.size() > 1) dlChips.add(D_SITE);
+        dlChips.add(D_SORT);
+        if (!(dlRes + dlSite + dlLang).isEmpty() || dlNoCam || dlSort != Releases.BEST) dlChips.add(CLEAR_FILTERS);
+        dlFilterIndex = Math.max(0, dlChips.contains(at) ? dlChips.indexOf(at) : Math.min(dlFilterIndex, dlChips.size() - 1));
+        float top = 204 * k, ph = 52 * k, right = (D_LEFT + D_W - 20) * k;
+        for (boolean counts = true; ; counts = false) {   // the counts go when the row doesn't fit (Tamil's longer words)
+            float x = (D_LEFT + 20) * k;
+            for (int i = 0; i < dlChips.size(); i++) {
+                String a = dlChips.get(i), label, count = "";
+                boolean res = a.startsWith("res:"), list = a.equals(D_LANG) || a.equals(D_SITE) || a.equals(D_SORT);
+                if (i > 0 && (a.equals(D_SORT) || a.equals(CLEAR_FILTERS) || res != dlChips.get(i - 1).startsWith("res:"))) x += 16 * k;   // groups of their own
+                if (a.equals(D_SORT)) {
+                    dlSortX = x + 12 * k;
+                    x = dlSortX + dMeta.measureText(Ui.tr("Sort")) + 18 * k;
+                }
+                if (res) {
+                    label = a.substring("res:".length());
+                    dlFilterLit[i] = ("," + dlResOn + ",").contains("," + label + ",");
+                    if (counts) count = String.valueOf(Releases.view(dlRows, label, dlSiteOn, dlLangOn, dlOriginal, dlNoCam, Releases.SEEDERS).size());
+                } else if (list && !a.equals(D_SORT)) {
+                    String[] on = (a.equals(D_LANG) ? dlLangOn : dlSiteOn).split(",");   // "Tamil", then "Tamil +1"
+                    dlFilterLit[i] = !on[0].isEmpty();
+                    label = !dlFilterLit[i] ? (a.equals(D_LANG) ? Ui.tr("All languages") : Ui.tr("All sites")) : on.length == 1 ? on[0] : on[0] + " +" + (on.length - 1);
+                } else {
+                    label = a.equals(D_CAM) ? Ui.tr("Hide CAM") : a.equals(D_SORT) ? orders[dlSort] : Ui.tr("filter|Clear");
+                    dlFilterLit[i] = a.equals(D_CAM) ? dlNoCam : a.equals(D_SORT) && dlSort != Releases.BEST;
+                }
+                dlFilterLabels[i] = label;
+                dlFilterCounts[i] = count;
+                float text = iChip.measureText(label);
+                dlFilterCountX[i] = 22 * k + text + 10 * k;
+                float pw = text + 44 * k + (count.isEmpty() ? 0 : iChip.measureText(count) + 10 * k) + (list ? 26 * k : 0);   // a list's chip ends in an arrow
+                dlFilterRects[i].set(x, top, x + pw, top + ph);
+                x += pw + 12 * k;
             }
-            dlFilterLabels[i] = labels[i];
-            float pw = iChip.measureText(labels[i]) + 44 * k;
-            dlFilterRects[i].set(x, top, x + pw, top + ph);
-            x += pw + 12 * k;
+            if (!counts || x - 12 * k <= right) break;
         }
     }
 
@@ -7009,17 +7106,30 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         dMeta.setColor(0xB3FFFFFF);
         c.drawText(dlStatus, (D_LEFT + 20) * k, 180 * k, dMeta);
         float left = D_LEFT * k, scrolled = dlScroll.value, pos = dlFocus.value, rad = 22 * k, onFilter = Ui.clamp(dlFilter.value);
-        if (dlState == D_LIST) {   // the filter and the order: the chosen ones lighter, the focused one white
-            for (int i = 0; i < dlFilterRects.length; i++) {
+        if (dlState == D_LIST) {   // the filter and the order: a chip at work in the filters' colour with a rim, the focused one white
+            for (int i = 0; i < dlChips.size(); i++) {
                 RectF r = dlFilterRects[i];
-                int site = i - D_RES.length;
-                boolean chosen = site < 0 ? D_RES[i].equals(dlRes) : site < D_SITE.length ? D_SITE[site].equals(dlSite) : i == D_SORT || !dlLang.isEmpty();
-                float t = i == dlFilterIndex ? onFilter : 0;
-                fill.setColor(blend(chosen ? 0x47FFFFFF : 0x14FFFFFF, 0xFFFFFFFF, t));
+                boolean lit = dlFilterLit[i];
+                float t = i == dlFilterIndex ? onFilter : 0, base = r.centerY() + Ui.halfCap(iChip);
+                fill.setColor(blend(lit ? 0x297FC6D8 : 0x14FFFFFF, 0xFFFFFFFF, t));
                 c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill);
-                iChip.setColor(blend(0xFFFFFFFF, L_INK, t));
-                c.drawText(dlFilterLabels[i], r.left + 22 * k, r.centerY() + Ui.halfCap(iChip), iChip);
+                if (lit && t < 0.99f) {
+                    rim.setShader(null);
+                    rim.setStrokeWidth(2 * k);
+                    rim.setColor(Ui.alpha(ACCENT, 1 - t));
+                    c.drawRoundRect(r.left + k, r.top + k, r.right - k, r.bottom - k, r.height() / 2, r.height() / 2, rim);
+                }
+                int ink = blend(lit ? ACCENT : 0xFFFFFFFF, lit ? 0xFF0B6F86 : L_INK, t);
+                iChip.setColor(ink);
+                c.drawText(dlFilterLabels[i], r.left + 22 * k, base, iChip);
+                if (!dlFilterCounts[i].isEmpty()) {
+                    iChip.setColor(Ui.alpha(ink, 0.55f));
+                    c.drawText(dlFilterCounts[i], r.left + dlFilterCountX[i], base, iChip);
+                }
+                String a = dlChips.get(i);
+                if (a.equals(D_LANG) || a.equals(D_SITE) || a.equals(D_SORT)) chevron(c, r.right - 26 * k, r.centerY(), 0, ink);
             }
+            rim.setStrokeWidth(2.5f * k);
             dMeta.setColor(0xB3FFFFFF);
             c.drawText(Ui.tr("Sort"), dlSortX, dlFilterRects[0].centerY() + Ui.halfCap(dMeta), dMeta);
         }
@@ -8041,8 +8151,9 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (!sheetIsSearch) return;
         List<Recs.Pick> list = recs.results();
         if (!samePicks(list, results) || resultFocus.length != list.size()) {
+            boolean grew = list.size() > results.size() && samePicks(list.subList(0, results.size()), results);   // more rows under the same ones: the focused card stays as it is
             Spring[] focus = new Spring[list.size()];
-            for (int i = 0; i < focus.length; i++) focus[i] = new Spring(0.3f, 0.82f, 0);
+            for (int i = 0; i < focus.length; i++) focus[i] = grew && i < resultFocus.length ? resultFocus[i] : new Spring(0.3f, 0.82f, 0);
             resultFocus = focus;
             resultLabels = resultMetas = null;
             if (sIndex >= list.size()) sIndex = Math.max(0, list.size() - 1);
@@ -8165,6 +8276,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             while (at < row.length - 1 && row[at] != sZone) at++;
             zone = row[wrap(at, dx, row.length)];
         }
+        if (zone == S_RESULTS && index / S_COLS >= (n - 1) / S_COLS) recs.searchMore();   // the last row: the next ones, if there are more
         if (zone == sZone && index == sIndex) return;
         sZone = zone;
         sIndex = index;
@@ -8248,21 +8360,28 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             if (sIndex < recents.size()) searchFor(recents.get(sIndex));
             return;
         }
-        if (sZone == S_KIND || sZone == S_LANG || sZone == S_GENRE) {   // its drop-down: Movies and Series each on or off, one language, or genres each on or off
+        if (sZone == S_KIND) {   // a switch, not a list: Movies, Series, both, and round again
+            click.open();
+            recs.setSearchKind(recs.searchKind.equals("movie") ? "tv" : recs.searchKind.equals("tv") ? "" : "movie");
+            List<String> kept = new ArrayList<>();   // series have no Horror or Romance on TMDB: those go with Movies
+            for (String g : Genres.offered(recs.searchKind)) if (("," + recs.searchGenres + ",").contains("," + g + ",")) kept.add(g);
+            recs.searchGenres = TextUtils.join(",", kept);
+            searchFiltered();
+            announceForAccessibility(kindLabel());
+            return;
+        }
+        if (sZone == S_LANG || sZone == S_GENRE) {   // its drop-down: one language, or genres each on or off
             hideKeyboard();
             menuPick = null;
-            menuPills = sZone == S_KIND ? SEARCH_KIND : sZone == S_LANG ? SEARCH_LANG : SEARCH_GENRE;
+            menuPills = sZone == S_LANG ? SEARCH_LANG : SEARCH_GENRE;
             menuActions.clear();
-            if (sZone == S_KIND) {
-                menuActions.add("kind:movie");
-                menuActions.add("kind:tv");
-            } else if (sZone == S_LANG) {
+            if (sZone == S_LANG) {
                 java.util.Collections.addAll(menuActions, searchLanguages());
             } else {
                 menuActions.add("genre:");
                 for (String g : Genres.offered(recs.searchKind)) menuActions.add("genre:" + g);
             }
-            openMenu(null, sZone == S_KIND ? kindRect : sZone == S_LANG ? langRect : genreRect);
+            openMenu(null, sZone == S_LANG ? langRect : genreRect);
             menuIndex = Math.max(0, menuActions.indexOf(chosen().split(",")[0]));
             aim(menuFocus, menuIndex, true);
             return;
@@ -8636,8 +8755,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             return;
         }
         c.drawText(label, x, cy + Ui.halfCap(sPill), sPill);
-        // The chevron: two strokes, the way down.
         float cx = x + sPill.measureText(label) + 20 * k, d = 6 * k;
+        if (rect == kindRect) {   // a switch (OK steps through its choices), not a list
+            Symbols.draw(getContext(), c, "swap", cx, cy, 22 * k, ink);
+            return;
+        }
+        // The chevron: two strokes, the way down.
         fill.setColor(ink);
         fill.setStrokeWidth(3 * k);
         fill.setStrokeCap(Paint.Cap.ROUND);
@@ -8686,8 +8809,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         drawRoundButton(c, "mic", listening ? Ui.tr("Listening…") : Ui.tr("Search by voice"), micRect, Ui.clamp(Math.max(micFocus.value, listening ? 1 : 0)), Ui.clamp(micFocus.value), 27 * k, false);
         if (canClear()) drawRoundButton(c, "close", Ui.tr("Clear the search"), clearRect, Ui.clamp(clearFocus.value), 25 * k);
-        boolean open = menuOpen && (menuPills == SEARCH_KIND || menuPills == SEARCH_LANG || menuPills == SEARCH_GENRE);   // its pill stays white under its drop-down
-        drawSearchPill(c, kindRect, kindLabel(), Math.max(Ui.clamp(kindFocus.value), open && menuPills == SEARCH_KIND ? 1 : 0), !recs.searchKind.isEmpty());
+        boolean open = menuOpen && (menuPills == SEARCH_LANG || menuPills == SEARCH_GENRE);   // its pill stays white under its drop-down
+        drawSearchPill(c, kindRect, kindLabel(), Ui.clamp(kindFocus.value), !recs.searchKind.isEmpty());
         drawSearchPill(c, langRect, langLabel(), Math.max(Ui.clamp(langFocus.value), open && menuPills == SEARCH_LANG ? 1 : 0), !recs.searchLang.isEmpty());
         drawSearchPill(c, genreRect, searchGenreLabel(), Math.max(Ui.clamp(genreFocus.value), open && menuPills == SEARCH_GENRE ? 1 : 0), !recs.searchGenres.isEmpty());
         // How it is going, under the field.
@@ -9278,7 +9401,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private String severalOn(String a) {
-        return a.equals("lang") ? recs.tabLanguages(openTab()) : a.equals("copy") ? recs.torrentCopies() : recs.tabGenres(openTab());
+        return a.equals("lang") ? recs.chosenLanguages(openTab()) : a.equals("copy") ? recs.torrentCopies() : recs.tabGenres(openTab());
     }
 
     /** The choices of a row that takes one; null for languages, genres, Clear and Other picks. */
@@ -9293,6 +9416,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "side": return JellyfinUser.on() ? new String[] {"side:", "side:" + Recs.WATCH, "side:" + Recs.FAV, "side:" + Recs.LIBRARY}
                     : new String[] {"side:", "side:" + Recs.FAV};   // without a library the watchlist is the list itself
             case "window": return recs.windows();
+            case "region": return new String[] {"region:", "region:" + Languages.INTL, "region:" + Languages.INDIA, "region:" + Languages.SOUTH};
             case "kind": return new String[] {"kind:", "kind:movie", "kind:tv"};
             default: return null;
         }
@@ -9307,6 +9431,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
             case "show": return "show:" + recs.favShow();
             case "sort": return "sort:" + (ytsOn(openTab()) ? recs.ytsSort() : recs.favSort());
             case "window": return recs.trendingWindow();
+            case "region": return "region:" + recs.trendingRegion();
             default: return "kind:" + recs.tabKind(openTab());
         }
     }
@@ -9320,6 +9445,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         else if (o.startsWith("sort:") && ytsOn(openTab())) recs.setYtsSort(value);
         else if (o.startsWith("sort:")) recs.setFavSort(value);
         else if (o.startsWith("kind:")) recs.setTabKind(openTab(), value);
+        else if (o.startsWith("region:")) recs.setTrendingRegion(value);
         else recs.setTrendingWindow(o);
     }
 
@@ -9386,7 +9512,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (recs.favoritesOn(t)) java.util.Collections.addAll(filters, "show", "sort");
         if (ytsOn(t)) filters.add("sort");
         if (!feed) filters.add("kind");
-        if (Tabs.choices(t).size() > 1) filters.add("lang");
+        if (t.trending) filters.add("region");   // then its languages, in the list under it
+        if (recs.languageChoices(t).size() > 1) filters.add("lang");
         if (!feed && !recs.genreChoices(t).isEmpty()) filters.add("genre");
         if (feed && !recs.copyChoices().isEmpty()) filters.add("copy");
         if (filtered(t)) filters.add(CLEAR_FILTERS);
@@ -9580,7 +9707,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         }
         if (a.equals(CLEAR_FILTERS)) {
             click.open();
-            if (Tabs.choices(t).size() > 1) recs.setTabLanguages(t, "");
+            if (recs.languageChoices(t).size() > 1) recs.setTabLanguages(t, "");
+            if (t.trending) recs.setTrendingRegion("");
             if (recs.favoritesOn(t)) {
                 recs.setFavShow("");
                 recs.setFavSort("");
@@ -9605,7 +9733,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (one) java.util.Collections.addAll(menuActions, o);
         else {
             menuActions.add(a + ":");
-            for (String each : a.equals("lang") ? Tabs.choices(t) : a.equals("copy") ? recs.copyChoices() : recs.genreChoices(t)) menuActions.add(a + ":" + each);
+            for (String each : a.equals("lang") ? recs.languageChoices(t) : a.equals("copy") ? recs.copyChoices() : recs.genreChoices(t)) menuActions.add(a + ":" + each);
         }
         menuFilter = a;
         menuPills = FILTER;
@@ -9635,7 +9763,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean language = menuFilter.equals("lang");
         String one = a.substring(a.indexOf(':') + 1);
         boolean copy = menuFilter.equals("copy");
-        String now = one.isEmpty() ? "" : Rows.toggled(severalOn(menuFilter), one, language ? Tabs.choices(t) : copy ? recs.copyChoices() : Genres.offered(recs.tabKind(t)));
+        String now = one.isEmpty() ? "" : Rows.toggled(severalOn(menuFilter), one, language ? recs.languageChoices(t) : copy ? recs.copyChoices() : Genres.offered(recs.tabKind(t)));
         if (language) recs.setTabLanguages(t, now);
         else if (copy) recs.setTorrentCopies(now);
         else recs.setTabGenres(t, now);

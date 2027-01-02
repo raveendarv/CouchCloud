@@ -22,7 +22,8 @@ final class Languages {
     /** A filter's choices that stand for several languages: every one that isn't India's, India's, the South's. */
     static final String INTL = "g-intl", INDIA = "g-india", SOUTH = "g-south";
     private static final List<String> SOUTHERN = Arrays.asList("ta", "te", "ml", "kn"),
-            INDIAN = Arrays.asList("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu");
+            INDIAN = Arrays.asList("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu"),
+            WORLD = Arrays.asList("en", "ko", "ja", "es", "fr", "zh", "de", "it", "pt", "tr", "th", "ru");   // the most watched outside India; a list holds 12
     /** At most this many: each tab is a list to fetch and pictures to keep, and a hold menu shows them all. */
     static final int MAX = 8, MAX_LOW_RAM = 4;
 
@@ -38,6 +39,11 @@ final class Languages {
     static boolean fits(String choice, String language) {
         return choice.equals(INTL) ? !INDIAN.contains(language) : choice.equals(INDIA) ? INDIAN.contains(language)
                 : choice.equals(SOUTH) ? SOUTHERN.contains(language) : choice.equals(language);
+    }
+
+    /** The languages a region's list offers, to narrow it to some of them; none when `region` isn't one. */
+    static List<String> of(String region) {
+        return region.equals(INTL) ? WORLD : region.equals(INDIA) ? INDIAN : region.equals(SOUTH) ? SOUTHERN : new ArrayList<String>();
     }
 
     /** The languages to ask TMDB for, one by one, for a filter's choices (comma separated): a group's are its own; none for INTL. */

@@ -109,23 +109,16 @@ final class Tabs {
     }
 
     /**
-     * The languages a tab's filter offers (My list: the ones of New & upcoming; Trending: Languages' groups, then those);
+     * The languages a tab's filter offers (My list and Trending: the ones of New & upcoming; Trending with a region
+     * chosen offers the region's instead: Recs.languageChoices);
      * none on a tab without that filter.
      */
     static List<String> choices(Tab t) {
         Tab from = t.watchlist || t.trending ? byId("other") : t;
         List<String> out = new ArrayList<>();
         if (from == null || !from.other) return out;
-        if (t.trending) java.util.Collections.addAll(out, Languages.INTL, Languages.INDIA, Languages.SOUTH);
         java.util.Collections.addAll(out, from.languages);
         return out;
-    }
-
-    /** Those of `languages` (comma separated) the tab still offers: a filter may be saved before the languages were changed. */
-    static String filter(Tab t, String languages) {
-        List<String> out = new ArrayList<>(choices(t));
-        out.retainAll(java.util.Arrays.asList(languages.split(",")));
-        return String.join(",", out);
     }
 
     static Tab byId(String id) {
