@@ -4,4 +4,5 @@ Thumbs.db
 
 # Private notes (home IPs, paths) and local Claude settings
 free-my-tv/HANDOFF.md
+free-my-tv/handoff/
 .claude/settings.local.json
